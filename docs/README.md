@@ -1,7 +1,8 @@
 # Lycee Simulator Mix — 研发文档中心
 
 > 目标：复刻并超越已停运的《Lycee Overture Simulator》（riki Games, 2021, Unity+Photon）。
-> 当前状态：**v0.4**（Web 单页 + PHP 后端 + 9728 卡全量数据 + **18 个 op** + 规则辅助层；123 条端到端验收全绿）
+> 当前状态：**v0.5**（Web 单页 + PHP 后端 + 9728 卡全量数据 + **18 个 op** + 规则辅助层；
+> 协议层 123 条 + 点击级 UI 58 条验收全绿；本轮修复「点了没反应」类缺陷 3 个）
 > 质量流程：开发代理并行（文件域隔离）→ Step-5-Preview 审核打回 → 修复 → 复审放行 → 端到端验收（已完成 2 轮, 见 docs/06-conventions.md §5）
 
 ## 文档地图（按职责入口）
@@ -18,7 +19,7 @@
 | [08-新旧规则差异与旧版专属能力.md](08-新旧规则差异与旧版专属能力.md) | 旧→OVERTURE 变更点 12 条核验、老版 17 种基本能力全表、新旧对照、コンバージョン | 规则引擎 agent 必读 |
 | [../rule/lycee_verture_rule_text_all.txt](../rule/lycee_verture_rule_text_all.txt) | 官方 LYCEE OVERTURE ジャッジ用詳細ルール全文（编号 0001–1600） | 裁定基准 |
 
-## 模块进度速览（2026-10-25 · v0.4）
+## 模块进度速览（2026-10-26 · v0.5）
 
 > 图例：✅ 已完成（含验收） ｜ 🔨 开发中（部分交付） ｜ ⬜ 未开工 ｜ 详见 04-modules.md 分工总表
 
@@ -34,13 +35,29 @@
 
 **当前开发中（进行中任务）**：M6 部署上线（下一步可启动）。M7 剩余断线重连小项。
 
-## 端到端验收脚本
+**v0.5 本轮交付（集成测试轮）**：新增点击级 UI 验收脚本 `tools/ui_flow_check.js`（58 条），
+修复 3 个「点了没反应 / 填了不生效」缺陷 —— ① 卡组保存等操作零回执（新增 toast 回执，覆盖
+保存/新建/删除/导入/复制/刷新房间/建房/出拳）；② 建房密码框 `#roomPass` 填了不生效
+（原代码误取加入框 `#joinPass`）；③ 建房设密码后房主自己带空密码操作被服务端拒绝
+（掷骰/硬币/撤销全失效，`enterTable` 现传入建房密码）。
+
+## 端到端验收脚本（两个，互补）
 
 ```bash
-node tools/e2e_check.js     # 123 条断言(单机/联机18op/信息隐藏/新增模块/回归/性能)
+# ① 协议/服务端层：123 条断言（单机 / 联机 18 op / 双视角信息隐藏 / 新增模块 / 回归 / 性能）
+node tools/e2e_check.js
+
+# ② 点击级 UI 层：58 条断言（真实点按钮、填表单、读 localStorage 的端到端用户路径）
+node tools/ui_flow_check.js
 ```
-依赖 jsdom；脚本会读 `LYCEE_JSDOM` 环境变量定位 jsdom 路径（默认临时安装目录），
-运行产物写入 `tools/e2e_last_run.log` 与 `tools/e2e_last_report.json`。
+两者都依赖 jsdom，会读 `LYCEE_JSDOM` 环境变量定位 jsdom 路径（默认临时安装目录）。
+产物：`tools/e2e_last_run.log` + `tools/e2e_last_report.json`、`tools/ui_flow_report.json`。
+
+**为什么要两个**：`e2e_check.js` 直接驱动 api.php + 内部变量，能验协议正确性，
+但**验不出「点了没反应」**——功能其实生效、界面零回执时它照样全绿。
+`ui_flow_check.js` 专补这块：死按钮扫描（点每个按钮看有无 DOM/存储/弹窗/toast 回执）、
+localStorage 持久化、建房密码、观战只读等真实操作路径。
+v0.5 的 3 个缺陷（保存无回执 / 建房密码失效 / 带密码建房后房主自己被拒）正是由它发现的。
 
 ## 一分钟上手
 

@@ -25,3 +25,4 @@ Thumbs.db
 # e2e 验收运行产物（脚本入库, 产物不入库）
 tools/e2e_last_run.log
 tools/e2e_last_report.json
+tools/ui_flow_report.json

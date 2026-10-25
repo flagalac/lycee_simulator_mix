@@ -60,8 +60,27 @@ async function loadCards() {
 const cname = cid => CARDS[cid]?.n ?? cid;
 const ctype = cid => CARDS[cid]?.t ?? '';
 
+/* ══════════ 轻量提示（toast）══════════ */
+// 背景：多个操作（保存卡组/刷新房间/复制导出）实际已生效但界面零反馈，
+// 用户体感为「点了没反应 / 点不了」。统一用 toast 给出一次可见回执。
+let TOAST_TIMER = null;
+function toast(msg, ms) {
+  let t = document.getElementById('lyceeToast');
+  if (!t) {
+    t = document.createElement('div'); t.id = 'lyceeToast';
+    t.style.cssText = 'position:fixed;left:50%;bottom:30px;transform:translateX(-50%);z-index:99999;' +
+      'padding:9px 18px;border-radius:10px;background:rgba(18,24,32,.95);color:#e9eff7;font-size:13px;' +
+      'box-shadow:0 6px 22px rgba(0,0,0,.4);pointer-events:none;opacity:0;transition:opacity .18s;' +
+      'border:1px solid rgba(255,255,255,.12);max-width:70vw;text-align:center';
+    document.body.appendChild(t);
+  }
+  t.textContent = msg; t.style.opacity = '1';
+  clearTimeout(TOAST_TIMER);
+  TOAST_TIMER = setTimeout(() => { t.style.opacity = '0'; }, ms || 1900);
+}
+
 /* ══════════ lobby ══════════ */
-async function refreshRooms() {
+async function refreshRooms(quiet) {
   const j = await api({act:'list'});
   const el = $('#roomList'); el.innerHTML = '';
   for (const r of (j.rooms||[])) {
@@ -74,15 +93,24 @@ async function refreshRooms() {
     el.appendChild(d);
   }
   if (!j.rooms?.length) el.innerHTML = '<div style="color:var(--tx2);padding:8px">暂无房间，创建一个吧</div>';
+  if (!quiet) toast(`已刷新 · ${(j.rooms||[]).length} 个房间`);
 }
 async function createRoom() {
-  const j = await api({act:'create'}, {player: name(), name: $('#roomName').value || '未命名房间', pass: $('#joinPass').value});
+  // 修复：建房密码取「建房框」的 #roomPass，此前误取加入框的 #joinPass，
+  // 导致建房时填的密码完全不生效（UI 有输入框但被忽略）
+  const pass = $('#roomPass') ? $('#roomPass').value : '';
+  const j = await api({act:'create'}, {player: name(), name: $('#roomName').value || '未命名房间', pass});
   if (!j.ok) return alert(j.err);
-  enterTable(j);
+  $('#createBox').hidden = true;
+  toast(`房间 ${j.room} 已创建${pass ? ' · 已设密码' : ''}`);
+  enterTable(j, pass);
 }
 async function joinRoom() {
-  const j = await api({act:'join'}, {player: name(), room: $('#joinRoom').value.trim().toUpperCase(), pass: $('#joinPass').value});
+  const rid = $('#joinRoom').value.trim().toUpperCase();
+  if (!rid) return toast('请先填房间号（或点列表里的房间）');
+  const j = await api({act:'join'}, {player: name(), room: rid, pass: $('#joinPass').value});
   if (!j.ok) return alert(j.err);
+  toast(`已加入房间 ${j.room}`);
   enterTable(j);
 }
 const name = () => $('#myName').value.trim() || 'P';
@@ -356,6 +384,7 @@ function doImport(){
       deck=[...r.cards]; deckChanged();   // 有合法卡即导入(含截断), 非法行仅作警告
       const warn=r.notes.concat(r.errors.map(e=>'第'+e.line+'行无效：'+esc(e.raw)));
       msg.innerHTML=`<span class="ok">已导入 ${r.cards.length} 张${warn.length?' ｜ '+warn.join('；'):''}</span>`;
+      toast(`已导入 ${r.cards.length} 张${warn.length?'（'+warn.length+' 行无效）':''}`);
     };
   });
 }
@@ -366,13 +395,15 @@ function doExport(){
   modal(`<h3>导出卡组（已尝试复制到剪贴板）</h3><textarea class="decko" readonly>${esc(txt)}</textarea>
     <div class="row"><button class="primary" id="expCopy">再复制一次</button><button id="expClose">关闭</button></div>`, b=>{
     b.querySelector('#expClose').onclick=closeModal;
-    b.querySelector('#expCopy').onclick=()=>{ if(navigator.clipboard) navigator.clipboard.writeText(txt).catch(()=>{}); };
+    b.querySelector('#expCopy').onclick=()=>{ if(navigator.clipboard) navigator.clipboard.writeText(txt).catch(()=>{}); toast('已复制到剪贴板'); };
   });
 }
 
 /* ══════════ table ══════════ */
-function enterTable(j) {
-  me = {seat:j.seat, token:j.token, room:j.room, pass:$('#joinPass').value};
+// passOverride：建房时用的密码（#roomPass）。此前一律取加入框 #joinPass，
+// 一旦建房设了密码，房主自身后续 op 会带空密码被服务端拒绝（掷骰/硬币/撤销全失效）
+function enterTable(j, passOverride) {
+  me = {seat:j.seat, token:j.token, room:j.room, pass: passOverride !== undefined ? passOverride : $('#joinPass').value};
   $('#lobby').hidden = true; $('#tableScreen').hidden = false;
   $('#roomLabel').textContent = `房间 ${j.room}`;
   $('#seatLabel').textContent = j.seat==='s' ? '（观战）' : `（${j.seat==='1'?'1P':'2P'}）`;
@@ -381,7 +412,7 @@ function enterTable(j) {
 function backToLobby() {
   clearInterval(polling); polling=null;
   $('#tableScreen').hidden = true; $('#lobby').hidden = false;
-  refreshRooms();
+  refreshRooms(true);   // 回大厅静默刷新，不弹「已刷新」
 }
 function startPolling() {
   polling = setInterval(pollState, 700); pollState();
@@ -772,20 +803,24 @@ function initBuilder(prefix) {
 
 function init() {
   loadCards().then(()=>{
-    initBuilder('1'); initBuilder('2'); refreshDeckSel(); deckChanged(); refreshRooms();
+    initBuilder('1'); initBuilder('2'); refreshDeckSel(); deckChanged(); refreshRooms(true);   // 首屏静默刷新，不弹 toast
     // lobby wiring
-    $('#btnRefresh').onclick = refreshRooms;
+    $('#btnRefresh').onclick = ()=>refreshRooms();   // 注意：不能直接传函数引用，Event 会被当作 quiet
     $('#btnCreate').onclick = ()=>$('#createBox').hidden = !$('#createBox').hidden;
     $('#btnDoCreate').onclick = createRoom;
     $('#btnJoin').onclick = joinRoom;
-    $('#btnDeckNew').onclick = ()=>{ const n=prompt('新卡组名'); if(!n) return; const d=decks(); d[n]={name:n,cards:[]}; saveDecks(d); refreshDeckSel(); $('#deckSel').value=n; $('#deckName').value=n; deck=[]; deckChanged(); };
-    $('#btnDeckDel').onclick = ()=>{ const n=$('#deckSel').value; if(!n||!confirm('删除 '+n+'?')) return; const d=decks(); delete d[n]; saveDecks(d); refreshDeckSel(); };
+    $('#btnDeckNew').onclick = ()=>{ const n=prompt('新卡组名'); if(!n) return; const d=decks(); d[n]={name:n,cards:[]}; saveDecks(d); refreshDeckSel(); $('#deckSel').value=n; $('#deckName').value=n; deck=[]; deckChanged(); toast(`已新建「${n}」（空卡组）`); };
+    $('#btnDeckDel').onclick = ()=>{ const n=$('#deckSel').value; if(!n||!confirm('删除 '+n+'?')) return; const d=decks(); delete d[n]; saveDecks(d); refreshDeckSel(); deck=[]; deckChanged(); toast(`已删除「${n}」`); };
     $('#btnExport').onclick = doExport; $('#btnImport').onclick = doImport;
     $('#btnExport2').onclick = doExport; $('#btnImport2').onclick = doImport;
+    // 保存语义：名称框留空 = 覆盖当前选中卡组；无选中卡组时才回退「我的卡组」
     const saveCur = (nameEl) => {
       let n = nameEl.value.trim() || $('#deckSel').value;
       if (!n) n = '我的卡组';
+      const existed = !!decks()[n];
       const d = decks(); d[n] = {name:n, cards:[...deck]}; saveDecks(d); refreshDeckSel(); $('#deckSel').value=n; $('#deckSel2').value=n;
+      if (nameEl) nameEl.value = n;
+      toast(`${existed?'已覆盖':'已保存'}「${n}」· ${deck.length} 张${deck.length?'':'（空卡组）'}`);
     };
     $('#btnDeckSave').onclick = ()=>saveCur($('#deckName'));
     $('#btnDeckSave2').onclick = ()=>saveCur($('#deckName2'));
@@ -797,7 +832,12 @@ function init() {
     $('#jankenClose').onclick = ()=>$('#jankenPanel').hidden=true;
     $('#jankenBtns').onclick = e => {
       const b = e.target.closest('button[data-j]'); if (!b) return;
-      op({op:'janken', choice:+b.dataset.j}).then(()=>{ $('#jankenState').textContent='已出拳，等待对方…'; });
+      const JN = {1:'石头',2:'剪刀',3:'布'};
+      op({op:'janken', choice:+b.dataset.j}).then(j=>{
+        if (!j) return;
+        $('#jankenState').textContent='已出拳，等待对方…';
+        toast(`已出拳：${JN[+b.dataset.j] || b.dataset.j}`);
+      });
     };
     $('#btnRestart').onclick = ()=>{ if (confirm('清空全场并重新开局？')) op({op:'restart'}); };
     $('#btnLog').onclick = ()=>$('#logPanel').hidden = !$('#logPanel').hidden;
