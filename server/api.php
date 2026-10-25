@@ -13,6 +13,8 @@ $ROOMS = __DIR__ . '/rooms';
 if (!is_dir($ROOMS)) { mkdir($ROOMS, 0777, true); }
 
 const ZONES = ['deck', 'hand', 'trash', 'exile', 'side', 'field'];
+// 私密区：对非本人一律隐藏卡号，与 f 无关（draw 后手牌 f=true，但对手仍不可见）
+const PRIVATE_ZONES = ['deck', 'hand', 'side'];
 
 function fail(string $msg, int $code = 400): void {
     http_response_code($code);
@@ -94,8 +96,9 @@ function mkcard(array &$r, string $cid, bool $face = false): array {
 
 /* ---------- card visibility: opponent hides ids of facedown/hand cards ---------- */
 // $revealed=true 表示此卡正被 reveal 公开（在 expiresRev 之前对手/观战亦可看卡号）
-function hideCard(array $card, bool $mine, bool $revealed = false): array {
-    if ($mine || $revealed || !empty($card['f'])) return $card; // 自己/被公开/已翻开 均可见
+function hideCard(array $card, bool $mine, bool $revealed = false, string $zone = ''): array {
+    $priv = in_array($zone, PRIVATE_ZONES, true);   // 私密区不因 f=true 而公开
+    if ($mine || $revealed || (!$priv && !empty($card['f']))) return $card; // 自己/被公开/公开区已翻开 均可见
     $o = $card;
     $o['c'] = null;            // 信息隐藏：只露张数与牌背，绝不回传卡号
     unset($o['m'], $o['stack']); // 隐藏卡不泄露计数标记与叠放内容
@@ -114,10 +117,10 @@ function sanitize(array $r, string $seat): array {
         $mine = ($p === $seat);
         foreach (ZONES as $zn) {
             foreach ($out['zones'][$p][$zn] as $k => $c) {
-                $cc = hideCard($c, $mine, isset($revIds[(int)$c['i']]));
+                $cc = hideCard($c, $mine, isset($revIds[(int)$c['i']]), $zn);
                 // 叠放的子卡同样按各自可见性过滤
                 if (isset($cc['stack']) && is_array($cc['stack'])) {
-                    foreach ($cc['stack'] as $sk => $sc) $cc['stack'][$sk] = hideCard($sc, $mine, isset($revIds[(int)$sc['i']]));
+                    foreach ($cc['stack'] as $sk => $sc) $cc['stack'][$sk] = hideCard($sc, $mine, isset($revIds[(int)$sc['i']]), $zn);
                 }
                 $out['zones'][$p][$zn][$k] = $cc;
             }
@@ -194,7 +197,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
             case 'draw': {
                 $n = min((int)($op['n'] ?? 1), 20);
                 $taken = array_splice($r['zones'][$seat]['deck'], 0, $n);
-                foreach ($taken as $c) $c['f'] = true;
+                foreach ($taken as $k => $c) $taken[$k]['f'] = true;   // 按写回：抽到手牌即正面
                 $r['zones'][$seat]['hand'] = array_merge($r['zones'][$seat]['hand'], $taken);
                 addLog($r, $seat, "抽 $n 张");
                 break;

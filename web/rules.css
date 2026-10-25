@@ -1,0 +1,46 @@
+/* rules.css — M5 规则辅助层 + M3 常驻详情面板样式（新增文件，不改动 style.css）
+   复用 style.css 既有变量与类：--bg --panel --panel2 --line --tx --tx2 --acc --acc2 --ok
+   复用的既有类：.cardinfo .ci-body .tip-* .ai 等（定义于 style.css） */
+
+/* ══ M5 顶栏控件 ══ */
+#ruleBar { display: inline-flex; align-items: center; gap: 10px; margin-left: 8px; }
+.rule-toggle { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--tx2); cursor: pointer; user-select: none; }
+.rule-toggle input { vertical-align: middle; }
+.rule-ind { font-size: 12px; color: var(--tx2); }
+.rule-ind b { color: var(--tx); }
+.rule-ind .cur { color: var(--acc2); font-weight: 700; }
+.rule-ind.warn5 { color: #ffb84d; }
+.rule-ind.warn0 { color: #ff6b6b; font-weight: 700; }
+.rule-btn { font-size: 12px; padding: 3px 10px; }
+
+/* ══ M5 桌面角标（费用 / 战斗）══
+   角标作为 zone 的子节点、与卡图同坐标绝对定位；删除由每次重渲染自然清除。 */
+.rule-badge {
+  position: absolute; z-index: 6; font-size: 10px; line-height: 1; padding: 2px 4px;
+  border-radius: 6px; white-space: nowrap; box-shadow: 0 1px 3px #0008; pointer-events: none;
+}
+.rule-badge .ai { width: 13px; height: 13px; vertical-align: middle; margin: 0 1px; }
+.rule-badge.cost { background: #1f3a26; color: #7fe0a0; border: 1px solid #7fe0a055; pointer-events: auto; cursor: pointer; }
+.rule-badge.cost.warn { background: #4a3a10; color: #ffb84d; border: 1px solid #ffb84d; }
+.rule-badge.cost .rb-w { margin-left: 2px; font-weight: 700; }
+.rule-badge.battle { background: #222a3a; color: #9fc4ff; border: 1px solid #9fc4ff55; }
+.rule-badge.battle b { color: #fff; }
+
+/* ══ M3 常驻大图详情面板 ══ */
+#detailPanel {
+  position: fixed; inset: 0; z-index: 300; display: flex; align-items: center; justify-content: center;
+  background: #0008;
+}
+#detailPanel[hidden] { display: none; }
+.dp-box {
+  position: relative; background: var(--panel); border: 1px solid var(--acc2); border-radius: 14px;
+  padding: 16px; max-width: 640px; max-height: 88vh; overflow: auto; box-shadow: 0 12px 40px #000c;
+}
+.dp-close { position: absolute; right: 10px; top: 10px; z-index: 2; padding: 2px 9px; }
+#detailPanel .dp-img { width: 200px; flex: none; border-radius: 8px; align-self: flex-start; }
+#detailPanel .dp-back { width: 200px; border-radius: 8px; }
+.dp-backwrap { text-align: center; }
+.dp-backtxt { color: var(--tx2); margin-top: 8px; font-size: 13px; }
+
+/* 中文卡名小字（hover tip / 列表行 / 详情面板共用） */
+.zh-jp { font-size: 11px; color: var(--tx2); margin-left: 6px; font-weight: 400; }

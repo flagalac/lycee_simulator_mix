@@ -14,6 +14,9 @@ const ZR = {
 };
 const ZNAME = {deck:'卡组',trash:'墓地',exile:'除外',side:'侧边',hand:'手牌',field:'场地'};
 const ATTRS = ['Star','Snow','Moon','Flower','Sky','Sun'];
+// 日文属性名 → cards.json cost 的英文值域（cost 存英文，日文别名在 jp 字段）
+const COST_JP = { '雪':'Snow', '月':'Moon', '花':'Flower', '宙':'Sky', '日':'Sun', '星':'Star' };
+const costNorm = s => (s||'').replace(/[雪月花宙日星]/g, ch => COST_JP[ch]);
 const ATTRC = {Star:'#8f8f9c',Snow:'#5aa7e8',Moon:'#e8c84e',Flower:'#e86a9a',Sky:'#7ecbe0',Sun:'#e8793f'};
 
 let CARDS = {};                       // cid -> {n,t,a,ex,k}
@@ -73,12 +76,12 @@ async function refreshRooms() {
   if (!j.rooms?.length) el.innerHTML = '<div style="color:var(--tx2);padding:8px">暂无房间，创建一个吧</div>';
 }
 async function createRoom() {
-  const j = await api(null, {act:'create', player: name(), name: $('#roomName').value || '未命名房间', pass: $('#roomPass').value});
+  const j = await api({act:'create'}, {player: name(), name: $('#roomName').value || '未命名房间', pass: $('#joinPass').value});
   if (!j.ok) return alert(j.err);
   enterTable(j);
 }
 async function joinRoom() {
-  const j = await api(null, {act:'join', player: name(), room: $('#joinRoom').value.trim().toUpperCase(), pass: $('#joinPass').value});
+  const j = await api({act:'join'}, {player: name(), room: $('#joinRoom').value.trim().toUpperCase(), pass: $('#joinPass').value});
   if (!j.ok) return alert(j.err);
   enterTable(j);
 }
@@ -132,7 +135,7 @@ function searchCards(q,ft,fa,fe) {
       const v = +m[3];
       if (m[1]==='ap') apMin = v; else if (m[1]==='dp') dpMin = v; else spMin = v;
     } else if ((m = /^ex:(\d)$/.exec(t))) exq = +m[1];
-    else if ((m = /^cost:(.+)$/.exec(t))) costq = m[1];
+    else if ((m = /^cost:(.+)$/.exec(t))) costq = costNorm(m[1]);
     else plain.push(t);
   }
   const kw = plain.join(' ');
@@ -211,7 +214,10 @@ function cardRow([cid,c], onclick, extra='') {
     `<img loading="lazy" src="${img(cid)}" data-local="${local}" onerror="if(!this.dataset.fb){this.dataset.fb=1;this.src=this.dataset.local;}else{this.src='${back}';}">
     <span class="cid">${cid}${c.k?'✦':''}</span><span class="cname">${esc(c.n)}</span>
     <span class="attrs">${(c.a||[]).map(a=>`<img class="ai" src="${attrIcon(a)}" title="${a}">`).join('')}${pvp}<span class="tg">EX${c.ex}</span></span>${extra}`;
-  d.onclick = onclick;
+  d.onclick = onclick;                              // 点击行 = 加入卡组（hover 不干扰）
+  d.onmouseenter = e => showCardTip(cid, e);         // hover 出详情 tip（与 deckTile 一致）
+  d.onmousemove  = e => moveCardTip(e);
+  d.onmouseleave = hideCardTip;
   return d;
 }
 function renderCardList(el, page, groups, add, opts) {
@@ -382,19 +388,36 @@ function startPolling() {
 }
 async function pollState() {
   const j = await api({act:'state', room:me.room, pass:me.pass, token:me.token, rev:S?S.rev:0});
-  if (!j.ok) { if (j.err) console.warn(j.err); return; }
+  // 成功响应为完整 state（无 err）；仅错误带 err。对带 ok 的旧服务端同样兼容
+  if (!j || j.err) { if (j && j.err) console.warn(j.err); return; }
   if (j.same) return;
   S = j;
   renderTable();
+  window.LyceeRules?.onState?.(S, me);   // 跨 agent 钩子（规则辅助层，可选）
 }
 function op(...ops) {
-  return api(null, {act:'op', room:me.room, pass:me.pass, token:me.token, ops}).then(j=>{
-    if (!j.ok) { alert(j.err); return null; }
+  return api({act:'op'}, {room:me.room, pass:me.pass, token:me.token, ops}).then(j=>{
+    if (!j || j.err) { alert((j && j.err) || '操作失败'); return null; }
     S = j; renderTable(); return j;
+  });
+}
+// undo 被服务端拒绝时返回 HTTP 200 + 完整 state（无 err），只在 log 末尾写「…期间有其他操作，无法撤销」
+// 故成功判定需额外查 log，否则用户会误以为撤销成功
+function doUndo() {
+  return op({op:'undo'}).then(j => {
+    if (!j) return;
+    const last = (j.log||[]).slice(-1)[0];
+    const m = last ? (last.m||'') : '';
+    // 两种拒绝原因文案不同，须分别提示，避免「无可撤销」被误报成「期间有其他操作」
+    if (/无可撤销/.test(m)) alert('暂无可撤销的操作');
+    else if (/无法撤销|期间有其他操作/.test(m)) alert('撤销失败：期间有其他操作');
   });
 }
 const isMine = p => me.seat === p;
 const mySeat = () => (me.seat==='1'||me.seat==='2') ? me.seat : '1';
+// 公开徽标（👁）暂不实现：服务端 sanitize() 会 strip revealed 字段，state 里没有 revealed/revealedIds，
+// 前端无法判定公开状态，故不渲染徽标（reveal 功能本身由服务端双视角保证，正常可用）。
+// 待服务端 sanitize 返回 revealedIds 字段后才能实现，见 docs/03 待办。
 
 function renderTable() {
   if (!S) return;
@@ -415,6 +438,7 @@ function renderTable() {
   addLabel(t, 30, TH/2+180, `${pl['1']??'空位'} （1P）`);
   $('#logContent').innerHTML = (S.log||[]).map(l=>
     `<div><span class="tg">${l.p==='sys'?'系统':(pl[l.p]||l.p)}</span>：${esc(l.m)}</div>`).join('');
+  window.LyceeRules?.onState?.(S, me);   // 跨 agent 钩子（规则辅助层，可选）
 }
 function addLabel(t,x,y,txt){
   const d=document.createElement('div'); d.style.cssText=`position:absolute;left:${x}px;top:${y}px;font-size:20px;font-weight:700;color:#ffffff22;pointer-events:none;letter-spacing:3px`;
@@ -443,13 +467,22 @@ function renderHand(t, p, cards) {
   d.style.cssText=`left:${x}px;top:${y}px;width:${w}px;height:${h}px`;
   d.innerHTML = `<span class="zlabel">${ZNAME.hand}${p==='2'?' ↑':' ↓'}</span><span class="zcount">${cards.length}</span>`;
   const mine = isMine(p);
-  const step = Math.min(62, cards.length? (w-80)/cards.length : 62);
+  const mode = localStorage.getItem('lycee_hand_arrange') || 'fan';   // fan=扇形 / overlap=重叠
+  const baseY = (h-80)/2 + 6;
+  const span = cards.length ? (w-80)/cards.length : 62;
+  const step = mode==='overlap' ? Math.min(24, Math.max(14, span)) : Math.min(62, span);
   cards.forEach((c,i)=>{
     const im = document.createElement('img');
-    im.src = (mine && c.c) ? img(c.c) : back;
-    im.className='cardimg'; im.style.cssText=`width:58px;height:80px;left:${14+i*step}px;top:${(h-80)/2+6}px`;
+    im.src = c.c ? img(c.c) : back;                                  // 含 reveal 公开的手牌显示正面
+    im.className = 'cardimg' + (mine?'':' opp') + (selected.has(c.i)?' sel':'');
+    const left = 14 + i*step;
+    let top = baseY, rot = 0;
+    if (mode==='fan') { const off = i - (cards.length-1)/2; rot = off*3; top = baseY - Math.abs(off)*3; }
+    im.style.cssText = `width:58px;height:80px;left:${left}px;top:${top}px`;
+    if (rot) im.style.transform = `rotate(${rot}deg)`;
     if (mine) { im.dataset.cid=c.c; im.dataset.cardid=c.i; attachDrag(im, [c.i]); }
     d.appendChild(im);
+    if (c.m && typeof c.m === 'object') addMarkerBadges(d, left, top, c.m, 58);
   });
   t.appendChild(d);
 }
@@ -459,19 +492,39 @@ function renderField(t, p, cards) {
   d.className='zone'; d.dataset.zone='field'; d.dataset.seat=p;
   d.style.cssText=`left:${x}px;top:${y}px;width:${w}px;height:${h}px`;
   d.innerHTML = `<span class="zlabel">${ZNAME.field}${p==='2'?' ↑':' ↓'}</span>`;
+  const mine = isMine(p);
   for (const c of cards) {
     if (c.x==null) continue;
+    const relx = c.x - CW/2, rely = c.y - CH/2;
+    const visible = !!(c.f && c.c);        // 盖伏（f=false）连自己也不看卡面；对手侧 c=null 由服务端保证
+    const oppHidden = !mine && !c.f;        // 对手盖伏：不显示、不可交互
+    // 叠放子卡：偏移 3px/张 露出层次，先画子卡、父卡最后覆盖到最上层
+    if (Array.isArray(c.stack) && c.stack.length) {
+      c.stack.forEach((sc, k) => {
+        const ch = document.createElement('img');
+        ch.src = (c.f && sc.c) ? img(sc.c) : back;   // 叠放层随父卡盖伏状态一起隐面
+        ch.className = 'cardimg stacked';
+        ch.style.left = (relx + (k+1)*3) + 'px';
+        ch.style.top  = (rely + (k+1)*3) + 'px';
+        ch.style.zIndex = String(1 + k);
+        d.appendChild(ch);
+      });
+    }
     const im = document.createElement('img');
-    const oppHidden = !isMine(p) && !c.f;
-    im.src = (c.f && c.c) ? img(c.c) : back;
-    im.className = 'cardimg' + (c.f?'':' facedown') + (oppHidden?' opp':'') + (selected.has(c.i)?' sel':'');
-    im.style.left = (x + c.x - CW/2)+'px'; im.style.top = (y + c.y - CH/2)+'px';
+    im.src = visible ? img(c.c) : back;
+    im.className = 'cardimg' + (c.f?'':' facedown') + (oppHidden?' opp':'') + (selected.has(c.i)?' sel':'') + (c.r?' rotated':'');
+    im.style.left = relx + 'px'; im.style.top = rely + 'px';
+    im.style.zIndex = String((c.stack?c.stack.length:0) + 2);   // 父卡始终在最上
     if (c.r) im.style.transform = 'rotate(90deg)';
     im.dataset.cardid = c.i;
-    if (!oppHidden) attachDrag(im, [c.i], c);
+    if (mine) attachDrag(im, [c.i], c);                          // 仅自己的卡可拖拽
     im.oncontextmenu = e => { e.preventDefault(); fieldCardMenu(p, c); };
     im.onpointerdown = e => { if (e.button===0 && !e.ctrlKey && !drag) { selected.clear(); selected.add(c.i); } };
     d.appendChild(im);
+    // 角标（独立于旋转，保持正立，不遮挡拖拽）
+    // 角标用 c.m / c.stack 判定（与卡面显示无关），卡图单独用 c.f && c.c 判定
+    if (c.m && typeof c.m === 'object') addMarkerBadges(d, relx, rely, c.m, CW);
+    if (c.r) addRotateBadge(d, relx, rely);
   }
   t.appendChild(d);
 }
@@ -613,11 +666,75 @@ function fieldCardMenu(p, c) {
       mk('→ 墓地', ()=>op({op:'move', ids:[c.i], zone:'trash'}));
       mk('→ 除外', ()=>op({op:'move', ids:[c.i], zone:'exile'}));
       mk('→ 对方场地', ()=>op({op:'move', ids:[c.i], zone:'field', dstSeat:p==='1'?'2':'1', x:c.x, y:c.y}));
+      // —— M2 新 op（仅自己的牌可操作，服务端亦校验座位）——
+      mk('叠放其他卡到此…', ()=>stackMenu(p, c));
+      mk('加标记…', ()=>markerMenu(p, c));
+      mk('公开给对手…', ()=>revealMenu(p, c));
     } else {
       mk('→ 墓地', ()=>op({op:'move', ids:[c.i], zone:'trash'}));
     }
+    // 撤销本座位上一步（观战者无意义，故限定玩家席）
+    if (me.seat==='1' || me.seat==='2') mk('↩ 撤销上一步', ()=>doUndo());
   });
 }
+// 叠放：把本座位其他卡叠到目标卡（onto）上，多选
+function stackMenu(p, onto) {
+  const my = S.zones[p];
+  const opts = [];
+  for (const zn of ['field','hand','deck','trash','exile','side'])
+    (my[zn]||[]).forEach(card => { if (card.i !== onto.i) opts.push({zn, card}); });
+  modal(`<h3>叠放到：${onto.c?cname(onto.c):'??'}（共 ${opts.length} 张可选，点选要叠上的卡）</h3>
+    <div class="rowwrap" style="max-height:50vh;overflow:auto"></div>
+    <div class="row"><button class="primary" id="stackGo">确认叠放</button><button id="stackCancel">取消</button></div>`, b=>{
+    const w = b.querySelector('.rowwrap'); const pick = new Set();
+    opts.forEach(({zn,card})=>{
+      const dd = document.createElement('div'); dd.className='peekcard'; dd.style.cursor='pointer';
+      dd.innerHTML = `<img src="${card.c?img(card.c):back}" onerror="this.src='${back}'"><div>${card.c?esc(cname(card.c)):'??'}<br><span class="zlabel">${ZNAME[zn]}</span></div>`;
+      dd.onclick = () => { if (pick.has(card.i)) { pick.delete(card.i); dd.style.outline=''; } else { pick.add(card.i); dd.style.outline='2px solid var(--acc)'; } };
+      w.appendChild(dd);
+    });
+    b.querySelector('#stackCancel').onclick = closeModal;
+    b.querySelector('#stackGo').onclick = () => { closeModal(); const ids=[...pick]; if (ids.length) op({op:'stack', ids, onto:onto.i}); };
+  });
+}
+// 加标记：文字 + 预设 + delta ±1
+function markerMenu(p, c) {
+  const presets = ['伤害','+1/+1','指示物','充能'];
+  modal(`<h3>加标记：${c.c?cname(c.c):'??'}</h3>
+    <div>快捷：<span id="mkPresets" class="rowwrap"></span></div>
+    <div class="row">文字：<input id="mkText" class="decko" style="min-height:0;flex:1" placeholder="标记文字（≤16字）"></div>
+    <div class="row"><button id="mkPlus">+1</button><button id="mkMinus">-1</button><span class="hint">计数标记 ±1（减到 0 自动移除）</span></div>`, b=>{
+    const tp = b.querySelector('#mkText'); const ps = b.querySelector('#mkPresets');
+    presets.forEach(t=>{ const x=document.createElement('button'); x.className='mitem'; x.style.display='inline-block'; x.style.width='auto'; x.textContent=t; x.onclick=()=>{tp.value=t;}; ps.appendChild(x); });
+    b.querySelector('#mkMinus').onclick = () => { closeModal(); const t=tp.value.trim(); if (t) op({op:'marker', ids:[c.i], text:t, delta:-1}); };
+    b.querySelector('#mkPlus').onclick  = () => { closeModal(); const t=tp.value.trim(); if (t) op({op:'marker', ids:[c.i], text:t, delta:1}); };
+  });
+}
+// 公开给对手：选持续时间（默认 5s，服务端 clamp[1,1000]）
+function revealMenu(p, c) {
+  modal(`<h3>公开给对手：${c.c?cname(c.c):'??'}</h3>
+    <div class="row">持续秒数：<input id="rvDur" type="number" min="1" max="1000" value="5" style="width:90px"></div>
+    <div class="row"><button class="primary" id="rvGo">公开</button><button id="rvCancel">取消</button></div>`, b=>{
+    b.querySelector('#rvCancel').onclick = closeModal;
+    b.querySelector('#rvGo').onclick = () => { closeModal(); const dur=parseInt(b.querySelector('#rvDur').value)||5; op({op:'reveal', ids:[c.i], dur}); };
+  });
+}
+/* ── 角标（独立于卡图旋转，保持正立覆盖层）── */
+function addMarkerBadges(d, relx, rely, m, cw) {
+  let i = 0;
+  for (const [text,count] of Object.entries(m)) {
+    const b = document.createElement('div'); b.className='marker-badge';
+    b.textContent = `${text}×${count}`;
+    b.style.left = (relx + cw - 4) + 'px'; b.style.top = (rely + 2 + i*16) + 'px';
+    d.appendChild(b); i++;
+  }
+}
+function addRotateBadge(d, relx, rely) {
+  const b = document.createElement('div'); b.className='rotate-badge'; b.textContent='⟳';
+  b.style.left = (relx + 2) + 'px'; b.style.top = (rely + CH - 20) + 'px';
+  d.appendChild(b);
+}
+// addRevealBadge 随 isRevealed 一并移除：无 revealedIds 数据源时无法判定，避免显示错误状态
 
 /* ══════════ boot ══════════ */
 const esc = s => String(s).replace(/[&<>"]/g, m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));
@@ -702,6 +819,19 @@ function init() {
         };
       });
     };
+    // —— M2 新 op 顶栏按钮（动态追加，不动 index.html）——
+    const tb = $('#topbar');
+    const mkTop = (label, title, fn) => { const x = document.createElement('button'); x.textContent = label; x.title = title; x.onclick = fn; tb.appendChild(x); return x; };
+    mkTop('🎲掷骰', '掷骰子（可指定面数 2-100）', () => { const n = prompt('骰子面数 (2-100)', '6'); if (!n) return; const v = Math.max(2, Math.min(100, parseInt(n) || 6)); op({op:'roll', n:v}); });
+    mkTop('🪙硬币', '抛硬币（表/裏）', () => op({op:'coin'}));
+    mkTop('↩撤销', '撤销本座位上一步', () => { if (me.seat!=='1' && me.seat!=='2') return alert('观战者不能撤销'); doUndo(); });
+    const arrBtn = mkTop('手牌:扇形', '切换手牌排列（扇形 / 重叠）', () => {
+      const m = localStorage.getItem('lycee_hand_arrange') === 'overlap' ? 'fan' : 'overlap';
+      localStorage.setItem('lycee_hand_arrange', m);
+      arrBtn.textContent = '手牌:' + (m==='overlap' ? '重叠' : '扇形');
+      if (S) renderTable();
+    });
+    arrBtn.textContent = '手牌:' + (localStorage.getItem('lycee_hand_arrange') === 'overlap' ? '重叠' : '扇形');
     $('#table').onclick = null;
     // table scale fit
     const fit = () => {
@@ -712,4 +842,17 @@ function init() {
     new ResizeObserver(fit).observe($('#tableWrap')); fit();
   });
 }
+/* ══════════ 跨 agent 接口契约（M5 规则辅助层依赖） ══════════ */
+// 导出稳定 API；签名必须与 docs/04-modules M2 契约一致，禁止改动键名/签名
+window.LyceeApp = {
+  getState: () => S,                 // 最新服务端 state（可能为 null）
+  getMe:    () => me,                // {seat, token, room, pass}
+  getCards: () => CARDS,             // cid -> 卡数据
+  op,                                 // async (o) => state，发单个 op
+  api,                                // async (params) => json
+  img,                                // cid => 卡图 URL
+  attrIcon,                           // attr => 图标路径
+  esc,                                // 转义函数
+};
+
 init();

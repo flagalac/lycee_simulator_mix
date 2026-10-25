@@ -8,7 +8,7 @@
 │  Lobby   大厅/房间列表          │ HTTP │  loadRoom(json+文件锁)  │
 │  Builder 构筑器(大厅+对局复用)  │─────▶│  applyOps(纯函数)       │
 │  Table   1600x900 逻辑桌面      │ 轮询  │  sanitize(视角过滤)     │
-│ 每 1.6s GET state?rev=N 增量    │◀─────│  saveRoom(json原子写)   │
+│ 每 700ms GET state?rev=N 增量   │◀─────│  saveRoom(json原子写)   │
 └────────────────────────────────┘      └─── server/rooms/*.json ──┘
 ```
 
@@ -65,7 +65,8 @@
 响应 = 操作者视角的完整 state（rev 递增）。其他玩家靠 `?act=state&rev=N` 轮询；
 rev 相同返回 `{same:true}` 空荷，省流量。
 
-### 已实现 ops 全集（2026-10-25 v0.3，全部经双座位 curl 实测）
+### 已实现 ops 全集（v0.4，**18 个**，全部经双座位 curl 实测 + 端到端验收）
+> 注：早期文档写的「19 个」有误，`applyOps` 的 switch 实际 18 个 case，以本节清单为准。
 
 ```jsonc
 // —— 基础（v0.1）——
@@ -103,4 +104,22 @@ rev 相同返回 `{same:true}` 空荷，省流量。
 - 区域布局常量 `ZR`（P2 上半 / P1 下半，deck/trash/exile/side 右列，hand 右下）
 - 拖拽：pointerdown 捕获 → ghost 跟随 → pointerup 计算落点区域 → 发 op
 - 右键菜单：完全复刻原版动作集 + 扩展项
-- 轮询节流：桌面视图 1.6s；构筑器无轮询
+- 轮询节流：桌面视图 **700ms**（早期文档写 1.6s 已过时）；构筑器无轮询
+
+## 6. 前端消费约定（v0.4 实证修正，勿回退）
+
+以下三条是 v0.4 开发时经 curl 实测确认的**服务端真实行为**，改前端时必须遵守：
+
+1. **`act` 参数必须走 query，不能放 body**
+   服务端只读 `$_GET['act']`（api.php:395）。把 `act` 放进 POST body 会返回 `{"ok":false,"err":"unknown act"}`。
+   → 正确：`POST /server/api.php?act=op` + body `{room,token,ops}`。
+2. **成功响应用「无 `err`」判定，不要用 `!j.ok`**
+   `act=op` 与 `act=state` 的成功响应是**裸 state，没有 `ok` 字段**（只有 `create/join/list` 返回 `ok:true`）。
+   用 `!j.ok` 会让每个 op 弹 `undefined`、pollState 永不赋值 → **桌面永不渲染**。
+   → 正确：`if (j.err) { 报错 } else { 成功 }`；`same:true` 分支优先返回。
+3. **私密区 vs 公开区**（`server/api.php` `PRIVATE_ZONES = ['deck','hand','side']`）
+   - 私密（对手/观战者 `c=null`）：`deck` `hand` `side`
+   - 公开（`c` 可见，符合 Lycee 规则）：`field`（盖伏除外）、`trash`、`exile`
+   - 例外：盖伏卡（`f=false`）即便在公开区也置 `c=null`，其 `m`/`stack` 一并 strip
+   - `reveal` 有效期内目标卡对所有人可见，`expiresRev` 过后自动重新隐藏
+   - 观战者（第三人加入即观战）能看到场上正面卡，这是**正确的**，不要误当缺陷
