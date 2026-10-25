@@ -1,0 +1,46 @@
+# Lycee Simulator Mix — 研发文档中心
+
+> 目标：复刻并超越已停运的《Lycee Overture Simulator》（riki Games, 2021, Unity+Photon）。
+> 当前状态：**v0.2 可玩原型**（Web 单页 + PHP 后端 + 9728 卡全量数据）。
+
+## 文档地图（按职责入口）
+
+| 文档 | 内容 | 谁读 |
+|---|---|---|
+| [01-overview.md](01-overview.md) | 项目定位、原版逆向结论、设计原则 | 所有 agent 必读 |
+| [02-data.md](02-data.md) | 双数据源、卡牌 schema、ETL 管线、CDN 资源 | 数据/前端 agent |
+| [03-architecture.md](03-architecture.md) | 总体架构、同步协议、状态模型、信息隐藏 | 后端/联机 agent |
+| [04-modules.md](04-modules.md) | M1-M7 模块规格、验收标准、**agent 分工表** | 所有 agent |
+| [05-roadmap.md](05-roadmap.md) | 优化提案（超越原版部分）、优先级路线图 | 规划者 |
+| [06-conventions.md](06-conventions.md) | 代码约定、agent 交接协议、测试方法 | 所有 agent 必读 |
+| [07-老Lycee-FAQ结构化笔记.md](07-老Lycee-FAQ结构化笔记.md) | 老版官方 FAQ 全量 2226 条裁定中文结构化笔记（91 章 / 119 处待确认） | 规则引擎 agent 必读 |
+| [08-新旧规则差异与旧版专属能力.md](08-新旧规则差异与旧版专属能力.md) | 旧→OVERTURE 变更点 12 条核验、老版 17 种基本能力全表、新旧对照、コンバージョン | 规则引擎 agent 必读 |
+| [../rule/lycee_verture_rule_text_all.txt](../rule/lycee_verture_rule_text_all.txt) | 官方 LYCEE OVERTURE ジャッジ用詳細ルール全文（编号 0001–1600） | 裁定基准 |
+
+## 一分钟上手
+
+```bash
+cd C:/Users/Flagalac/WorkBuddy/lycee_simulator_mix
+php -S 127.0.0.1:8642 -t .        # docroot 必须是项目根
+# 打开 http://127.0.0.1:8642/web/
+```
+
+## 仓库结构
+
+```
+web/          前端 (index.html / app.js / style.css / cards.json / icons/ / cards/本地兜底图)
+server/       api.php (房间制状态同步, JSON 文件存储, 无数据库)
+data/         carddb.json (Unity侧) / spider_cards.json (爬虫侧) / cdn_missing.json
+tools/        etl_spider.py / merge_cards.py / export_images.py / check_cdn.py / verify_cdn_all.py
+docs/         本文档中心
+```
+
+## 硬事实速查（已验证，勿再考证）
+
+- 卡牌总数 **9728**：CH 8368 / EV 871 / IT 298 / AR 191；闪卡 1943
+- 属性枚举：`Star=星 Snow=雪 Moon=Moon 花 Flower 宙 Sky 日 Sun`（Unity 数值 0-5；0=Star 极稀有）
+- 属性图标：`cr_icon_01=雪 02=月 03=花 04=宙 05=日 06=無 08=0 09=T`（web/icons/ 已复用）
+- 卡图 CDN：`https://moetcg-card.hkg.bcebos.com/lycee-img/{ch|ev|it|ar}_{编号数字}{后缀字母大写}_l.jpg`
+  - 例：`CH-5629B` → `ch_5629B_l.jpg`；`EV-0639` → `ev_0639_l.jpg`
+- 原版**没有规则引擎**，纯手动桌面（TTS 式）→ 规则引擎是本项目的差异化方向
+- 原版 DeckContent 结构：`{DeckName, CardAssetIDs[], Sleeve, Playmat}`（localStorage 兼容）

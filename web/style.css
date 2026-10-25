@@ -1,0 +1,113 @@
+:root{
+  --bg:#16181d; --panel:#1f232b; --panel2:#262b35; --line:#3a4150;
+  --tx:#e8eaf0; --tx2:#9aa3b2; --acc:#e8543f; --acc2:#f0917b; --ok:#5dbb7e;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.5 system-ui,"Microsoft Yahei",sans-serif;overflow:hidden}
+button{background:var(--panel2);color:var(--tx);border:1px solid var(--line);border-radius:6px;padding:5px 12px;cursor:pointer;font-size:13px}
+button:hover{border-color:var(--acc2)}
+button.primary{background:var(--acc);border-color:var(--acc);color:#fff}
+input,select{background:var(--panel2);border:1px solid var(--line);color:var(--tx);border-radius:6px;padding:5px 8px;font-size:13px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:6px 0}
+.screen{height:100vh;display:flex;flex-direction:column}
+h1{margin:18px 0 10px;font-size:26px}
+h1 .mix{color:var(--acc)}
+h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
+.hint{font-size:12px;color:var(--tx2);font-weight:400}
+
+/* lobby */
+#lobby{padding:0 22px;overflow:auto}
+.lobby-grid{display:flex;gap:16px;align-items:flex-start}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}
+.panel.grow{flex:1}
+.panel label{display:flex;gap:8px;align-items:center;margin:8px 0}
+.roomlist{margin-top:10px;max-height:300px;overflow:auto}
+.roomitem{display:flex;gap:10px;align-items:center;padding:7px 10px;border:1px solid var(--line);border-radius:8px;margin-bottom:6px;cursor:pointer}
+.roomitem:hover{border-color:var(--acc2)}
+.roomitem .rid{font-weight:700;color:var(--acc2);letter-spacing:2px}
+.decktools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+.creator{display:flex;gap:10px;height:52vh}
+.creator .col{flex:1;display:flex;flex-direction:column;min-width:0}
+.searchbar{display:flex;gap:6px;margin-bottom:6px;flex-wrap:wrap}
+.cardlist{flex:1;overflow:auto;background:var(--panel2);border:1px solid var(--line);border-radius:8px}
+.crow{display:flex;gap:8px;align-items:center;padding:4px 8px;border-bottom:1px solid #2c313c;cursor:pointer;font-size:13px}
+.crow:hover{background:#2f3542}
+.crow img{width:30px;height:42px;object-fit:cover;border-radius:3px;flex:none}
+.crow .cid{color:var(--acc2);font-family:monospace;font-size:12px;width:84px;flex:none}
+.crow .attrs{margin-left:auto;display:flex;gap:3px;align-items:center}
+.attr{width:16px;height:16px;border-radius:50%;display:inline-block;border:1px solid #0008}
+.a-Star{background:#8f8f9c}.a-Snow{background:#5aa7e8}.a-Moon{background:#e8c84e}.a-Flower{background:#e86a9a}.a-Sky{background:#7ecbe0}.a-Sun{background:#e8793f}
+/* 官方属性图标 (雪月花宙日) 优先于色块 */
+.crow .ai{width:17px;height:17px;object-fit:contain;flex:none;background:#0000;border-radius:0}
+.pvp{font-family:monospace;font-size:11px;color:var(--tx2);background:#0004;border-radius:4px;padding:0 4px;letter-spacing:-.3px}
+.pvp::before{content:'AP/DP/SP ';font-size:9px;opacity:.6}
+/* 卡组: 大卡图 × 数量 网格 */
+#deckList,#deckList2{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:8px;padding:8px;align-content:start}
+#deckList .dtile,#deckList2 .dtile{position:relative;line-height:0}
+#deckList .dtile img,#deckList2 .dtile img{width:100%;height:auto;display:block;border-radius:6px;box-shadow:0 2px 6px #000a;cursor:pointer}
+#deckList .dtile:hover img,#deckList2 .dtile:hover img{outline:2px solid var(--acc);outline-offset:-2px}
+.dtile .dcnt{position:absolute;right:3px;bottom:3px;background:#000c;color:#ffd76a;font-weight:700;font-size:12px;padding:1px 5px;border-radius:8px;line-height:1.3}
+.dempty{grid-column:1/-1;text-align:center;color:var(--tx2);padding:36px 10px;font-size:13px;line-height:1.5}
+
+/* 悬浮卡详情 (hover 显示大图+卡名编号+效果) */
+#cardTip{position:fixed;z-index:200;width:560px;display:flex;gap:12px;background:var(--panel);border:1px solid var(--acc2);border-radius:12px;padding:12px;box-shadow:0 10px 34px #000b;pointer-events:none;line-height:1.6}
+#cardTip .tip-img{width:200px;flex:none;border-radius:8px;align-self:flex-start}
+#cardTip .tip-body{flex:1;min-width:0;font-size:12px}
+.tip-title{font-size:16px;font-weight:700;margin-bottom:4px;line-height:1.3}
+.tip-cid{font-family:monospace;font-size:12px;color:var(--acc2);font-weight:400;margin-left:6px}
+.tip-line{color:var(--tx2);display:flex;align-items:center;gap:3px}
+.tip-pvp{display:flex;gap:14px;margin:6px 0;font-size:12px}
+.tip-pvp b{font-size:14px;color:var(--tx)}
+.tip-eff{white-space:pre-wrap;background:#0003;border-radius:6px;padding:8px;margin:6px 0;max-height:190px;overflow:auto}
+.tip-eff.dim{color:var(--tx2)}
+.tip-meta,.tip-qa{color:var(--tx2);margin-top:6px;font-size:11px}
+.tip-qa b{color:var(--acc2)}
+.tg{color:var(--acc2)}
+/* 卡牌详情 */
+.cardinfo{display:flex;gap:12px;align-items:flex-start}
+.cardinfo img{width:150px;border-radius:8px;flex:none}
+.cardinfo .ci-body{font-size:12px;line-height:1.7;min-width:0}
+.cardinfo .ci-eff{white-space:pre-wrap;background:#0003;border-radius:6px;padding:8px;margin-top:6px;max-height:240px;overflow:auto}
+.cardinfo .ci-meta{color:var(--tx2);margin-top:6px}
+.pagebar{display:flex;gap:10px;align-items:center;justify-content:center;padding:6px}
+.stats{padding:6px 10px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;margin-bottom:6px;font-size:12px;color:var(--tx2)}
+.stats b{color:var(--tx)}
+.bar{display:inline-block;height:8px;border-radius:4px;background:var(--acc);vertical-align:middle;margin:0 6px}
+
+/* table */
+#topbar{display:flex;gap:8px;align-items:center;padding:6px 10px;background:var(--panel);border-bottom:1px solid var(--line);flex:none}
+#roomLabel{font-weight:700;color:var(--acc2)}
+#seatLabel,#firstLabel{color:var(--tx2)}
+#tableWrap{flex:1;overflow:hidden;position:relative;background:
+  radial-gradient(circle at 50% 50%, #23303a 0%, #141a20 70%)}
+#table{position:absolute;left:50%;top:50%;width:1600px;height:900px;transform-origin:center}
+.zone{position:absolute;border:1.5px dashed #4a5568;border-radius:10px;background:#1b222b99}
+.zone .zlabel{position:absolute;top:2px;left:8px;font-size:11px;color:#8fa0b5;pointer-events:none}
+.zone .zcount{position:absolute;top:2px;right:8px;font-size:12px;color:var(--acc2);font-weight:700;pointer-events:none}
+.pile{position:relative}
+.pile img{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:72px;height:100px;object-fit:cover;border-radius:5px;box-shadow:0 0 0 1px #000,0 2px 6px #0009}
+.cardimg{position:absolute;width:84px;height:118px;border-radius:6px;box-shadow:0 2px 8px #000a;cursor:grab;user-select:none;touch-action:none}
+.cardimg.sel{outline:3px solid var(--acc)}
+.cardimg.facedown{background:#26303d}
+.cardimg.opp{pointer-events:none}
+.token{position:absolute;background:#ffe9a8;color:#43310a;border-radius:6px;padding:2px 8px;font-size:13px;font-weight:700;box-shadow:0 2px 6px #0008;cursor:grab;max-width:220px}
+.handmini{position:relative;height:100px}
+.handmini img{position:absolute;top:0;width:58px;height:80px;object-fit:cover;border-radius:4px;box-shadow:0 1px 4px #000a}
+
+/* menus / dialogs */
+#modal{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center;z-index:60}
+.modalbox{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;min-width:260px}
+.mitem{display:block;width:100%;text-align:left;padding:8px 14px;margin:2px 0}
+#jankenPanel{position:fixed;left:50%;top:40%;transform:translate(-50%,-50%);background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px 24px;z-index:70;text-align:center}
+#jankenBtns button{font-size:22px;padding:10px 18px;margin:0 8px}
+#jankenState{margin:10px 0;color:var(--acc2);min-height:22px}
+#peekPanel{position:fixed;right:16px;bottom:16px;width:420px;max-height:60vh;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px;z-index:55;overflow:auto}
+.rowwrap{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.peekcard{width:64px;text-align:center;cursor:pointer}
+.peekcard img{width:64px;height:90px;border-radius:4px}
+.peekcard div{font-size:10px;color:var(--tx2);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#logPanel{position:fixed;left:10px;bottom:10px;width:360px;max-height:34vh;background:#000c;border:1px solid var(--line);border-radius:10px;padding:8px;overflow:auto;z-index:50;font-size:12px}
+#creatorOverlay{position:fixed;inset:0;background:#000b;z-index:80;display:flex;align-items:center;justify-content:center}
+.creatorbox{position:relative;width:min(1100px,96vw);background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px}
+.creatorbox .creator{height:56vh}
+.close{position:absolute;right:10px;top:10px}

@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lycee Simulator Mix</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ═══════════ 大厅 ═══════════ -->
+<div id="lobby" class="screen">
+  <h1>Lycee Simulator <span class="mix">Mix</span></h1>
+  <div class="lobby-grid">
+    <section class="panel">
+      <h2>联机</h2>
+      <label>昵称 <input id="myName" maxlength="12" placeholder="P1"></label>
+      <div class="row">
+        <button id="btnRefresh">刷新房间</button>
+        <button id="btnCreate" class="primary">创建房间</button>
+      </div>
+      <div class="row" id="createBox" hidden>
+        <input id="roomName" placeholder="房间名" maxlength="24">
+        <input id="roomPass" placeholder="密码(可空)" maxlength="16">
+        <button id="btnDoCreate" class="primary">建</button>
+      </div>
+      <label>加入 <input id="joinRoom" placeholder="房间号" maxlength="4" style="width:80px;text-transform:uppercase">
+        <input id="joinPass" placeholder="密码" maxlength="16" style="width:90px">
+        <button id="btnJoin">加入</button></label>
+      <div id="roomList" class="roomlist"></div>
+    </section>
+
+    <section class="panel grow">
+      <h2>构筑器 <span class="hint">卡组存于浏览器 localStorage</span></h2>
+      <div class="decktools">
+        <select id="deckSel"></select>
+        <button id="btnDeckNew">新建</button>
+        <button id="btnDeckDel">删除</button>
+        <input id="deckName" placeholder="卡组名" maxlength="24">
+        <button id="btnDeckSave" class="primary">保存</button>
+      </div>
+      <div class="creator">
+        <div class="col">
+          <div class="searchbar">
+            <input id="q" placeholder="搜索卡名 / 卡号">
+            <select id="fType"><option value="">全部类型</option><option>CH</option><option>EV</option><option>IT</option><option>AR</option></select>
+            <select id="fAttr"><option value="">全部属性</option><option>Star</option><option>Snow</option><option>Moon</option><option>Flower</option><option>Sky</option><option>Sun</option></select>
+            <select id="fEx"><option value="">EX全</option><option>0</option><option>1</option><option>2</option><option>3</option></select>
+          </div>
+          <div id="cardList" class="cardlist"></div>
+          <div class="pagebar"><button id="pgPrev">◀</button><span id="pgInfo"></span><button id="pgNext">▶</button></div>
+        </div>
+        <div class="col">
+          <div id="stats" class="stats"></div>
+          <div id="deckList" class="cardlist"></div>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<!-- ═══════════ 对局桌面 ═══════════ -->
+<div id="tableScreen" class="screen" hidden>
+  <div id="topbar">
+    <button id="btnLobby">◀ 大厅</button>
+    <span id="roomLabel"></span>
+    <span id="seatLabel"></span>
+    <span id="firstLabel"></span>
+    <button id="btnJanken">猜拳</button>
+    <button id="btnRestart">重新开局</button>
+    <button id="btnToken">+标记</button>
+    <button id="btnCreator">构筑/换卡组</button>
+    <span id="logToggleWrap"><button id="btnLog">日志</button></span>
+  </div>
+  <div id="tableWrap"><div id="table"></div></div>
+  <div id="logPanel" hidden><div id="logContent"></div></div>
+  <div id="peekPanel" hidden><h3 id="peekTitle"></h3><div id="peekList" class="rowwrap"></div>
+    <div class="row"><button id="peekClose">关闭</button></div></div>
+</div>
+
+<!-- 构筑器在 table 中复用 lobby 的面板 -->
+<div id="creatorOverlay" hidden>
+  <div class="creatorbox">
+    <button id="btnCreatorClose" class="close">✕</button>
+    <div class="decktools">
+      <select id="deckSel2"></select>
+      <input id="deckName2" placeholder="卡组名" maxlength="24">
+      <button id="btnDeckSave2" class="primary">保存</button>
+      <span id="creatorHint">选卡组后点「装入」上场</span>
+    </div>
+    <div class="creator">
+      <div class="col">
+        <div class="searchbar">
+          <input id="q2" placeholder="搜索卡名 / 卡号">
+          <select id="fType2"><option value="">全部类型</option><option>CH</option><option>EV</option><option>IT</option><option>AR</option></select>
+          <select id="fAttr2"><option value="">全部属性</option><option>Star</option><option>Snow</option><option>Moon</option><option>Flower</option><option>Sky</option><option>Sun</option></select>
+        </div>
+        <div id="cardList2" class="cardlist"></div>
+        <div class="pagebar"><button id="pgPrev2">◀</button><span id="pgInfo2"></span><button id="pgNext2">▶</button></div>
+      </div>
+      <div class="col">
+        <div id="stats2" class="stats"></div>
+        <div id="deckList2" class="cardlist"></div>
+      </div>
+    </div>
+    <div class="row" style="justify-content:flex-end;padding:8px">
+      <button id="btnLoadDeck" class="primary">装入卡组并上场</button>
+    </div>
+  </div>
+</div>
+
+<!-- 通用模态 -->
+<div id="modal" hidden><div class="modalbox" id="modalBox"></div></div>
+<div id="jankenPanel" hidden>
+  <h3>猜拳决定先攻</h3>
+  <div class="row" id="jankenBtns">
+    <button data-j="1">✊ 石</button><button data-j="2">✌ 剪</button><button data-j="3">✋ 布</button>
+  </div>
+  <div id="jankenState"></div>
+  <button id="jankenClose">关闭</button>
+</div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

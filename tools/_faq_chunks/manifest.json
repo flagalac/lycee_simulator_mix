@@ -1,0 +1,205 @@
+[
+ {
+  "chunk": 1,
+  "file": "tools/_faq_chunks/chunk_01.txt",
+  "chapters": [
+   "CH-00xx番台"
+  ],
+  "rows": 156,
+  "chars": 18233
+ },
+ {
+  "chunk": 2,
+  "file": "tools/_faq_chunks/chunk_02.txt",
+  "chapters": [
+   "CH-01xx番台"
+  ],
+  "rows": 122,
+  "chars": 14942
+ },
+ {
+  "chunk": 3,
+  "file": "tools/_faq_chunks/chunk_03.txt",
+  "chapters": [
+   "CH-02xx番台",
+   "CH-03xx番台"
+  ],
+  "rows": 192,
+  "chars": 20429
+ },
+ {
+  "chunk": 4,
+  "file": "tools/_faq_chunks/chunk_04.txt",
+  "chapters": [
+   "CH-04xx番台",
+   "CH-05xx番台",
+   "CH-06xx番台"
+  ],
+  "rows": 154,
+  "chars": 19020
+ },
+ {
+  "chunk": 5,
+  "file": "tools/_faq_chunks/chunk_05.txt",
+  "chapters": [
+   "CH-07xx番台",
+   "CH-08xx番台",
+   "CH-09xx番台",
+   "CH-10xx番台",
+   "CH-11xx番台"
+  ],
+  "rows": 138,
+  "chars": 18409
+ },
+ {
+  "chunk": 6,
+  "file": "tools/_faq_chunks/chunk_06.txt",
+  "chapters": [
+   "CH-12xx番台",
+   "CH-13xx番台",
+   "CH-14xx番台",
+   "CH-15xx番台",
+   "CH-16xx番台"
+  ],
+  "rows": 179,
+  "chars": 20512
+ },
+ {
+  "chunk": 7,
+  "file": "tools/_faq_chunks/chunk_07.txt",
+  "chapters": [
+   "CH-17xx番台",
+   "CH-18xx番台",
+   "CH-19xx番台",
+   "CH-20xx番台",
+   "CH-21xx番台",
+   "CH-22xx番台",
+   "CH-23xx番台"
+  ],
+  "rows": 146,
+  "chars": 21643
+ },
+ {
+  "chunk": 8,
+  "file": "tools/_faq_chunks/chunk_08.txt",
+  "chapters": [
+   "CH-24xx番台",
+   "CH-25xx番台",
+   "CH-26xx番台",
+   "CH-27xx番台",
+   "CH-28xx番台",
+   "CH-29xx番台",
+   "CH-30xx番台",
+   "CH-31xx番台",
+   "CH-32xx番台",
+   "CH-33xx番台",
+   "CH-34xx番台",
+   "CH-35xx番台",
+   "CH-36xx番台",
+   "CH-37xx番台",
+   "CH-38xx番台",
+   "CH-39xx番台",
+   "CH-40xx番台",
+   "CH-41xx番台"
+  ],
+  "rows": 159,
+  "chars": 20919
+ },
+ {
+  "chunk": 9,
+  "file": "tools/_faq_chunks/chunk_09.txt",
+  "chapters": [
+   "CH-42xx番台",
+   "CH-43xx番台",
+   "CH-44xx番台",
+   "CH-45xx番台",
+   "CH-46xx番台",
+   "CH-47xx番台",
+   "CH-48xx番台",
+   "CH-49xx番台",
+   "CH-50xx番台",
+   "CH-51xx番台",
+   "CH-52xx番台",
+   "CH-53xx番台",
+   "CH-54xx番台"
+  ],
+  "rows": 109,
+  "chars": 11717
+ },
+ {
+  "chunk": 10,
+  "file": "tools/_faq_chunks/chunk_10.txt",
+  "chapters": [
+   "EV-00xx番台"
+  ],
+  "rows": 177,
+  "chars": 18702
+ },
+ {
+  "chunk": 11,
+  "file": "tools/_faq_chunks/chunk_11.txt",
+  "chapters": [
+   "EV-01xx番台",
+   "EV-02xx番台",
+   "EV-03xx番台"
+  ],
+  "rows": 182,
+  "chars": 21571
+ },
+ {
+  "chunk": 12,
+  "file": "tools/_faq_chunks/chunk_12.txt",
+  "chapters": [
+   "EV-04xx番台",
+   "EV-05xx番台",
+   "EV-06xx番台",
+   "EV-07xx番台",
+   "IT-00xx番台"
+  ],
+  "rows": 157,
+  "chars": 18679
+ },
+ {
+  "chunk": 13,
+  "file": "tools/_faq_chunks/chunk_13.txt",
+  "chapters": [
+   "IT-01xx番台",
+   "IT-02xx番台",
+   "AR-00xx番台",
+   "AR-01xx番台"
+  ],
+  "rows": 149,
+  "chars": 21989
+ },
+ {
+  "chunk": 14,
+  "file": "tools/_faq_chunks/chunk_14.txt",
+  "chapters": [
+   "通用主题：アイテム",
+   "通用主题：ウェイクアップ",
+   "通用主题：エンドフェイズ",
+   "通用主题：キャラクター",
+   "通用主题：ゲーム準備",
+   "通用主题：ゴミ箱",
+   "通用主题：コンバージョン",
+   "通用主题：サポート",
+   "通用主题：スペアカード",
+   "通用主题：その他",
+   "通用主题：ターン",
+   "通用主题：デッキ",
+   "通用主题：バトル",
+   "通用主题：フィールド",
+   "通用主题：応募方法",
+   "通用主题：基本",
+   "通用主题：基本能力",
+   "通用主题：景品の到着",
+   "通用主题：効果",
+   "通用主题：使用代償",
+   "通用主题：切手",
+   "通用主题：宣言",
+   "通用主题：特殊能力"
+  ],
+  "rows": 206,
+  "chars": 19809
+ }
+]

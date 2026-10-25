@@ -1,0 +1,23 @@
+# 卡图本地兜底图 (917MB) — 已上 CDN: https://moetcg-card.hkg.bcebos.com/lycee-img/
+# 命名规则: {ch|ev|it|ar}_{编号数字}{变体后缀大写}_l.jpg
+web/cards/
+
+# 运行时房间数据 (JSON 快照, 无价值且含 token)
+server/rooms/
+
+# 中间产物
+tools/tmp/
+tools/sample_120.json
+tools/types_dump.txt
+
+# 环境 / 编辑器
+.workbuddy/
+*.pyc
+__pycache__/
+.venv/
+node_modules/
+.DS_Store
+Thumbs.db
+
+# 爬虫源库只读引用, 不入库
+*.db3

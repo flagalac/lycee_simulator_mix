@@ -1,0 +1,582 @@
+// Lycee Simulator Mix — front-end (vanilla ES module, polling sync)
+const $ = s => document.querySelector(s);
+const API = '../server/api.php';
+const TW = 1600, TH = 900;           // table logical size
+const CW = 84, CH = 118;             // card size on field
+
+// ── zone layout (2P top / 1P bottom) ──────────────────────────
+const PILES = ['deck','trash','exile','side'];
+const ZR = {
+  '2': { deck:[1120,30,100,140], trash:[1240,30,100,140], exile:[1360,30,100,140], side:[1480,30,100,140],
+         hand:[1120,190,460,110], field:[20,10,1080,420] },
+  '1': { deck:[1120,730,100,140], trash:[1240,730,100,140], exile:[1360,730,100,140], side:[1480,730,100,140],
+         hand:[1120,600,460,110], field:[20,470,1080,420] },
+};
+const ZNAME = {deck:'卡组',trash:'墓地',exile:'除外',side:'侧边',hand:'手牌',field:'场地'};
+const ATTRS = ['Star','Snow','Moon','Flower','Sky','Sun'];
+const ATTRC = {Star:'#8f8f9c',Snow:'#5aa7e8',Moon:'#e8c84e',Flower:'#e86a9a',Sky:'#7ecbe0',Sun:'#e8793f'};
+
+let CARDS = {};                       // cid -> {n,t,a,ex,k}
+let me = { seat:'s', token:'', room:'', pass:'' };
+let S = null;                         // latest state
+let polling = null;
+let deck = [];                        // builder current deck (array of cid)
+let qPage = 0, qPage2 = 0;
+let drag = null;                      // {ids, ox, oy, ghost}
+let selected = new Set();
+
+// ── 卡图: CDN 优先(官方原图), 本地导出兜底 ───────────────────
+// 命名规则 (实测): CH-5629B -> ch_5629B_l.jpg / EV-0639 -> ev_0639_l.jpg
+const CDN = 'https://moetcg-card.hkg.bcebos.com/lycee-img';
+function cdnUrl(cid) {
+  const m = /^([A-Z]+)-(\d+)([A-Z]*)$/.exec(cid);
+  return m ? `${CDN}/${m[1].toLowerCase()}_${m[2]}${m[3]}_l.jpg` : null;
+}
+const img = cid => cdnUrl(cid) || `cards/${encodeURIComponent(cid)}.jpg`;
+// 官方属性图标 (cr_icon_01..06 = 雪月花宙日無, 08=0, 09=T)
+const ICON = {
+  Snow:'cr_icon_01.gif', Moon:'cr_icon_02.gif', Flower:'cr_icon_03.gif',
+  Sky:'cr_icon_04.gif', Sun:'cr_icon_05.gif', None:'cr_icon_06.gif',
+  Star:'cr_icon_08.gif',
+};
+const attrIcon = a => `icons/${ICON[a] || ICON.None}`;
+const back = 'data:image/svg+xml,' + encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="84" height="118"><rect width="84" height="118" rx="6" fill="#26303d"/><circle cx="42" cy="59" r="26" fill="none" stroke="#4a5a70" stroke-width="3"/><text x="42" y="66" font-size="20" text-anchor="middle" fill="#4a5a70">L</text></svg>`);
+
+async function api(params, body) {
+  const r = await fetch(API + (params?'?'+new URLSearchParams(params):''),
+    body ? {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)} : undefined);
+  return r.json();
+}
+
+/* ══════════ data ══════════ */
+async function loadCards() {
+  const j = await (await fetch('cards.json')).json();
+  CARDS = j.cards;
+}
+const cname = cid => CARDS[cid]?.n ?? cid;
+const ctype = cid => CARDS[cid]?.t ?? '';
+
+/* ══════════ lobby ══════════ */
+async function refreshRooms() {
+  const j = await api({act:'list'});
+  const el = $('#roomList'); el.innerHTML = '';
+  for (const r of (j.rooms||[])) {
+    const d = document.createElement('div');
+    d.className = 'roomitem';
+    d.innerHTML = `<span class="rid">${r.id}</span><span>${esc(r.name)}</span>
+      <span style="color:var(--tx2)">${r.p1??'—'} vs ${r.p2??'—'}</span>
+      ${r.hasPass?'<span>🔒</span>':''}<span style="margin-left:auto;color:var(--tx2)">#${r.rev}</span>`;
+    d.onclick = () => { $('#joinRoom').value = r.id; joinRoom(); };
+    el.appendChild(d);
+  }
+  if (!j.rooms?.length) el.innerHTML = '<div style="color:var(--tx2);padding:8px">暂无房间，创建一个吧</div>';
+}
+async function createRoom() {
+  const j = await api(null, {act:'create', player: name(), name: $('#roomName').value || '未命名房间', pass: $('#roomPass').value});
+  if (!j.ok) return alert(j.err);
+  enterTable(j);
+}
+async function joinRoom() {
+  const j = await api(null, {act:'join', player: name(), room: $('#joinRoom').value.trim().toUpperCase(), pass: $('#joinPass').value});
+  if (!j.ok) return alert(j.err);
+  enterTable(j);
+}
+const name = () => $('#myName').value.trim() || 'P';
+
+/* ══════════ deck builder ══════════ */
+const DECKKEY = 'lycee_mix_decks';
+const decks = () => JSON.parse(localStorage.getItem(DECKKEY) || '{}');
+const saveDecks = d => localStorage.setItem(DECKKEY, JSON.stringify(d));
+
+function deckStats(list) {
+  const st = {total:list.length, CH:0,EV:0,IT:0,AR:0, ex:{0:0,1:0,2:0,3:0}, attr:{}};
+  for (const a of ATTRS) st.attr[a]=0;
+  const cnt = {};
+  for (const cid of list) {
+    const c = CARDS[cid]; if (!c) continue;
+    st[c.t]++; st.ex[c.ex]=(st.ex[c.ex]||0)+1;
+    for (const a of c.a) st.attr[a]++;
+    cnt[cid]=(cnt[cid]||0)+1;
+  }
+  st.dup = Object.entries(cnt).filter(([k,v])=>v>4).map(([k])=>k);
+  return st;
+}
+function renderStats(el) {
+  const s = deckStats(deck);
+  const maxa = Math.max(1,...ATTRS.map(a=>s.attr[a]));
+  el.innerHTML =
+    `<div>总数 <b>${s.total}</b> ｜ CH ${s.CH} · EV ${s.EV} · IT ${s.IT} · AR ${s.AR}
+     ${s.dup.length?`<span style="color:var(--acc)">⚠ 超4张: ${s.dup.length} 种</span>`:'<span style="color:var(--ok)">✓ 无超4张</span>'}</div>
+     <div>EX: ${[0,1,2,3].map(e=>`<b>${e}</b>×${s.ex[e]||0}`).join(' · ')}
+      ${ATTRS.map(a=>`${a} <b>${s.attr[a]}</b><span class="bar" style="width:${s.attr[a]/maxa*40}px;background:${ATTRC[a]}"></span>`).join(' ')}</div>`;
+}
+// 搜索: 卡号/卡名/效果/画师/原作 全文; 支持 `ap>=4` `ex:2` `cost:月` 等高级语法
+function searchCards(q,ft,fa,fe) {
+  q = (q||'').trim().toLowerCase();
+  let adv = null, apMin=null, dpMin=null, spMin=null, exq=null, costq=null;
+  // 解析高级 token
+  const toks = q.split(/\s+/).filter(Boolean);
+  const plain = [];
+  for (const t of toks) {
+    let m;
+    if ((m = /^(ap|dp|sp)([:><=]+)(\d+)$/.exec(t))) {
+      const v = +m[3];
+      if (m[1]==='ap') apMin = v; else if (m[1]==='dp') dpMin = v; else spMin = v;
+    } else if ((m = /^ex:(\d)$/.exec(t))) exq = +m[1];
+    else if ((m = /^cost:(.+)$/.exec(t))) costq = m[1];
+    else plain.push(t);
+  }
+  const kw = plain.join(' ');
+  const res = Object.entries(CARDS).filter(([cid,c]) => {
+    if (ft && c.t!==ft) return false;
+    if (fa && !(c.a||[]).includes(fa)) return false;
+    if (fe!=='' && fe!==undefined && fe!==null && String(c.ex)!==String(fe)) return false;
+    if (exq!==null && c.ex!==exq) return false;
+    if (apMin!==null && !(c.ap!=null && c.ap>=apMin)) return false;
+    if (dpMin!==null && !(c.dp!=null && c.dp>=dpMin)) return false;
+    if (spMin!==null && !(c.sp!=null && c.sp>=spMin)) return false;
+    if (costq) { const w = costq.toLowerCase();
+      if (!(c.cost||[]).some(a=>a.toLowerCase().startsWith(w))) return false; }
+    if (!kw) return true;
+    return cid.toLowerCase().includes(kw) || (c.n||'').toLowerCase().includes(kw)
+        || (c.eff||'').toLowerCase().includes(kw)
+        || (c.ill||'').toLowerCase().includes(kw)
+        || (c.orig||'').toLowerCase().includes(kw);
+  });
+  res.sort((a,b)=>a[0]<b[0]?-1:1);
+  return res;
+}
+function cardRow([cid,c], onclick, extra='') {
+  const d = document.createElement('div'); d.className='crow';
+  // CDN 失败 -> 本地导出图 -> 占位卡背, 三级降级
+  const local = `cards/${encodeURIComponent(cid)}.jpg`;
+  const pvp = (c.t==='CH' && c.ap!=null) ? `<span class="pvp">${c.ap}/${c.dp}/${c.sp}</span>` : '';
+  d.innerHTML =
+    `<img loading="lazy" src="${img(cid)}" data-local="${local}" onerror="if(!this.dataset.fb){this.dataset.fb=1;this.src=this.dataset.local;}else{this.src='${back}';}">
+    <span class="cid">${cid}${c.k?'✦':''}</span><span class="cname">${esc(c.n)}</span>
+    <span class="attrs">${(c.a||[]).map(a=>`<img class="ai" src="${attrIcon(a)}" title="${a}">`).join('')}${pvp}<span class="tg">EX${c.ex}</span></span>${extra}`;
+  d.onclick = onclick;
+  return d;
+}
+function renderCardList(el, page, list, add) {
+  el.innerHTML = '';
+  const per = 60, pages = Math.max(1, Math.ceil(list.length/per));
+  const p = Math.max(0, Math.min(page|0, pages-1));
+  list.slice(p*per,(p+1)*per).forEach(e => el.appendChild(cardRow(e, ()=>add(e[0]))));
+  return p; // 实际生效的页码（已 clamp），供调用方回写
+}
+function addToDeck(cid) { if (deck.length>=99) return; deck.push(cid); deckChanged(); }
+function removeFromDeck(idx) { deck.splice(idx,1); deckChanged(); }
+/* ── 卡组以「大卡图 × 数量」网格呈现; 悬停出卡名/编号/大图/效果 ── */
+function deckTile(cid, cnt) {
+  const d = document.createElement('div'); d.className='dtile';
+  d.innerHTML =
+    `<img loading="lazy" src="${img(cid)}" data-local="cards/${encodeURIComponent(cid)}.jpg" onerror="if(!this.dataset.fb){this.dataset.fb=1;this.src=this.dataset.local;}else{this.src='${back}';}">
+     <span class="dcnt">×${cnt}</span>`;
+  d.onmouseenter = e => showCardTip(cid, e);
+  d.onmousemove  = e => moveCardTip(e);
+  d.onmouseleave = hideCardTip;
+  d.oncontextmenu = ev => { ev.preventDefault();
+    const idxs = deck.map((x,j)=>x===cid?j:-1).filter(j=>j>=0);
+    removeFromDeck(idxs[idxs.length-1]); hideCardTip(); };
+  return d;
+}
+function deckChanged() {
+  renderStats($('#stats')); renderStats($('#stats2'));
+  const cnt={}; deck.forEach(c=>cnt[c]=(cnt[c]||0)+1);
+  const seen=new Set(); const uniq=[];
+  deck.forEach(cid=>{ if(!seen.has(cid)){seen.add(cid); uniq.push(cid);} });
+  for (const elId of ['#deckList','#deckList2']) {   // 大厅与对局内构筑器两处同步渲染
+    const el = $(elId); if (!el) continue;
+    el.innerHTML='';
+    uniq.forEach(cid=>el.appendChild(deckTile(cid, cnt[cid])));
+    if (!uniq.length) el.innerHTML = '<div class="dempty">卡组为空 — 从左侧点卡加入</div>';
+  }
+}
+
+/* ── 悬浮卡详情 ── */
+let TIP = null;
+function ensureTip() {
+  if (TIP) return TIP;
+  TIP = document.createElement('div'); TIP.id='cardTip'; TIP.hidden = true;
+  document.body.appendChild(TIP); return TIP;
+}
+function tipHTML(cid, c) {
+  const ai = a => `<img class="ai" src="${attrIcon(a)}" title="${a}">`;
+  const pvp = (c.t==='CH' && c.ap!=null)
+    ? `<div class="tip-pvp"><span>AP <b>${c.ap}</b></span><span>DP <b>${c.dp}</b></span><span>SP <b>${c.sp}</b></span></div>` : '';
+  const cost = (c.cost && c.cost.length)
+    ? `<div class="tip-line">cost ${c.cost.map(ai).join('')}</div>` : '';
+  return `<img class="tip-img" src="${img(cid)}" data-local="cards/${encodeURIComponent(cid)}.jpg" onerror="if(!this.dataset.fb){this.dataset.fb=1;this.src=this.dataset.local;}else{this.src='${back}';}">
+    <div class="tip-body">
+      <div class="tip-title">${esc(c.n)} <span class="tip-cid">${cid}${c.k?' ✦':''}</span></div>
+      <div class="tip-line">${c.t} · EX${c.ex} · ${(c.a||[]).map(ai).join('')}</div>
+      ${pvp}${cost}
+      ${c.eff ? `<div class="tip-eff">${esc(c.eff)}</div>` : '<div class="tip-eff dim">（无效果文本）</div>'}
+      ${c.orig ? `<div class="tip-meta">原作 ${esc(c.orig)}${c.ill?' ／ 画师 '+esc(c.ill):''}</div>` : ''}
+      ${c.qa ? `<div class="tip-qa"><b>Q&amp;A</b> ${esc(c.qa)}</div>` : ''}
+    </div>`;
+}
+function showCardTip(cid, ev) {
+  const c = CARDS[cid]; if (!c) return;
+  const t = ensureTip();
+  t.innerHTML = tipHTML(cid, c);
+  t.hidden = false; moveCardTip(ev);
+}
+function moveCardTip(ev) {
+  if (!TIP || TIP.hidden) return;
+  const w = TIP.offsetWidth, h = TIP.offsetHeight, pad = 16;
+  let x = ev.clientX + pad, y = ev.clientY + pad;
+  if (x + w > innerWidth  - 8) x = ev.clientX - w - pad;
+  if (y + h > innerHeight - 8) y = Math.max(8, innerHeight - h - 8);
+  TIP.style.left = Math.max(8, x) + 'px';
+  TIP.style.top  = Math.max(8, y) + 'px';
+}
+function hideCardTip() { if (TIP) TIP.hidden = true; }
+function refreshDeckSel() {
+  const ds = decks(); const names = Object.keys(ds);
+  for (const [sel,sel2] of [[$('#deckSel'),0],[$('#deckSel2'),0]]) {
+    sel.innerHTML = names.map(n=>`<option>${esc(n)}</option>`).join('') || '<option value="">（无卡组）</option>';
+  }
+}
+function loadDeckByName(n) {
+  const d = decks()[n]; if (!d) return;
+  deck = [...d.cards]; deckChanged();
+}
+
+/* ══════════ table ══════════ */
+function enterTable(j) {
+  me = {seat:j.seat, token:j.token, room:j.room, pass:$('#joinPass').value};
+  $('#lobby').hidden = true; $('#tableScreen').hidden = false;
+  $('#roomLabel').textContent = `房间 ${j.room}`;
+  $('#seatLabel').textContent = j.seat==='s' ? '（观战）' : `（${j.seat==='1'?'1P':'2P'}）`;
+  startPolling();
+}
+function backToLobby() {
+  clearInterval(polling); polling=null;
+  $('#tableScreen').hidden = true; $('#lobby').hidden = false;
+  refreshRooms();
+}
+function startPolling() {
+  polling = setInterval(pollState, 700); pollState();
+}
+async function pollState() {
+  const j = await api({act:'state', room:me.room, pass:me.pass, token:me.token, rev:S?S.rev:0});
+  if (!j.ok) { if (j.err) console.warn(j.err); return; }
+  if (j.same) return;
+  S = j;
+  renderTable();
+}
+function op(...ops) {
+  return api(null, {act:'op', room:me.room, pass:me.pass, token:me.token, ops}).then(j=>{
+    if (!j.ok) { alert(j.err); return null; }
+    S = j; renderTable(); return j;
+  });
+}
+const isMine = p => me.seat === p;
+const mySeat = () => (me.seat==='1'||me.seat==='2') ? me.seat : '1';
+
+function renderTable() {
+  if (!S) return;
+  $('#firstLabel').textContent = S.first ? `先攻: ${S.players[S.first]??S.first}` : '先攻: 未定';
+  const t = $('#table'); const keep = drag?.el;
+  t.innerHTML = '';
+  // zones
+  for (const p of ['2','1']) {
+    const zs = S.zones[p];
+    for (const zn of PILES) renderPile(t, p, zn, zs[zn]);
+    renderHand(t, p, zs.hand);
+    renderField(t, p, zs.field);
+  }
+  for (const tk of S.tokensUi||[]) renderToken(t, tk);
+  // labels
+  const pl = S.players||{};
+  addLabel(t, 30, TH/2-330, `${pl['2']??'空位'} （2P）`);
+  addLabel(t, 30, TH/2+180, `${pl['1']??'空位'} （1P）`);
+  $('#logContent').innerHTML = (S.log||[]).map(l=>
+    `<div><span class="tg">${l.p==='sys'?'系统':(pl[l.p]||l.p)}</span>：${esc(l.m)}</div>`).join('');
+}
+function addLabel(t,x,y,txt){
+  const d=document.createElement('div'); d.style.cssText=`position:absolute;left:${x}px;top:${y}px;font-size:20px;font-weight:700;color:#ffffff22;pointer-events:none;letter-spacing:3px`;
+  d.textContent=txt; t.appendChild(d);
+}
+function renderPile(t, p, zn, cards) {
+  const [x,y,w,h] = ZR[p][zn];
+  const d = document.createElement('div');
+  d.className='zone pile'; d.dataset.zone=zn; d.dataset.seat=p;
+  d.style.cssText=`left:${x}px;top:${y}px;width:${w}px;height:${h}px`;
+  d.innerHTML = `<span class="zlabel">${ZNAME[zn]}${p==='2'?' ↑':' ↓'}</span><span class="zcount">${cards.length}</span>`;
+  if (cards.length) {
+    const top = cards[0];
+    const im = document.createElement('img');
+    const showFace = (zn==='trash'||zn==='exile') && top.c;
+    im.src = showFace ? img(top.c) : back;
+    im.draggable=false; d.appendChild(im);
+  }
+  d.onpointerdown = e => { if (e.button===0 && !drag) pileMenu(p,zn,cards); };
+  t.appendChild(d);
+}
+function renderHand(t, p, cards) {
+  const [x,y,w,h] = ZR[p].hand;
+  const d = document.createElement('div');
+  d.className='zone'; d.dataset.zone='hand'; d.dataset.seat=p;
+  d.style.cssText=`left:${x}px;top:${y}px;width:${w}px;height:${h}px`;
+  d.innerHTML = `<span class="zlabel">${ZNAME.hand}${p==='2'?' ↑':' ↓'}</span><span class="zcount">${cards.length}</span>`;
+  const mine = isMine(p);
+  const step = Math.min(62, cards.length? (w-80)/cards.length : 62);
+  cards.forEach((c,i)=>{
+    const im = document.createElement('img');
+    im.src = (mine && c.c) ? img(c.c) : back;
+    im.className='cardimg'; im.style.cssText=`width:58px;height:80px;left:${14+i*step}px;top:${(h-80)/2+6}px`;
+    if (mine) { im.dataset.cid=c.c; im.dataset.cardid=c.i; attachDrag(im, [c.i]); }
+    d.appendChild(im);
+  });
+  t.appendChild(d);
+}
+function renderField(t, p, cards) {
+  const [x,y,w,h] = ZR[p].field;
+  const d = document.createElement('div');
+  d.className='zone'; d.dataset.zone='field'; d.dataset.seat=p;
+  d.style.cssText=`left:${x}px;top:${y}px;width:${w}px;height:${h}px`;
+  d.innerHTML = `<span class="zlabel">${ZNAME.field}${p==='2'?' ↑':' ↓'}</span>`;
+  for (const c of cards) {
+    if (c.x==null) continue;
+    const im = document.createElement('img');
+    const oppHidden = !isMine(p) && !c.f;
+    im.src = (c.f && c.c) ? img(c.c) : back;
+    im.className = 'cardimg' + (c.f?'':' facedown') + (oppHidden?' opp':'') + (selected.has(c.i)?' sel':'');
+    im.style.left = (x + c.x - CW/2)+'px'; im.style.top = (y + c.y - CH/2)+'px';
+    if (c.r) im.style.transform = 'rotate(90deg)';
+    im.dataset.cardid = c.i;
+    if (!oppHidden) attachDrag(im, [c.i], c);
+    im.oncontextmenu = e => { e.preventDefault(); fieldCardMenu(p, c); };
+    im.onpointerdown = e => { if (e.button===0 && !e.ctrlKey && !drag) { selected.clear(); selected.add(c.i); } };
+    d.appendChild(im);
+  }
+  t.appendChild(d);
+}
+function renderToken(t, tk) {
+  const d = document.createElement('div');
+  d.className='token'; d.textContent = tk.text;
+  d.style.left = tk.x+'px'; d.style.top = tk.y+'px';
+  d.oncontextmenu = e => { e.preventDefault(); op({op:'tokenDel', id:tk.id}); };
+  t.appendChild(d);
+}
+
+/* ── drag ── */
+function toTable(e) {
+  const r = $('#table').getBoundingClientRect();
+  const scale = r.width / TW;
+  return { x:(e.clientX-r.left)/scale, y:(e.clientY-r.top)/scale };
+}
+function zoneAt(x,y) {
+  for (const p of ['2','1']) for (const zn of Object.keys(ZR[p])) {
+    const [zx,zy,zw,zh] = ZR[p][zn];
+    if (x>=zx && x<=zx+zw && y>=zy && y<=zy+zh) return {seat:p, zone:zn};
+  }
+  return null;
+}
+function attachDrag(el, ids, fc) {
+  el.onpointerdown = e => {
+    if (drag || e.button!==0) return;
+    e.preventDefault(); el.setPointerCapture(e.pointerId);
+    const st = toTable(e);
+    drag = { ids, el, sx:st.x, sy:st.y, ox:st.x, oy:st.y, fc, moved:false };
+  };
+  el.onpointermove = e => {
+    if (!drag || drag.el!==el) return;
+    const st = toTable(e);
+    if (!drag.moved && Math.hypot(st.x-drag.sx, st.y-drag.sy) < 6) return;
+    drag.moved = true;
+    drag.ox = st.x; drag.oy = st.y;
+    const r = $('#table').getBoundingClientRect(); const scale=r.width/TW;
+    let dx = st.x-drag.sx, dy = st.y-drag.sy;
+    el.style.left = (parseFloat(el.style.left)+dx*scale)+'px';
+    el.style.top = (parseFloat(el.style.top)+dy*scale)+'px';
+    drag.sx = st.x; drag.sy = st.y;
+  };
+  el.onpointerup = e => {
+    if (!drag || drag.el!==el) return;
+    const d = drag; drag = null;
+    if (!d.moved) return;         // click, not drag
+    const st = toTable(e);
+    const z = zoneAt(st.x, st.y);
+    if (!z) return;
+    if (z.zone==='field') {
+      const [zx,zy] = ZR[z.seat].field;
+      op({op:'move', ids:d.ids, zone:'field', dstSeat:z.seat, x:Math.round(st.x-zx), y:Math.round(st.y-zy)});
+    } else {
+      op({op:'move', ids:d.ids, zone:z.zone, dstSeat:z.seat});
+    }
+  };
+}
+window.addEventListener('pointermove', e => { if (drag?.moved) e.preventDefault(); }, {passive:false});
+
+/* ── menus ── */
+function modal(html, mount) {
+  $('#modal').hidden = false;
+  const b = $('#modalBox'); b.innerHTML = html;
+  b.onclick = e => { if (e.target===b) closeModal(); };
+  if (mount) mount(b);
+}
+function closeModal(){ $('#modal').hidden = true; }
+function pileMenu(p, zn, cards) {
+  if (zn==='deck') {
+    if (!cards.length) return;
+    modal(`<h3>卡组（${cards.length} 张）</h3>`, b => {
+      const mk = (label, fn) => { const x=document.createElement('button'); x.className='mitem'; x.textContent=label; x.onclick=()=>{closeModal();fn();}; b.appendChild(x); };
+      if (isMine(p)) {
+        mk('抽 1 张', ()=>op({op:'draw',n:1}));
+        mk('抽 5 张', ()=>op({op:'draw',n:5}));
+        mk('洗牌', ()=>op({op:'shuffle',zone:'deck'}));
+        mk('查看卡组顶…', ()=>op({op:'see',n:5,from:'top'}).then(j=>j&&showPeek('卡组顶 5 张', j.secret.see, 'deck','top')));
+        mk('查看卡组底…', ()=>op({op:'see',n:5,from:'bottom'}).then(j=>j&&showPeek('卡组底 5 张', j.secret.see, 'deck','bottom')));
+      } else modal(`<h3>${p==='2'?'2P':'1P'} 卡组：${cards.length} 张（对方专属操作）</h3>`);
+    });
+  } else if (zn==='trash') {
+    modal(`<h3>墓地（${cards.length} 张）</h3>`, b => {
+      const mk=(l,f)=>{const x=document.createElement('button');x.className='mitem';x.textContent=l;x.onclick=()=>{closeModal();f();};b.appendChild(x);};
+      if (cards.length && isMine(p)) {
+        mk('顶卡 → 手牌', ()=>op({op:'move', ids:[cards[0].i], zone:'hand'}));
+        mk('顶卡 → 卡组顶（回牌组）', ()=>op({op:'move', ids:[cards[0].i], zone:'deck', where:'top'}));
+        mk('全部除外', ()=>op({op:'exileAll'}));
+        mk('查看列表…', ()=>showList(cards));
+      } else if (cards.length) mk('查看列表…', ()=>showList(cards));
+    });
+  } else if (zn==='exile') {
+    if (cards.length) showList(cards);
+  } else if (zn==='side') {
+    if (cards.length) showList(cards);
+  }
+}
+function showList(cards) {
+  modal(`<h3>区域列表（${cards.length}）</h3><div class="rowwrap" style="max-height:50vh;overflow:auto"></div>`, b=>{
+    const w=b.querySelector('.rowwrap');
+    for (const c of cards) {
+      const d=document.createElement('div'); d.className='peekcard';
+      d.innerHTML=`<img src="${c.c?img(c.c):back}" onerror="this.src='${back}'"><div>${c.c?esc(cname(c.c)):'??'}</div>`;
+      w.appendChild(d);
+    }
+  });
+}
+function showPeek(title, list, zone, from) {
+  if (!list || !list.length) return;
+  $('#peekTitle').textContent = title;
+  const w = $('#peekList'); w.innerHTML='';
+  for (const c of list) {
+    const d=document.createElement('div'); d.className='peekcard';
+    d.innerHTML=`<img src="${img(c.c)}"><div>${esc(cname(c.c))}</div>`;
+    d.onclick=()=>peekCardMenu(c, zone, from);
+    w.appendChild(d);
+  }
+  $('#peekPanel').hidden = false;
+}
+function peekCardMenu(c, zone, from) {
+  modal(`<h3>${cname(c.c)}</h3>`, b=>{
+    const mk=(l,f)=>{const x=document.createElement('button');x.className='mitem';x.textContent=l;x.onclick=()=>{closeModal();f();};b.appendChild(x);};
+    mk('→ 手牌', ()=>op({op:'move', ids:[c.i], zone:'hand'}));
+    mk('→ 放回'+(from==='top'?'顶':'底'), ()=>op({op:'move', ids:[c.i], zone:'deck', where:from}));
+    mk('→ 另一端', ()=>op({op:'move', ids:[c.i], zone:'deck', where:from==='top'?'bottom':'top'}));
+    mk('→ 场地（正面）', ()=>op({op:'move', ids:[c.i], zone:'field', x:800, y:mySeat()==='1'?680:220, f:true}));
+    mk('→ 墓地', ()=>op({op:'move', ids:[c.i], zone:'trash'}));
+    mk('→ 除外', ()=>op({op:'move', ids:[c.i], zone:'exile'}));
+  });
+}
+function fieldCardMenu(p, c) {
+  modal(`<h3>${c.c?cname(c.c):'??'}（${p==='2'?'2P':'1P'} 场地${c.f?'':' · 背面'}）</h3>`, b=>{
+    const mk=(l,f)=>{const x=document.createElement('button');x.className='mitem';x.textContent=l;x.onclick=()=>{closeModal();f();};b.appendChild(x);};
+    if (isMine(p)) {
+      mk(c.f?'翻到背面':'翻到正面', ()=>op({op:'flip', ids:[c.i]}));
+      mk(c.r?'取消横置':'横置', ()=>op({op:'rotate', ids:[c.i]}));
+      mk('→ 手牌', ()=>op({op:'move', ids:[c.i], zone:'hand'}));
+      mk('→ 我方卡组顶', ()=>op({op:'move', ids:[c.i], zone:'deck', where:'top'}));
+      mk('→ 墓地', ()=>op({op:'move', ids:[c.i], zone:'trash'}));
+      mk('→ 除外', ()=>op({op:'move', ids:[c.i], zone:'exile'}));
+      mk('→ 对方场地', ()=>op({op:'move', ids:[c.i], zone:'field', dstSeat:p==='1'?'2':'1', x:c.x, y:c.y}));
+    } else {
+      mk('→ 墓地', ()=>op({op:'move', ids:[c.i], zone:'trash'}));
+    }
+  });
+}
+
+/* ══════════ boot ══════════ */
+const esc = s => String(s).replace(/[&<>"]/g, m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));
+
+function initBuilder(prefix) {
+  const q = $(prefix==='2'?'#q2':'#q'), ft = $(prefix==='2'?'#fType2':'#fType'),
+        fa = $(prefix==='2'?'#fAttr2':'#fAttr'), fe = prefix==='1'?$('#fEx'):null;
+  const list = $(prefix==='2'?'#cardList2':'#cardList');
+  let page = 0; // 闭包持有，不再借用 window（let 声明不会挂到 window 上）
+  const upd = (reset=true) => {
+    if (reset) page = 0;
+    const l = searchCards(q.value, ft.value, fa.value, fe?fe.value:'');
+    page = renderCardList(list, page, l, addToDeck);
+    const per = 60, pages = Math.max(1, Math.ceil(l.length/per));
+    const info = $(prefix==='2'?'#pgInfo2':'#pgInfo');
+    info.textContent = `${l.length} 张 · 页 ${page+1}/${pages}`;
+  };
+  [q,ft,fa].forEach(x=>x.oninput=()=>upd(true)); if (fe) fe.oninput=()=>upd(true);
+  $(prefix==='2'?'#pgPrev2':'#pgPrev').onclick=()=>{page--;upd(false);};
+  $(prefix==='2'?'#pgNext2':'#pgNext').onclick=()=>{page++;upd(false);};
+  upd();
+}
+
+function init() {
+  loadCards().then(()=>{
+    initBuilder('1'); initBuilder('2'); refreshDeckSel(); deckChanged(); refreshRooms();
+    // lobby wiring
+    $('#btnRefresh').onclick = refreshRooms;
+    $('#btnCreate').onclick = ()=>$('#createBox').hidden = !$('#createBox').hidden;
+    $('#btnDoCreate').onclick = createRoom;
+    $('#btnJoin').onclick = joinRoom;
+    $('#btnDeckNew').onclick = ()=>{ const n=prompt('新卡组名'); if(!n) return; const d=decks(); d[n]={name:n,cards:[]}; saveDecks(d); refreshDeckSel(); $('#deckSel').value=n; $('#deckName').value=n; deck=[]; deckChanged(); };
+    $('#btnDeckDel').onclick = ()=>{ const n=$('#deckSel').value; if(!n||!confirm('删除 '+n+'?')) return; const d=decks(); delete d[n]; saveDecks(d); refreshDeckSel(); };
+    const saveCur = (nameEl) => {
+      let n = nameEl.value.trim() || $('#deckSel').value;
+      if (!n) n = '我的卡组';
+      const d = decks(); d[n] = {name:n, cards:[...deck]}; saveDecks(d); refreshDeckSel(); $('#deckSel').value=n; $('#deckSel2').value=n;
+    };
+    $('#btnDeckSave').onclick = ()=>saveCur($('#deckName'));
+    $('#btnDeckSave2').onclick = ()=>saveCur($('#deckName2'));
+    $('#deckSel').onchange = ()=>{ $('#deckName').value=$('#deckSel').value; loadDeckByName($('#deckSel').value); };
+    $('#deckSel2').onchange = ()=>{ $('#deckName2').value=$('#deckSel2').value; loadDeckByName($('#deckSel2').value); };
+    // table wiring
+    $('#btnLobby').onclick = backToLobby;
+    $('#btnJanken').onclick = ()=>{ $('#jankenPanel').hidden=false; $('#jankenState').textContent=''; };
+    $('#jankenClose').onclick = ()=>$('#jankenPanel').hidden=true;
+    $('#jankenBtns').onclick = e => {
+      const b = e.target.closest('button[data-j]'); if (!b) return;
+      op({op:'janken', choice:+b.dataset.j}).then(()=>{ $('#jankenState').textContent='已出拳，等待对方…'; });
+    };
+    $('#btnRestart').onclick = ()=>{ if (confirm('清空全场并重新开局？')) op({op:'restart'}); };
+    $('#btnLog').onclick = ()=>$('#logPanel').hidden = !$('#logPanel').hidden;
+    $('#peekClose').onclick = ()=>$('#peekPanel').hidden = true;
+    $('#btnCreator').onclick = ()=>$('#creatorOverlay').hidden = false;
+    $('#btnCreatorClose').onclick = ()=>$('#creatorOverlay').hidden = true;
+    $('#btnLoadDeck').onclick = ()=>{
+      if (me.seat!=='1'&&me.seat!=='2') return alert('观战者不能操作');
+      if (!deck.length) return alert('卡组为空');
+      op({op:'init', cards:deck}); $('#creatorOverlay').hidden = true;
+    };
+    $('#btnToken').onclick = ()=>{
+      const txt = prompt('标记内容'); if (!txt) return;
+      modal('<h3>点击桌面位置放置标记</h3>', b=>{
+        $('#table').onclick = e => {
+          $('#table').onclick = null; closeModal();
+          const st = toTable(e);
+          op({op:'token', text:txt, x:Math.round(st.x), y:Math.round(st.y)});
+        };
+      });
+    };
+    $('#table').onclick = null;
+    // table scale fit
+    const fit = () => {
+      const w = $('#tableWrap').clientWidth, h = $('#tableWrap').clientHeight;
+      const s = Math.min(w/TW, h/TH);
+      $('#table').style.transform = `translate(-50%,-50%) scale(${s})`;
+    };
+    new ResizeObserver(fit).observe($('#tableWrap')); fit();
+  });
+}
+init();
