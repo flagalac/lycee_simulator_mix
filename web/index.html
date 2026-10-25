@@ -38,6 +38,8 @@
         <button id="btnDeckDel">删除</button>
         <input id="deckName" placeholder="卡组名" maxlength="24">
         <button id="btnDeckSave" class="primary">保存</button>
+        <button id="btnExport">导出</button>
+        <button id="btnImport">导入</button>
       </div>
       <div class="creator">
         <div class="col">
@@ -46,6 +48,7 @@
             <select id="fType"><option value="">全部类型</option><option>CH</option><option>EV</option><option>IT</option><option>AR</option></select>
             <select id="fAttr"><option value="">全部属性</option><option>Star</option><option>Snow</option><option>Moon</option><option>Flower</option><option>Sky</option><option>Sun</option></select>
             <select id="fEx"><option value="">EX全</option><option>0</option><option>1</option><option>2</option><option>3</option></select>
+            <label class="foldtoggle"><input type="checkbox" id="foldChk"> 显示变体</label>
           </div>
           <div id="cardList" class="cardlist"></div>
           <div class="pagebar"><button id="pgPrev">◀</button><span id="pgInfo"></span><button id="pgNext">▶</button></div>
@@ -86,6 +89,8 @@
       <select id="deckSel2"></select>
       <input id="deckName2" placeholder="卡组名" maxlength="24">
       <button id="btnDeckSave2" class="primary">保存</button>
+      <button id="btnExport2">导出</button>
+      <button id="btnImport2">导入</button>
       <span id="creatorHint">选卡组后点「装入」上场</span>
     </div>
     <div class="creator">
@@ -94,6 +99,7 @@
           <input id="q2" placeholder="搜索卡名 / 卡号">
           <select id="fType2"><option value="">全部类型</option><option>CH</option><option>EV</option><option>IT</option><option>AR</option></select>
           <select id="fAttr2"><option value="">全部属性</option><option>Star</option><option>Snow</option><option>Moon</option><option>Flower</option><option>Sky</option><option>Sun</option></select>
+        <label class="foldtoggle"><input type="checkbox" id="foldChk2"> 显示变体</label>
         </div>
         <div id="cardList2" class="cardlist"></div>
         <div class="pagebar"><button id="pgPrev2">◀</button><span id="pgInfo2"></span><button id="pgNext2">▶</button></div>

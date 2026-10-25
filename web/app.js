@@ -105,11 +105,19 @@ function deckStats(list) {
 function renderStats(el) {
   const s = deckStats(deck);
   const maxa = Math.max(1,...ATTRS.map(a=>s.attr[a]));
+  // cost 曲线: 1..5, 6+（费用 = 卡 cost 数组长度）
+  const cb=[0,0,0,0,0,0];
+  for (const cid of deck){ const c=CARDS[cid]; const L=c&&c.cost?c.cost.length:0; if(L) cb[Math.min(L,6)-1]++; }
+  const maxb=Math.max(1,...cb);
+  const curve=`<div class="costcurve">`+
+    cb.map((v,i)=>`<div class="ccol"><span class="cval">${v}</span><span class="cbar" style="height:${Math.round(v/maxb*56)}px;background:var(--acc2)"></span><span class="clab">${i<5?i+1:'6+'}</span></div>`).join('')+
+    `</div>`;
   el.innerHTML =
     `<div>总数 <b>${s.total}</b> ｜ CH ${s.CH} · EV ${s.EV} · IT ${s.IT} · AR ${s.AR}
      ${s.dup.length?`<span style="color:var(--acc)">⚠ 超4张: ${s.dup.length} 种</span>`:'<span style="color:var(--ok)">✓ 无超4张</span>'}</div>
      <div>EX: ${[0,1,2,3].map(e=>`<b>${e}</b>×${s.ex[e]||0}`).join(' · ')}
-      ${ATTRS.map(a=>`${a} <b>${s.attr[a]}</b><span class="bar" style="width:${s.attr[a]/maxa*40}px;background:${ATTRC[a]}"></span>`).join(' ')}</div>`;
+      ${ATTRS.map(a=>`${a} <b>${s.attr[a]}</b><span class="bar" style="width:${s.attr[a]/maxa*40}px;background:${ATTRC[a]}"></span>`).join(' ')}</div>
+     <div class="curvewrap"><span class="clabel">费用曲线</span>${curve}</div>`;
 }
 // 搜索: 卡号/卡名/效果/画师/原作 全文; 支持 `ap>=4` `ex:2` `cost:月` 等高级语法
 function searchCards(q,ft,fa,fe) {
@@ -147,6 +155,53 @@ function searchCards(q,ft,fa,fe) {
   res.sort((a,b)=>a[0]<b[0]?-1:1);
   return res;
 }
+
+/* ── 变体基础号 / 折叠 / 近似搜索 辅助 ── */
+function meetsFilter(c, ft, fa, fe) {
+  if (ft && c.t!==ft) return false;
+  if (fa && !(c.a||[]).includes(fa)) return false;
+  if (fe!=='' && fe!==undefined && fe!==null && String(c.ex)!==String(fe)) return false;
+  return true;
+}
+// 编辑距离 (单列 DP, O(n))
+function lev(a,b){ const m=a.length,n=b.length; if(!m)return n; if(!n)return m;
+  if(Math.abs(m-n)>2) return 3;   // 早退: 长度差即决定距离>2
+  let p=new Array(n+1); for(let i=0;i<=n;i++)p[i]=i;
+  for(let i=1;i<=m;i++){ let prev=p[0]; p[0]=i;
+    for(let j=1;j<=n;j++){ const tmp=p[j]; p[j]=Math.min(p[j]+1,p[j-1]+1,prev+(a[i-1]===b[j-1]?0:1)); prev=tmp; } }
+  return p[n];
+}
+// 提取纯关键词 (去掉高级语法 token)
+function plainKw(q){ q=(q||'').trim().toLowerCase();
+  return q.split(/\s+/).filter(Boolean)
+    .filter(t=>!/^(ap|dp|sp)([:><=]+)(\d+)$/.test(t)&&!/^ex:\d$/.test(t)&&!/^cost:/.test(t)).join(' ');
+}
+// 近似卡名搜索: 长度差≤2 且 首字符相同 预筛, 再算编辑距离≤2 (按距离升序, 上限 200)
+function fuzzyName(kw, ft, fa, fe){ const L=kw.length; const tmp=[];
+  for (const [cid,c] of Object.entries(CARDS)){
+    if(!meetsFilter(c,ft,fa,fe)) continue;
+    const n=(c.n||''); if(!n) continue;
+    if(Math.abs(n.length-L)>2) continue;
+    if(kw[0] && n[0]!==kw[0]) continue;
+    const d=lev(kw,n); if(d<=2) tmp.push([cid,c,d]);
+  }
+  tmp.sort((a,b)=>a[2]-b[2]||(a[0]<b[0]?-1:1));
+  return tmp.slice(0,200).map(([cid,c])=>[cid,c]);
+}
+// 变体基础号: CH-0001A -> CH-0001
+function baseId(cid){ const m=/^([A-Z]+-\d+)[A-Z]*$/.exec(cid); return m?m[1]:cid; }
+// 折叠变体: 同基础号只留主卡, 其余收进 variants
+function foldVariants(list, on){
+  if(!on) return list.map(e=>({single:true,e}));
+  const groups={}, order=[];
+  for(const e of list){ const b=baseId(e[0]); if(!groups[b]){groups[b]=[];order.push(b);} groups[b].push(e); }
+  return order.map(b=>{ const arr=groups[b];
+    if(arr.length===1) return {single:true,e:arr[0]};
+    const main=arr.find(([cid])=>cid===b)||arr[0];
+    return {single:false,e:main,variants:arr.filter(x=>x!==main)};
+  });
+}
+
 function cardRow([cid,c], onclick, extra='') {
   const d = document.createElement('div'); d.className='crow';
   // CDN 失败 -> 本地导出图 -> 占位卡背, 三级降级
@@ -159,13 +214,33 @@ function cardRow([cid,c], onclick, extra='') {
   d.onclick = onclick;
   return d;
 }
-function renderCardList(el, page, list, add) {
+function renderCardList(el, page, groups, add, opts) {
   el.innerHTML = '';
-  const per = 60, pages = Math.max(1, Math.ceil(list.length/per));
+  const per = 60, pages = Math.max(1, Math.ceil(groups.length/per));
   const p = Math.max(0, Math.min(page|0, pages-1));
-  list.slice(p*per,(p+1)*per).forEach(e => el.appendChild(cardRow(e, ()=>add(e[0]))));
+  const slice = groups.slice(p*per,(p+1)*per);
+  for (const g of slice) {
+    if (g.single) {
+      el.appendChild(cardRow(g.e, ()=>add(g.e[0]), nearTag(opts, g.e[0])));
+    } else {
+      const expanded = opts.expanded.has(g.e[0]);
+      const extra = `<button class="expbtn" data-exp>${expanded?'▴':'▾'}</button><span class="vcount">${g.variants.length+1} 变体</span>`+nearTag(opts, g.e[0]);
+      const row = cardRow(g.e, ()=>add(g.e[0]), extra);  // 点主卡行 = 加主卡(与单卡一致)
+      const exp = row.querySelector('.expbtn');
+      if (exp) exp.onclick = e => { e.stopPropagation();   // 展开/收起: 独立按钮, 不冒泡加成卡
+        if (opts.expanded.has(g.e[0])) opts.expanded.delete(g.e[0]); else opts.expanded.add(g.e[0]);
+        renderCardList(el, p, groups, add, opts);
+      };
+      el.appendChild(row);
+      if (expanded) for (const ve of g.variants) {
+        const vrow = cardRow(ve, ()=>add(ve[0]), `<span class="vtag">变体</span>`+nearTag(opts, ve[0]));
+        vrow.classList.add('vrow'); el.appendChild(vrow);
+      }
+    }
+  }
   return p; // 实际生效的页码（已 clamp），供调用方回写
 }
+function nearTag(opts, cid){ return (opts&&opts.nearSet&&opts.nearSet.has(cid))?' <span class="neartag">近似</span>':''; }
 function addToDeck(cid) { if (deck.length>=99) return; deck.push(cid); deckChanged(); }
 function removeFromDeck(idx) { deck.splice(idx,1); deckChanged(); }
 /* ── 卡组以「大卡图 × 数量」网格呈现; 悬停出卡名/编号/大图/效果 ── */
@@ -243,6 +318,50 @@ function refreshDeckSel() {
 function loadDeckByName(n) {
   const d = decks()[n]; if (!d) return;
   deck = [...d.cards]; deckChanged();
+}
+
+/* ── 卡组导入 / 导出 (文本格式 CH-0003x3) ── */
+function parseDeck(text){
+  const lines = (text||'').split(/[\n,]+/).map(s=>s.trim()).filter(Boolean);
+  const cards=[]; const errors=[]; const notes=[];
+  lines.forEach((raw,idx)=>{
+    const m=/^([A-Za-z]+-\d+[A-Za-z]?)\s*[x×*]\s*(\d+)$|^([A-Za-z]+-\d+[A-Za-z]?)$/.exec(raw);
+    if(!m){ errors.push({line:idx+1,raw}); return; }
+    const cid=(m[1]||m[3]).toUpperCase();
+    const n=m[2]?+m[2]:1;
+    if(!CARDS[cid]){ errors.push({line:idx+1,raw:`${cid}（卡号不存在）`}); return; }
+    for(let i=0;i<n;i++) cards.push(cid);
+  });
+  if(cards.length>99){ notes.push(`卡组 ${cards.length} 张超过 99 上限，已截取前 99 张`); cards.length=99; }
+  return {cards, errors, notes};
+}
+function doImport(){
+  modal(`<h3>导入卡组（替换当前卡组）</h3><textarea id="impTxt" class="decko" placeholder="CH-0003x3, EV-0010x2  （逗号或换行分隔）"></textarea>
+    <div class="row"><button class="primary" id="impDo">解析并导入</button><button id="impClose">取消</button></div>
+    <div id="impMsg" class="impmsg"></div>`, b=>{
+    const ta=b.querySelector('#impTxt'), msg=b.querySelector('#impMsg');
+    b.querySelector('#impClose').onclick=closeModal;
+    b.querySelector('#impDo').onclick=()=>{
+      const r=parseDeck(ta.value);
+      if(r.cards.length===0){   // 仅当 0 张合法才整体拒绝
+        msg.innerHTML=`<span class="err">未解析到任何合法卡。${r.errors.map(e=>'第'+e.line+'行：'+esc(e.raw)).join('；')}</span>`;
+        return;
+      }
+      deck=[...r.cards]; deckChanged();   // 有合法卡即导入(含截断), 非法行仅作警告
+      const warn=r.notes.concat(r.errors.map(e=>'第'+e.line+'行无效：'+esc(e.raw)));
+      msg.innerHTML=`<span class="ok">已导入 ${r.cards.length} 张${warn.length?' ｜ '+warn.join('；'):''}</span>`;
+    };
+  });
+}
+function doExport(){
+  const cnt={}; deck.forEach(c=>cnt[c]=(cnt[c]||0)+1);
+  const txt=Object.keys(cnt).sort().map(cid=>`${cid}x${cnt[cid]}`).join('\n');
+  if(navigator.clipboard) navigator.clipboard.writeText(txt).catch(()=>{});
+  modal(`<h3>导出卡组（已尝试复制到剪贴板）</h3><textarea class="decko" readonly>${esc(txt)}</textarea>
+    <div class="row"><button class="primary" id="expCopy">再复制一次</button><button id="expClose">关闭</button></div>`, b=>{
+    b.querySelector('#expClose').onclick=closeModal;
+    b.querySelector('#expCopy').onclick=()=>{ if(navigator.clipboard) navigator.clipboard.writeText(txt).catch(()=>{}); };
+  });
 }
 
 /* ══════════ table ══════════ */
@@ -507,16 +626,28 @@ function initBuilder(prefix) {
   const q = $(prefix==='2'?'#q2':'#q'), ft = $(prefix==='2'?'#fType2':'#fType'),
         fa = $(prefix==='2'?'#fAttr2':'#fAttr'), fe = prefix==='1'?$('#fEx'):null;
   const list = $(prefix==='2'?'#cardList2':'#cardList');
+  const foldChk = $(prefix==='2'?'#foldChk2':'#foldChk');
   let page = 0; // 闭包持有，不再借用 window（let 声明不会挂到 window 上）
+  const expanded = new Set();   // 已展开的变体组（主卡 cid）
   const upd = (reset=true) => {
     if (reset) page = 0;
-    const l = searchCards(q.value, ft.value, fa.value, fe?fe.value:'');
-    page = renderCardList(list, page, l, addToDeck);
-    const per = 60, pages = Math.max(1, Math.ceil(l.length/per));
+    const raw = searchCards(q.value, ft.value, fa.value, fe?fe.value:'');
+    const kw = plainKw(q.value);
+    const nearSet = new Set();
+    if (raw.length===0 && kw) {   // 精确无命中 -> 近似补充
+      const fz = fuzzyName(kw, ft.value, fa.value, fe?fe.value:'');
+      fz.forEach(([cid])=>nearSet.add(cid));
+      raw.push(...fz);
+    }
+    const groups = foldVariants(raw, !foldChk.checked);  // 勾选「显示变体」= 不折叠
+    page = renderCardList(list, page, groups, addToDeck, {expanded, nearSet});
+    const per = 60, pages = Math.max(1, Math.ceil(groups.length/per));
     const info = $(prefix==='2'?'#pgInfo2':'#pgInfo');
-    info.textContent = `${l.length} 张 · 页 ${page+1}/${pages}`;
+    const tag = nearSet.size?` · 近似 ${nearSet.size}`:'';
+    info.textContent = `${groups.length} 组 · 页 ${page+1}/${pages}${tag}`;
   };
   [q,ft,fa].forEach(x=>x.oninput=()=>upd(true)); if (fe) fe.oninput=()=>upd(true);
+  if (foldChk) foldChk.onchange = ()=>upd(true);
   $(prefix==='2'?'#pgPrev2':'#pgPrev').onclick=()=>{page--;upd(false);};
   $(prefix==='2'?'#pgNext2':'#pgNext').onclick=()=>{page++;upd(false);};
   upd();
@@ -532,6 +663,8 @@ function init() {
     $('#btnJoin').onclick = joinRoom;
     $('#btnDeckNew').onclick = ()=>{ const n=prompt('新卡组名'); if(!n) return; const d=decks(); d[n]={name:n,cards:[]}; saveDecks(d); refreshDeckSel(); $('#deckSel').value=n; $('#deckName').value=n; deck=[]; deckChanged(); };
     $('#btnDeckDel').onclick = ()=>{ const n=$('#deckSel').value; if(!n||!confirm('删除 '+n+'?')) return; const d=decks(); delete d[n]; saveDecks(d); refreshDeckSel(); };
+    $('#btnExport').onclick = doExport; $('#btnImport').onclick = doImport;
+    $('#btnExport2').onclick = doExport; $('#btnImport2').onclick = doImport;
     const saveCur = (nameEl) => {
       let n = nameEl.value.trim() || $('#deckSel').value;
       if (!n) n = '我的卡组';

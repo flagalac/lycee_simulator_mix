@@ -111,3 +111,29 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 .creatorbox{position:relative;width:min(1100px,96vw);background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px}
 .creatorbox .creator{height:56vh}
 .close{position:absolute;right:10px;top:10px}
+
+/* ══ M1 增强: cost 曲线 / 变体折叠 / 导入导出 ══ */
+/* 费用曲线 (纯 CSS 柱状) */
+.curvewrap{display:flex;align-items:center;gap:10px;margin-top:6px;padding-top:6px;border-top:1px dashed var(--line)}
+.curvewrap .clabel{color:var(--tx2);font-size:11px;flex:none}
+.costcurve{display:flex;align-items:flex-end;gap:8px;height:80px}
+.costcurve .ccol{display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;width:22px}
+.costcurve .cval{font-size:11px;color:var(--tx);font-family:monospace}
+.costcurve .cbar{width:14px;border-radius:3px 3px 0 0;min-height:1px;margin:2px 0;transition:height .15s}
+.costcurve .clab{font-size:11px;color:var(--tx2)}
+/* 变体折叠开关 */
+.foldtoggle{display:flex;align-items:center;gap:4px;font-size:12px;color:var(--tx2);cursor:pointer;user-select:none}
+.foldtoggle input{vertical-align:middle}
+/* 近似 / 变体 标记 */
+.neartag{display:inline-block;font-size:10px;color:#fff;background:#b06bd6;border-radius:6px;padding:0 5px;margin-left:4px;flex:none}
+.vtag{display:inline-block;font-size:10px;color:var(--tx2);background:#0006;border-radius:6px;padding:0 5px;margin-left:4px;flex:none}
+.vcount{margin-left:auto;font-size:11px;color:var(--acc2)}
+.crow.vrow{padding-left:28px;background:#222834}
+.crow.vrow:hover{background:#2f3542}
+.addbtn{margin-left:8px;font-size:11px;padding:1px 8px;flex:none}
+.expbtn{margin-left:auto;font-size:12px;line-height:1;padding:1px 7px;flex:none}
+/* 导入导出弹窗 */
+.decko{width:100%;min-height:140px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;color:var(--tx);font-family:monospace;font-size:13px;padding:8px;resize:vertical}
+.impmsg{margin-top:8px;font-size:12px;min-height:18px}
+.impmsg .err{color:var(--acc)}
+.impmsg .ok{color:var(--ok)}

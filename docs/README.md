@@ -1,7 +1,8 @@
 # Lycee Simulator Mix — 研发文档中心
 
 > 目标：复刻并超越已停运的《Lycee Overture Simulator》（riki Games, 2021, Unity+Photon）。
-> 当前状态：**v0.2 可玩原型**（Web 单页 + PHP 后端 + 9728 卡全量数据）。
+> 当前状态：**v0.3**（Web 单页 + PHP 后端 + 9728 卡全量数据 + 19 个 op 全部实测）
+> 质量流程：Hy3 双代理并行开发 → Step-5-Preview 审核打回 → Hy3 修复 → 复审放行（已完成 1 轮, 见 docs/06-conventions.md §5）
 
 ## 文档地图（按职责入口）
 

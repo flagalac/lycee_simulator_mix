@@ -65,9 +65,37 @@
 响应 = 操作者视角的完整 state（rev 递增）。其他玩家靠 `?act=state&rev=N` 轮询；
 rev 相同返回 `{same:true}` 空荷，省流量。
 
+### 已实现 ops 全集（2026-10-25 v0.3，全部经双座位 curl 实测）
+
+```jsonc
+// —— 基础（v0.1）——
+{"op":"init","cards":[...]}                       // 装卡组(服务端洗牌)
+{"op":"draw","n":2}                                // deck顶 -> hand
+{"op":"move","ids":[1],"zone":"field","x":300,"y":200,"dstSeat":"2"}
+{"op":"flip","ids":[1]}  {"op":"rotate","ids":[1]}
+{"op":"shuffle"}                                   // 仅洗自己区
+{"op":"see","n":2,"from":"top"}                    // 看顶, 结果走 secret.see
+{"op":"janken","choice":1}  {"op":"token","text":"伤害2","x":400,"y":300}
+{"op":"restart"}                                   // 重开(同时清 hist/revealed)
+
+// —— 扩展（v0.3 新增）——
+{"op":"stack","ids":[5],"onto":3}                  // 叠卡: 只允许叠自己座位的牌; 子卡存于父卡 stack[]
+{"op":"marker","ids":[1],"text":"伤害","delta":1}   // 卡上计数标记; delta<=0 或 text 空则跳过; text 截断 16 字
+{"op":"reveal","ids":[1],"dur":5}                   // 临时公开(仅自己的牌); dur clamp[1,1000]; 过期 rev 后重新隐藏
+{"op":"roll","n":6}                                // 骰子 n clamp[2,100]; 结果进 log 双方可见
+{"op":"coin"}                                      // 硬币; 同上
+{"op":"undo"}                                      // 回退本座位最近一次自己发起的 op
+```
+
+### undo 语义（重要，v0.3 修订）
+`hist[$seat]` 每条存 `{z:zones快照, rv:revealed快照, tk:tokensUi快照, s1:opSeq1, s2:opSeq2}`。
+房间级 `opSeq = {'1':0,'2':0}` 在每个**非 undo** op 前递增。undo 弹栈顶后比对 opSeq：
+若任一座位序号变化（即快照之后有过任何操作），**压回快照并拒绝**，log「期间有其他操作，无法撤销」。
+因此：自己连续 undo 放行；中间有对手操作则拒绝；自己 move 给对手再 undo 仍正确全量恢复。
+栈上限 20 条。
+
 ### 待实现 ops（见 04-modules M2）
-`stack`（场上一卡叠一卡）、`attach`、`reveal`（翻开给所有人看）、`revealRandom`、
-`roll`（骰子）、`coin`、`marker`（卡上计数标记）、`undo`（快照栈）。
+`attach`、`revealRandom`、`stack` 指向 stack 子卡（当前 onto 只查顶层卡）。
 
 ## 5. 前端渲染要点
 

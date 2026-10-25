@@ -38,11 +38,22 @@ function loadRoom(string $id): ?array {
     $fp = fopen($f, 'r+');
     flock($fp, LOCK_EX);
     $r = json_decode(stream_get_contents($fp), true);
+    if (!is_array($r)) { flock($fp, LOCK_UN); fclose($fp); return null; }
+    // M7：6h 无活动则归档。持锁完成 rename，避免锁外竞态（Windows 允许 rename 已打开句柄的文件）
+    $la = (int)($r['lastActive'] ?? time());
+    if (time() - $la > 21600) {
+        $arch = $GLOBALS['ROOMS'] . '/_archive';
+        if (!is_dir($arch)) mkdir($arch, 0777, true);
+        @rename($f, $arch . "/$id.json");
+        flock($fp, LOCK_UN); fclose($fp);
+        return null;
+    }
     $r['_fp'] = $fp; // keep locked until saveRoom/unlock
     return $r;
 }
 function saveRoom(array &$r): void {
     $id = $r['id'];
+    $r['lastActive'] = time(); // M7：每次落盘刷新活动时间戳
     if (isset($r['_fp']) && is_resource($r['_fp'])) {
         $fp = $r['_fp'];
         unset($r['_fp']);
@@ -69,6 +80,7 @@ function newRoom(string $name, string $pass): array {
         'nextId' => 1, 'log' => [],
         'zones' => ['1' => newZones(), '2' => newZones()],
         'tokensUi' => [],
+        'revealed' => [], 'hist' => ['1' => [], '2' => []], 'opSeq' => ['1' => 0, '2' => 0], 'lastActive' => time(),
     ];
 }
 function newZones(): array {
@@ -81,24 +93,33 @@ function mkcard(array &$r, string $cid, bool $face = false): array {
 }
 
 /* ---------- card visibility: opponent hides ids of facedown/hand cards ---------- */
-function hideCard(array $card, bool $mine): array {
-    if ($mine || $card['f']) return $card;
-    $o = $card; $o['c'] = null; return $o;
+// $revealed=true 表示此卡正被 reveal 公开（在 expiresRev 之前对手/观战亦可看卡号）
+function hideCard(array $card, bool $mine, bool $revealed = false): array {
+    if ($mine || $revealed || !empty($card['f'])) return $card; // 自己/被公开/已翻开 均可见
+    $o = $card;
+    $o['c'] = null;            // 信息隐藏：只露张数与牌背，绝不回传卡号
+    unset($o['m'], $o['stack']); // 隐藏卡不泄露计数标记与叠放内容
+    return $o;
 }
 function sanitize(array $r, string $seat): array {
     $out = $r;
-    unset($out['pass'], $out['tokens'], $out['_fp'], $out['nextId']);
+    // 以下字段绝不回传给前端
+    unset($out['pass'], $out['tokens'], $out['_fp'], $out['nextId'], $out['hist'], $out['revealed'], $out['opSeq'], $out['lastActive']);
+    $rev = (int)($r['rev'] ?? 0);
+    $revIds = []; // 当前仍处于公开期内的卡实例 id 集合
+    foreach (($r['revealed'] ?? []) as $rv) {
+        if (((int)($rv['expiresRev'] ?? 0)) >= $rev) $revIds[(int)$rv['id']] = true;
+    }
     foreach (['1', '2'] as $p) {
+        $mine = ($p === $seat);
         foreach (ZONES as $zn) {
-            if ($zn === 'field') {
-                foreach ($out['zones'][$p][$zn] as $k => $c)
-                    $out['zones'][$p][$zn][$k] = hideCard($c, $p === $seat);
-            } elseif ($zn === 'hand') {
-                foreach ($out['zones'][$p][$zn] as $k => $c)
-                    $out['zones'][$p][$zn][$k] = hideCard($c, $p === $seat);
-            } else {
-                foreach ($out['zones'][$p][$zn] as $k => $c)
-                    $out['zones'][$p][$zn][$k] = hideCard($c, $p === $seat);
+            foreach ($out['zones'][$p][$zn] as $k => $c) {
+                $cc = hideCard($c, $mine, isset($revIds[(int)$c['i']]));
+                // 叠放的子卡同样按各自可见性过滤
+                if (isset($cc['stack']) && is_array($cc['stack'])) {
+                    foreach ($cc['stack'] as $sk => $sc) $cc['stack'][$sk] = hideCard($sc, $mine, isset($revIds[(int)$sc['i']]));
+                }
+                $out['zones'][$p][$zn][$k] = $cc;
             }
         }
     }
@@ -143,8 +164,23 @@ function canSee(string $seat, string $opSeat): bool { return $seat === $opSeat; 
 
 function applyOps(array &$r, string $seat, array $ops): array {
     $secret = []; // per-op private results for requester
+    if (!isset($r['opSeq'])) $r['opSeq'] = ['1' => 0, '2' => 0]; // 每座位操作序号，用于 undo 跨座位防护
     foreach ($ops as $op) {
         $t = $op['op'] ?? '';
+        // 每个非 undo op 执行前：操作序号 +1，并压入快照（深拷贝，≤20）
+        if ($t !== 'undo') {
+            if (!isset($r['hist'])) $r['hist'] = ['1' => [], '2' => []];
+            if (!isset($r['hist'][$seat])) $r['hist'][$seat] = [];
+            $r['opSeq'][$seat]++;
+            $r['hist'][$seat][] = json_decode(json_encode([
+                'z'  => $r['zones'],
+                'rv' => $r['revealed'] ?? [],
+                'tk' => $r['tokensUi'] ?? [],          // WARN-6：token 一并进入快照
+                's1' => $r['opSeq']['1'],
+                's2' => $r['opSeq']['2'],
+            ]), true);
+            if (count($r['hist'][$seat]) > 20) array_shift($r['hist'][$seat]);
+        }
         switch ($t) {
             case 'init': {
                 $r['zones'][$seat] = newZones();
@@ -232,6 +268,105 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 foreach ($r['tokensUi'] as $k => $tk) if ($tk['id'] === $id) { array_splice($r['tokensUi'], $k, 1); break; }
                 break;
             }
+            /* ---- M2 新增 ops（全部纯函数，除随机外无副作用）---- */
+            case 'stack': { // 把多张自己的卡叠到自己的目标卡上，被叠卡保留各自实例（存于目标卡 stack 数组）
+                $ids = $op['ids'] ?? [];
+                $onto = (int)($op['onto'] ?? 0);
+                if (!is_array($ids) || $onto <= 0) break;
+                // 目标卡必须属于自己（桌上叠放只叠自己的卡）
+                $tloc = null;
+                foreach (ZONES as $zn) foreach ($r['zones'][$seat][$zn] as $k => $c)
+                    if ($c['i'] === $onto) { $tloc = ['zn' => $zn, 'k' => $k]; break 2; }
+                if (!$tloc) break;
+                $moved = 0;
+                foreach ($ids as $cid) {
+                    $cid = (int)$cid;
+                    if ($cid === $onto) continue; // 不能把自己叠到自己上
+                    // 只在自己座位内查找，禁止拖对手 hand/deck
+                    $card = removeCard($r, $seat, 'deck', $cid) ?? removeCard($r, $seat, 'hand', $cid)
+                          ?? removeCard($r, $seat, 'trash', $cid) ?? removeCard($r, $seat, 'exile', $cid)
+                          ?? removeCard($r, $seat, 'side', $cid) ?? removeCard($r, $seat, 'field', $cid);
+                    if (!$card) continue; // 越界/不存在/属对手：静默跳过
+                    if (!isset($r['zones'][$seat][$tloc['zn']][$tloc['k']]['stack']))
+                        $r['zones'][$seat][$tloc['zn']][$tloc['k']]['stack'] = [];
+                    $r['zones'][$seat][$tloc['zn']][$tloc['k']]['stack'][] = $card;
+                    $moved++;
+                }
+                if ($moved) addLog($r, $seat, "叠放 $moved 张到卡 $onto");
+                break;
+            }
+            case 'marker': { // 卡实例加计数标记 m:{text:count}，count 归零时移除（仅限自己的卡）
+                $ids = $op['ids'] ?? [];
+                $text = mb_substr((string)($op['text'] ?? ''), 0, 16); // WARN-10：文本长度限制
+                $delta = (int)($op['delta'] ?? 0);
+                if (!is_array($ids) || $text === '' || $delta === 0) break;
+                $n = 0;
+                foreach ($ids as $cid) {
+                    $cid = (int)$cid;
+                    foreach (ZONES as $zn) foreach ($r['zones'][$seat][$zn] as $k => $c) {
+                        if ($c['i'] === $cid) {
+                            if (!isset($r['zones'][$seat][$zn][$k]['m'])) $r['zones'][$seat][$zn][$k]['m'] = [];
+                            $cur = (int)($r['zones'][$seat][$zn][$k]['m'][$text] ?? 0) + $delta;
+                            if ($cur <= 0) unset($r['zones'][$seat][$zn][$k]['m'][$text]);
+                            else $r['zones'][$seat][$zn][$k]['m'][$text] = $cur;
+                            $n++;
+                        }
+                    }
+                }
+                if ($n) addLog($r, $seat, "标记 $text " . ($delta > 0 ? '+' : '') . "$delta ×$n");
+                break;
+            }
+            case 'reveal': { // 把指定的「自己」卡（含手牌）临时公开给对手/观战，expiresRev 前可见，过期后 sanitize 重新隐藏
+                $ids = $op['ids'] ?? [];
+                $dur = (int)($op['dur'] ?? 100);
+                $dur = max(1, min($dur, 1000)); // WARN-7：上限 1000，防整数溢出
+                if (!is_array($ids)) break;
+                if (!isset($r['revealed'])) $r['revealed'] = [];
+                $exp = $r['rev'] + $dur;
+                $n = 0;
+                foreach ($ids as $cid) {
+                    $cid = (int)$cid;
+                    // 只允许公开自己的牌：定位所属座位，属对手则跳过（信息隐藏铁律）
+                    $owner = null;
+                    foreach (['1', '2'] as $p) foreach (ZONES as $zn) foreach ($r['zones'][$p][$zn] as $c)
+                        if ($c['i'] === $cid) { $owner = $p; break 2; }
+                    if ($owner === null || $owner !== $seat) continue; // 不存在或属对手：静默跳过
+                    $found = false;
+                    foreach ($r['revealed'] as $k => $rv) if ((int)$rv['id'] === $cid) { $r['revealed'][$k]['expiresRev'] = $exp; $found = true; break; }
+                    if (!$found) $r['revealed'][] = ['id' => $cid, 'bySeat' => $seat, 'expiresRev' => $exp];
+                    $n++;
+                }
+                if ($n) addLog($r, $seat, "公开 $n 张（至 rev " . $exp . "）");
+                break;
+            }
+            case 'roll': { // 骰子：结果进 log，双方均可见（公开信息）
+                $n = (int)($op['n'] ?? 6);
+                if ($n < 2) $n = 2; if ($n > 100) $n = 100;
+                $res = random_int(1, $n);
+                addLog($r, $seat, "掷骰子 D$n = $res");
+                break;
+            }
+            case 'coin': { // 硬币：结果进 log，双方均可见
+                $res = random_int(0, 1) ? '表' : '裏';
+                addLog($r, $seat, "抛硬币 = $res");
+                break;
+            }
+            case 'undo': { // 回退本座位最近一次自己发起的 op
+                if (empty($r['hist'][$seat])) { addLog($r, $seat, '无可撤销的操作'); break; }
+                $snap = array_pop($r['hist'][$seat]);
+                // BLOCKER-1：快照之后若有任意座位操作过（opSeq 已变化），拒绝撤销，避免回滚他人操作
+                if (($snap['s1'] ?? $r['opSeq']['1']) !== $r['opSeq']['1'] || ($snap['s2'] ?? $r['opSeq']['2']) !== $r['opSeq']['2']) {
+                    $r['hist'][$seat][] = $snap; // 压回栈，保留后续再撤销可能
+                    addLog($r, $seat, '期间有其他操作，无法撤销');
+                    break;
+                }
+                $r['zones'] = $snap['z'];
+                $r['revealed'] = $snap['rv'];
+                $r['tokensUi'] = $snap['tk'] ?? []; // WARN-6：一并恢复 token
+                $r['opSeq'][$seat]--;               // 回退本座位操作计数，支持连续 undo
+                addLog($r, $seat, '撤销上一步');
+                break;
+            }
             case 'janken': {
                 $ch = (int)($op['choice'] ?? 0);
                 if ($ch >= 1 && $ch <= 3) { $r['janken'][$seat] = $ch; jankenCheck($r); }
@@ -240,6 +375,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
             case 'restart': { // SettingsButton.RequestRebattle
                 $r['zones'] = ['1' => newZones(), '2' => newZones()];
                 $r['first'] = 0; $r['janken'] = ['1' => null, '2' => null]; $r['tokensUi'] = [];
+                $r['hist'] = ['1' => [], '2' => []]; $r['revealed'] = []; // WARN-6：清空撤销栈与公开记录
                 addLog($r, $seat, '请求重新开局');
                 break;
             }
