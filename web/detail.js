@@ -74,6 +74,8 @@
     opts = opts || {};
     const p = ensure();
     const body = p.querySelector('.dp-content');
+    // 常驻面板打开时，先收掉 extras.js 的临时 hover tip（两者不共存）
+    if (window.LyceeExtras && typeof window.LyceeExtras.hideTip === 'function') window.LyceeExtras.hideTip();
     const c = cid ? getCards()[cid] : null;
     if (opts.facedown || !c) {
       body.innerHTML =
@@ -102,6 +104,8 @@
     p.hidden = false;
   }
   function close() { if (panel) panel.hidden = true; }
+  // 供 extras.js 的 hover tip 判定「常驻面板是否已打开」，避免两者同时弹出互相打架
+  function isOpen() { return !!(panel && !panel.hidden); }
 
   // ── 拖拽抑制（#7）──
   // 拖拽 pointerup 后浏览器仍会派发 click，会被下面的捕获阶段委托截获并弹出面板。
@@ -175,5 +179,5 @@
 
   document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
 
-  window.LyceeDetail = { open, close };
+  window.LyceeDetail = { open, close, isOpen };
 })();

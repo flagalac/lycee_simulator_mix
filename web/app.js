@@ -23,6 +23,8 @@ let CARDS = {};                       // cid -> {n,t,a,ex,k}
 let me = { seat:'s', token:'', room:'', pass:'' };
 let S = null;                         // latest state
 let polling = null;
+let netFail = 0, netFlagged = false;   // 轮询连续失败次数 / 是否已显示中断标记
+let needFullSync = true;               // 置位时下一次 state 请求强制 rev=0 全量
 let deck = [];                        // builder current deck (array of cid)
 let qPage = 0, qPage2 = 0;
 let drag = null;                      // {ids, ox, oy, ghost}
@@ -114,6 +116,147 @@ async function joinRoom() {
   enterTable(j);
 }
 const name = () => $('#myName').value.trim() || 'P';
+
+/* ══════════ M7 会话持久化 / 断线重连 ══════════ */
+// 说明：存档含房间密码（明文存本机 localStorage），仅为免重新输入；
+//      信息隐藏仍由服务端 sanitize 保证，前端不做任何绕过式预处理。
+const SESSKEY = 'lycee_mix_session';
+const SESS_TTL = 24 * 3600 * 1000;          // 存档有效期 24h
+const seatText = s => s === '1' ? '1P' : s === '2' ? '2P' : '观战';
+function saveSession() {
+  if (!me.room || !me.token) return;
+  try {
+    localStorage.setItem(SESSKEY, JSON.stringify(
+      { room: me.room, token: me.token, pass: me.pass, seat: me.seat, name: name(), ts: Date.now() }));
+  } catch (e) { /* 隐私模式下 localStorage 不可写，静默跳过 */ }
+}
+function clearSession() { try { localStorage.removeItem(SESSKEY); } catch (e) { /* 同上 */ } }
+function loadSession() {
+  let s = null;
+  try { s = JSON.parse(localStorage.getItem(SESSKEY) || 'null'); } catch (e) { s = null; }
+  if (!s || !s.room || !s.token) return null;
+  if (!s.ts || Date.now() - s.ts > SESS_TTL) { clearSession(); return null; }
+  return s;
+}
+// 服务端 err 文案有限，前端映射成人话
+function errReason(j) {
+  if (!j) return '无法连接服务端';
+  const e = String(j.err || '');
+  if (/不存在|归档/.test(e)) return '房间不存在或已被归档（6 小时无操作会被清理）';
+  if (/密码/.test(e)) return '房间密码不正确';
+  return e || '服务端未返回状态';
+}
+// 空桌面 state：用于「房间自创建后无任何 op（rev=0）」的重连场景
+function emptyZones() {
+  return { deck: [], hand: [], trash: [], exile: [], side: [], field: [] };
+}
+// 大厅顶部提示条：上次没打完的对局可一键回到桌面
+function showSessionBar(s) {
+  const lobby = $('#lobby'); if (!lobby) return;
+  $('#reconnBar')?.remove();
+  const bar = document.createElement('div');
+  bar.id = 'reconnBar';
+  bar.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0 0;padding:8px 12px;' +
+    'border:1px solid rgba(90,167,232,.5);border-radius:10px;background:rgba(90,167,232,.12);font-size:13px';
+  bar.innerHTML = `<span>上次在房间 <b>${esc(s.room)}</b>（${seatText(s.seat)}）</span>
+    <button id="reconnGo" class="primary">重新连接</button><button id="reconnIgnore">忽略</button>`;
+  lobby.prepend(bar);
+  bar.querySelector('#reconnIgnore').onclick = () => { bar.remove(); clearSession(); toast('已忽略上次会话'); };
+  bar.querySelector('#reconnGo').onclick = () => doReconnect(s, bar);
+}
+// 重连失败：告知具体原因并清除存档（房间已归档 / 房间不存在 / token 失效）
+function dropSession(reason, bar) {
+  clearSession();
+  if (bar) bar.remove();
+  toast(`重连失败：${reason}`);
+  refreshRooms(true).catch(() => {});
+}
+// 用存档 token 直连：必须 rev=0 全量拉取，避免增量丢失导致界面与服务端脱节
+async function doReconnect(s, bar) {
+  const btn = bar && bar.querySelector('#reconnGo');
+  if (btn) { btn.disabled = true; btn.textContent = '连接中…'; }
+  let j = null;
+  try { j = await api({ act: 'state', room: s.room, pass: s.pass || '', token: s.token, rev: 0 }); }
+  catch (e) { j = null; }
+  if (!j || j.err) return dropSession(errReason(j), bar);
+  // rev=0 返回 same:true ⇒ 服务端 rev 也是 0（房间自创建后无任何 op），
+  // 属「无变化」而非失败：直接以空 state 进桌（本来就是空的，符合预期）
+  if (j.same) {
+    S = { rev: 0, first: null, players: {}, log: [], tokensUi: [],
+          zones: { '1': emptyZones(), '2': emptyZones() } };
+    needFullSync = false;
+    enterTable({ room: s.room, token: s.token, seat: s.seat }, s.pass || '');
+    renderTable();
+    if (bar) bar.remove();
+    toast(`已重新连接 · 房间 ${s.room}（${seatText(s.seat)}）`);
+    return;
+  }
+  if (!j.zones) return dropSession('服务端未返回状态', bar);
+  // 服务端按 token 反查座位：玩家 token 失效会退化成观战 s
+  if (s.seat !== 's' && j.seat !== s.seat) return dropSession('凭证已失效（该座位已不属于你）', bar);
+  $('#joinRoom').value = s.room;
+  $('#joinPass').value = s.pass || '';
+  if (s.name) $('#myName').value = s.name;
+  S = j; needFullSync = false;          // 刚拉到的就是全量，无需再全量同步一次
+  enterTable({ room: s.room, token: s.token, seat: j.seat || s.seat }, s.pass || '');
+  renderTable();                          // startPolling 的首轮会因 rev 相同时直接返回，此处先渲染
+  if (bar) bar.remove();
+  toast(`已重新连接 · 房间 ${s.room}（${seatText(j.seat || s.seat)}）`);
+}
+// URL 观战链接：?room=XXXX[&pass=xxxx]，第三人进入自动成为观战
+const urlRoom = () => {
+  try { return ((new URL(location.href)).searchParams.get('room') || '').trim().toUpperCase(); }
+  catch (e) { return ''; }
+};
+// 生成只读链接：只带 room（+有密码时带 pass），不含 token/seat，拿到的人是独立身份
+function watchLink() {
+  if (!me.room) return null;
+  try {
+    const u = new URL(location.href);
+    const q = new URLSearchParams();
+    q.set('room', me.room);
+    if (me.pass) q.set('pass', me.pass);
+    // 去掉 index.html，目录索引（localhost / PHP 内置服务器）可直接打开
+    return `${u.origin}${u.pathname.replace(/index\.html$/i, '')}?${q}`;
+  } catch (e) { return `${location.origin}/web/?room=${encodeURIComponent(me.room)}${me.pass ? '&pass=' + encodeURIComponent(me.pass) : ''}`; }
+}
+function copyWatchLink() {
+  const link = watchLink();
+  if (!link) return toast('尚未加入房间');
+  // 剪贴板不可用时（非安全上下文 / 无权限）降级为弹窗展示
+  const fallback = () => modal(`<h3>观战链接（只读）</h3>
+    <textarea class="decko" readonly>${esc(link)}</textarea>
+    <div class="row"><button class="primary" id="watchClose">关闭</button></div>`,
+    b => { b.querySelector('#watchClose').onclick = closeModal; });
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(link)
+    .then(() => toast('观战链接已复制到剪贴板')).catch(fallback);
+  else fallback();
+}
+async function joinRoomByUrl(rm) {
+  let ps = '';
+  try { ps = (new URL(location.href)).searchParams.get('pass') || ''; } catch (e) { ps = ''; }
+  $('#joinRoom').value = rm; $('#joinPass').value = ps;
+  let j = null;
+  try { j = await api({ act: 'join' }, { player: name(), room: rm, pass: ps }); } catch (e) { j = null; }
+  if (!j || !j.ok) return toast(`房间链接无效：${errReason(j || null)}`);
+  enterTable(j, ps);
+  toast(`已加入房间 ${j.room}（${seatText(j.seat)}）`);
+}
+// 启动后的恢复逻辑：URL 观战链接优先，其次提示上次会话重连
+async function resumeSession() {
+  try {
+    const rm = urlRoom();
+    if (rm) {
+      const s = loadSession();
+      // 链接与本地会话同属一个房间时直接续会话，避免重复 join 抢占另一侧座位
+      if (s && String(s.room).toUpperCase() === rm) await doReconnect(s, null);
+      else await joinRoomByUrl(rm);
+      return;
+    }
+    const s = loadSession();
+    if (s) showSessionBar(s);
+  } catch (e) { console.warn('会话恢复失败', e); }
+}
 
 /* ══════════ deck builder ══════════ */
 const DECKKEY = 'lycee_mix_decks';
@@ -404,6 +547,10 @@ function doExport(){
 // 一旦建房设了密码，房主自身后续 op 会带空密码被服务端拒绝（掷骰/硬币/撤销全失效）
 function enterTable(j, passOverride) {
   me = {seat:j.seat, token:j.token, room:j.room, pass: passOverride !== undefined ? passOverride : $('#joinPass').value};
+  needFullSync = true;                      // 进桌（含重连）一律全量，避免沿用上一个房间的 rev
+  netFail = 0; clearNetFlag();
+  saveSession();                            // 写会话存档，断线后可一键回桌
+  $('#reconnBar')?.remove();
   $('#lobby').hidden = true; $('#tableScreen').hidden = false;
   $('#roomLabel').textContent = `房间 ${j.room}`;
   $('#seatLabel').textContent = j.seat==='s' ? '（观战）' : `（${j.seat==='1'?'1P':'2P'}）`;
@@ -411,18 +558,47 @@ function enterTable(j, passOverride) {
 }
 function backToLobby() {
   clearInterval(polling); polling=null;
+  netFail = 0; clearNetFlag();
   $('#tableScreen').hidden = true; $('#lobby').hidden = false;
   refreshRooms(true);   // 回大厅静默刷新，不弹「已刷新」
+  // 会话存档保留：刷新/误关页面后仍可从大厅「重新连接」回桌
+  const s = loadSession();
+  if (s) showSessionBar(s);
 }
 function startPolling() {
   polling = setInterval(pollState, 700); pollState();
 }
+/* ── 连接状态：失败计数 / 顶栏红色标记 ── */
+function showNetFlag(n) {
+  const bar = $('#topbar'); if (!bar) return;
+  let el = document.getElementById('netFlag');
+  if (!el) { el = document.createElement('span'); el.id = 'netFlag'; bar.appendChild(el); }
+  el.textContent = `● 连接中断 · 重试中（第 ${n} 次）`;
+  el.style.cssText = 'color:#ff5a6a;font-weight:700;margin-left:8px';
+  netFlagged = true;
+}
+function clearNetFlag() {
+  document.getElementById('netFlag')?.remove();
+  netFlagged = false;
+}
+// 失败要区分「请求异常」与「服务端返回 err」；正常无变化（same）绝不计入
+function pollFailed(err) {
+  netFail++;
+  needFullSync = true;                      // 恢复后强制 rev=0 全量，防增量丢失
+  if (netFail >= 3) showNetFlag(netFail);    // 连续 3 次（约 2.1s）才提示，避免单次抖动误报
+  console.warn(err ? `轮询失败（服务端错误）：${err}` : '轮询失败（请求异常）');
+}
 async function pollState() {
-  const j = await api({act:'state', room:me.room, pass:me.pass, token:me.token, rev:S?S.rev:0});
+  if (!me.room || !me.token) return;
+  let j;
+  try {
+    j = await api({act:'state', room:me.room, pass:me.pass, token:me.token, rev: needFullSync ? 0 : (S?S.rev:0)});
+  } catch (e) { return pollFailed(null); }   // 请求异常：网络中断 / 非 JSON 响应
   // 成功响应为完整 state（无 err）；仅错误带 err。对带 ok 的旧服务端同样兼容
-  if (!j || j.err) { if (j && j.err) console.warn(j.err); return; }
-  if (j.same) return;
-  S = j;
+  if (!j || j.err) return pollFailed((j && j.err) || 'state 返回为空');
+  if (netFail) { netFail = 0; if (netFlagged) { clearNetFlag(); toast('已重新连接'); } }
+  if (j.same) { needFullSync = false; return; }   // same = 我们 rev 已与服务端最新一致，无需再全量
+  S = j; needFullSync = false;
   renderTable();
   window.LyceeRules?.onState?.(S, me);   // 跨 agent 钩子（规则辅助层，可选）
 }
@@ -803,7 +979,7 @@ function initBuilder(prefix) {
 
 function init() {
   loadCards().then(()=>{
-    initBuilder('1'); initBuilder('2'); refreshDeckSel(); deckChanged(); refreshRooms(true);   // 首屏静默刷新，不弹 toast
+    initBuilder('1'); initBuilder('2'); refreshDeckSel(); deckChanged(); refreshRooms(true).catch(e=>console.warn('房间列表刷新失败', e));   // 首屏静默刷新，不弹 toast
     // lobby wiring
     $('#btnRefresh').onclick = ()=>refreshRooms();   // 注意：不能直接传函数引用，Event 会被当作 quiet
     $('#btnCreate').onclick = ()=>$('#createBox').hidden = !$('#createBox').hidden;
@@ -862,6 +1038,7 @@ function init() {
     // —— M2 新 op 顶栏按钮（动态追加，不动 index.html）——
     const tb = $('#topbar');
     const mkTop = (label, title, fn) => { const x = document.createElement('button'); x.textContent = label; x.title = title; x.onclick = fn; tb.appendChild(x); return x; };
+    mkTop('🔗 观战链接', '复制只读观战链接（第三人打开即自动成为观战）', copyWatchLink);
     mkTop('🎲掷骰', '掷骰子（可指定面数 2-100）', () => { const n = prompt('骰子面数 (2-100)', '6'); if (!n) return; const v = Math.max(2, Math.min(100, parseInt(n) || 6)); op({op:'roll', n:v}); });
     mkTop('🪙硬币', '抛硬币（表/裏）', () => op({op:'coin'}));
     mkTop('↩撤销', '撤销本座位上一步', () => { if (me.seat!=='1' && me.seat!=='2') return alert('观战者不能撤销'); doUndo(); });
@@ -873,6 +1050,8 @@ function init() {
     });
     arrBtn.textContent = '手牌:' + (localStorage.getItem('lycee_hand_arrange') === 'overlap' ? '重叠' : '扇形');
     $('#table').onclick = null;
+    // M7：URL 观战链接自动进桌 / 上次会话重连提示
+    resumeSession();
     // table scale fit
     const fit = () => {
       const w = $('#tableWrap').clientWidth, h = $('#tableWrap').clientHeight;

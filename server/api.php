@@ -109,9 +109,13 @@ function sanitize(array $r, string $seat): array {
     // 以下字段绝不回传给前端
     unset($out['pass'], $out['tokens'], $out['_fp'], $out['nextId'], $out['hist'], $out['revealed'], $out['opSeq'], $out['lastActive']);
     $rev = (int)($r['rev'] ?? 0);
-    $revIds = []; // 当前仍处于公开期内的卡实例 id 集合
+    $revIds = []; // 当前仍处于公开期内的卡实例 id 集合（hideCard 用，双方视角均生效）
+    $ownIds = []; // M2：其中「由请求者本人发起公开」的 id —— 仅回传本人，用于前端 👁 徽标
+    $isPlayer = ($seat === '1' || $seat === '2');   // 's' 观战：任何情况下都不回传
     foreach (($r['revealed'] ?? []) as $rv) {
-        if (((int)($rv['expiresRev'] ?? 0)) >= $rev) $revIds[(int)$rv['id']] = true;
+        if (((int)($rv['expiresRev'] ?? 0)) < $rev) continue;   // 公开期已过
+        $revIds[(int)$rv['id']] = true;
+        if ($isPlayer && ($rv['bySeat'] ?? null) === $seat) $ownIds[] = (int)$rv['id'];
     }
     foreach (['1', '2'] as $p) {
         $mine = ($p === $seat);
@@ -126,6 +130,9 @@ function sanitize(array $r, string $seat): array {
             }
         }
     }
+    // M2 公开徽标：revealedIds 只含「本人发起公开」的卡实例 id，且只在非空时才挂载字段，
+    // 因此对手与观战视角的响应里根本不存在该键（最小化暴露面，遵守信息隐藏铁律）。
+    if ($ownIds) $out['revealedIds'] = array_values(array_unique($ownIds));
     return $out;
 }
 function addLog(array &$r, string $who, string $txt): void {
