@@ -1,5 +1,10 @@
 # Lycee Simulator 复刻计划
 
+> ⚠️ **本文件是 v0.1 时代的历史规划，已被 `docs/` 体系取代，勿作为当前进度依据。**
+> 当前权威进度见 [`docs/README.md`](docs/README.md) 模块进度速览 与 [`docs/04-modules.md`](docs/04-modules.md) 分工总表（M1-M7）。
+> 本文件保留的是**原版逆向侦查结论**（技术栈/数据结构/运作逻辑），这部分仍然有效且有参考价值；
+> 但下方的里程碑 checkbox 与「卡图导出进行中」等状态描述**已全部过时**（数据与卡图早已通过 CDN 管线交付）。
+
 > 基于 `D:\Lycee Simulator`（riki Games, 2021, Unity 2020.3.0f1 + Photon PUN2）的完整逆向侦查结论制定。
 > 侦查产出：`data/carddb.json`（9728 卡全量数据，0 错误）、`tools/types_dump.txt`（全部类型/字段/方法清单）、`tools/`（提取脚本）。
 

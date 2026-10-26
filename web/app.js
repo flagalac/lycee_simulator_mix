@@ -89,7 +89,7 @@ async function refreshRooms(quiet) {
     const d = document.createElement('div');
     d.className = 'roomitem';
     d.innerHTML = `<span class="rid">${r.id}</span><span>${esc(r.name)}</span>
-      <span style="color:var(--tx2)">${r.p1??'—'} vs ${r.p2??'—'}</span>
+      <span style="color:var(--tx2)">${esc(r.p1??'—')} vs ${esc(r.p2??'—')}</span>
       ${r.hasPass?'<span>🔒</span>':''}<span style="margin-left:auto;color:var(--tx2)">#${r.rev}</span>`;
     d.onclick = () => { $('#joinRoom').value = r.id; joinRoom(); };
     el.appendChild(d);
@@ -566,6 +566,7 @@ function backToLobby() {
   if (s) showSessionBar(s);
 }
 function startPolling() {
+  if (polling) clearInterval(polling);   // 防重入：重复 enterTable（如重连）不得叠加计时器
   polling = setInterval(pollState, 700); pollState();
 }
 /* ── 连接状态：失败计数 / 顶栏红色标记 ── */
@@ -603,9 +604,15 @@ async function pollState() {
   window.LyceeRules?.onState?.(S, me);   // 跨 agent 钩子（规则辅助层，可选）
 }
 function op(...ops) {
+  // 网络失败在此包装层兜底（api() 仍按契约 throw，pollState 靠它计失败数）：
+  // catch 后 toast 提示并返回 null —— 与下方「服务端返回 err」分支同为 null，
+  // 调用方（doUndo / janken / showPeek 链）均已按 null=失败 处理，语义兼容
   return api({act:'op'}, {room:me.room, pass:me.pass, token:me.token, ops}).then(j=>{
     if (!j || j.err) { alert((j && j.err) || '操作失败'); return null; }
     S = j; renderTable(); return j;
+  }).catch(()=>{
+    toast('网络异常，请重试');
+    return null;
   });
 }
 // undo 被服务端拒绝时返回 HTTP 200 + 完整 state（无 err），只在 log 末尾写「…期间有其他操作，无法撤销」
@@ -622,9 +629,8 @@ function doUndo() {
 }
 const isMine = p => me.seat === p;
 const mySeat = () => (me.seat==='1'||me.seat==='2') ? me.seat : '1';
-// 公开徽标（👁）暂不实现：服务端 sanitize() 会 strip revealed 字段，state 里没有 revealed/revealedIds，
-// 前端无法判定公开状态，故不渲染徽标（reveal 功能本身由服务端双视角保证，正常可用）。
-// 待服务端 sanitize 返回 revealedIds 字段后才能实现，见 docs/03 待办。
+// 公开徽标（👁）由 extras.js 实现（读 state.revealedIds，服务端仅回传给 reveal 操作者本人）；
+// 此处无需重复实现。reveal 功能本身由服务端双视角保证，正常可用。
 
 function renderTable() {
   if (!S) return;
@@ -644,7 +650,7 @@ function renderTable() {
   addLabel(t, 30, TH/2-330, `${pl['2']??'空位'} （2P）`);
   addLabel(t, 30, TH/2+180, `${pl['1']??'空位'} （1P）`);
   $('#logContent').innerHTML = (S.log||[]).map(l=>
-    `<div><span class="tg">${l.p==='sys'?'系统':(pl[l.p]||l.p)}</span>：${esc(l.m)}</div>`).join('');
+    `<div><span class="tg">${l.p==='sys'?'系统':esc(pl[l.p]||l.p)}</span>：${esc(l.m)}</div>`).join('');
   window.LyceeRules?.onState?.(S, me);   // 跨 agent 钩子（规则辅助层，可选）
 }
 function addLabel(t,x,y,txt){

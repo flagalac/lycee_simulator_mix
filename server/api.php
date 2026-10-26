@@ -26,6 +26,8 @@ function body(): array {
     $j = json_decode($raw ?: '[]', true);
     return is_array($j) ? $j : [];
 }
+// 数组/对象转 string 会抛 "Array to string conversion" Notice 并污染 JSON 响应，统一走这里
+function sstr($v): string { return is_scalar($v) ? (string)$v : ''; }
 function rid(): string {
     $a = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
     do {
@@ -176,6 +178,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
     $secret = []; // per-op private results for requester
     if (!isset($r['opSeq'])) $r['opSeq'] = ['1' => 0, '2' => 0]; // 每座位操作序号，用于 undo 跨座位防护
     foreach ($ops as $op) {
+        if (!is_array($op)) continue;   // 脏元素（字符串/数字/null）静默跳过，避免 offset 警告混入响应
         $t = $op['op'] ?? '';
         // 每个非 undo op 执行前：操作序号 +1，并压入快照（深拷贝，≤20）
         if ($t !== 'undo') {
@@ -194,15 +197,24 @@ function applyOps(array &$r, string $seat, array $ops): array {
         switch ($t) {
             case 'init': {
                 $r['zones'][$seat] = newZones();
-                foreach (($op['cards'] ?? []) as $cid)
-                    $r['zones'][$seat]['deck'][] = mkcard($r, (string)$cid);
-                $n = count($op['cards'] ?? []);
+                $n = 0;
+                $raw = $op['cards'] ?? [];
+                if (!is_array($raw)) $raw = [];
+                foreach ($raw as $cid) {
+                    // 只接受字符串/数字卡号；嵌套数组等脏元素静默跳过（防 "Array to string conversion" Notice）
+                    if (!is_string($cid) && !is_int($cid) && !is_float($cid)) continue;
+                    $cid = trim((string)$cid);
+                    if ($cid === '') continue;
+                    $r['zones'][$seat]['deck'][] = mkcard($r, $cid);
+                    $n++;
+                }
                 addLog($r, $seat, "装载卡组（$n 张）并洗牌");
                 shuffle($r['zones'][$seat]['deck']);
                 break;
             }
             case 'draw': {
-                $n = min((int)($op['n'] ?? 1), 20);
+                // 下限 1：负数会触发 array_splice 反向语义（牌回卡组、手牌反增）
+                $n = max(1, min((int)($op['n'] ?? 1), 20));
                 $taken = array_splice($r['zones'][$seat]['deck'], 0, $n);
                 foreach ($taken as $k => $c) $taken[$k]['f'] = true;   // 按写回：抽到手牌即正面
                 $r['zones'][$seat]['hand'] = array_merge($r['zones'][$seat]['hand'], $taken);
@@ -211,14 +223,20 @@ function applyOps(array &$r, string $seat, array $ops): array {
             }
             case 'move': {
                 $ids = $op['ids'] ?? [];
+                if (!is_array($ids)) break;
                 $dst = $op['zone'] ?? ''; $where = $op['where'] ?? 'top';
-                $dstSeat = ($op['dstSeat'] ?? null) ?: $seat;
-                if (!in_array($dst, ZONES) || !in_array($dstSeat, ['1', '2'])) break;
+                // dstSeat 允许选对手区（合法玩法：把自己的卡交给对手），但必须先规整为字符串再严格校验，
+                // 否则数字 1 传进 insertCard(string $seat) 会触发 TypeError Fatal
+                $dstSeat = sstr($op['dstSeat'] ?? '');
+                if ($dstSeat === '') $dstSeat = $seat;
+                if (!in_array($dst, ZONES, true) || !in_array($dstSeat, ['1', '2'], true)) break;
+                if ($where !== 'top' && $where !== 'bottom' && !is_int($where)) $where = 'top';
                 foreach ($ids as $cid) {
-                    // search all zones of both seats (field cards belong to a seat)
+                    if (!is_scalar($cid)) continue;
+                    // 只在**自己座位**的区域内查找：跨座位搜卡会让对手偷走我方手牌/卡组顶并直接读到卡号
                     $found = null;
-                    foreach (['1', '2'] as $p) { foreach (ZONES as $zn) { if (($c = removeCard($r, $p, $zn, (int)$cid)) !== null) { $found = $c; break 2; } } }
-                    if (!$found) continue;
+                    foreach (ZONES as $zn) { if (($c = removeCard($r, $seat, $zn, (int)$cid)) !== null) { $found = $c; break; } }
+                    if (!$found) continue; // 不存在/属对手：静默跳过（与 stack/marker 语义一致）
                     if ($dst === 'field') {
                         $found['x'] = (int)($op['x'] ?? 0); $found['y'] = (int)($op['y'] ?? 0);
                         if (isset($op['f'])) $found['f'] = (bool)$op['f'];
@@ -237,24 +255,30 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 break;
             }
             case 'flip': {
-                foreach (($op['ids'] ?? []) as $cid) {
-                    foreach (['1', '2'] as $p) foreach (ZONES as $zn)
-                        foreach ($r['zones'][$p][$zn] as $k => $c) if ($c['i'] === (int)$cid)
-                            $r['zones'][$p][$zn][$k]['f'] = !$c['f'];
+                $ids = $op['ids'] ?? [];
+                if (!is_array($ids)) break;
+                $n = 0;
+                foreach ($ids as $cid) {
+                    if (!is_scalar($cid)) continue;
+                    // 仅自己座位：跨座位翻面会替对手翻开盖伏卡（直接泄露卡号）
+                    foreach (ZONES as $zn) foreach ($r['zones'][$seat][$zn] as $k => $c)
+                        if ($c['i'] === (int)$cid) { $r['zones'][$seat][$zn][$k]['f'] = !$c['f']; $n++; }
                 }
-                addLog($r, $seat, '翻面 ' . count($op['ids'] ?? []));
+                if ($n) addLog($r, $seat, '翻面 ' . $n);
                 break;
             }
             case 'rotate': {
-                foreach (($op['ids'] ?? []) as $cid) {
-                    foreach (['1', '2'] as $p) foreach (ZONES as $zn)
-                        foreach ($r['zones'][$p][$zn] as $k => $c) if ($c['i'] === (int)$cid)
-                            $r['zones'][$p][$zn][$k]['r'] = ($c['r'] ? 0 : 1);
+                $ids = $op['ids'] ?? [];
+                if (!is_array($ids)) break;
+                foreach ($ids as $cid) {
+                    if (!is_scalar($cid)) continue;
+                    foreach (ZONES as $zn) foreach ($r['zones'][$seat][$zn] as $k => $c)
+                        if ($c['i'] === (int)$cid) $r['zones'][$seat][$zn][$k]['r'] = ($c['r'] ? 0 : 1);
                 }
                 break;
             }
             case 'see': { // private peek at deck top/bottom
-                $n = min((int)($op['n'] ?? 1), 20);
+                $n = max(1, min((int)($op['n'] ?? 1), 20));   // 下限 1：负数会得到反向切片
                 $from = ($op['from'] ?? 'top') === 'bottom' ? 'bottom' : 'top';
                 $deck = $r['zones'][$seat]['deck'];
                 $slice = $from === 'top' ? array_slice($deck, 0, $n) : array_slice(array_reverse($deck), 0, $n);
@@ -270,12 +294,14 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 break;
             }
             case 'token': {
-                $r['tokensUi'][] = ['id' => $r['nextId']++, 'p' => $seat, 'text' => (string)($op['text'] ?? ''), 'x' => (int)($op['x'] ?? 0), 'y' => (int)($op['y'] ?? 0)];
+                $r['tokensUi'][] = ['id' => $r['nextId']++, 'p' => $seat, 'text' => sstr($op['text'] ?? ''), 'x' => (int)($op['x'] ?? 0), 'y' => (int)($op['y'] ?? 0)];
                 break;
             }
             case 'tokenDel': {
                 $id = (int)($op['id'] ?? 0);
-                foreach ($r['tokensUi'] as $k => $tk) if ($tk['id'] === $id) { array_splice($r['tokensUi'], $k, 1); break; }
+                // 只删自己座位放置的标记：token 元素带 'p'=>seat 属主信息
+                foreach ($r['tokensUi'] as $k => $tk)
+                    if ($tk['id'] === $id && ($tk['p'] ?? null) === $seat) { array_splice($r['tokensUi'], $k, 1); break; }
                 break;
             }
             /* ---- M2 新增 ops（全部纯函数，除随机外无副作用）---- */
@@ -307,7 +333,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
             }
             case 'marker': { // 卡实例加计数标记 m:{text:count}，count 归零时移除（仅限自己的卡）
                 $ids = $op['ids'] ?? [];
-                $text = mb_substr((string)($op['text'] ?? ''), 0, 16); // WARN-10：文本长度限制
+                $text = mb_substr(sstr($op['text'] ?? ''), 0, 16); // WARN-10：文本长度限制
                 $delta = (int)($op['delta'] ?? 0);
                 if (!is_array($ids) || $text === '' || $delta === 0) break;
                 $n = 0;
@@ -419,23 +445,23 @@ if ($act === 'list') {
 }
 
 if ($act === 'create') {
-    $name = trim((string)($in['name'] ?? ''));
-    $pass = (string)($in['pass'] ?? '');
+    $name = trim(sstr($in['name'] ?? ''));
+    $pass = sstr($in['pass'] ?? '');
     $r = newRoom(mb_substr($name, 0, 24) ?: '未命名房间', $pass);
     $id = $r['id'];
     $tok = bin2hex(random_bytes(8));
-    $r['players']['1'] = mb_substr(trim((string)($in['player'] ?? 'P1')), 0, 12) ?: 'P1';
+    $r['players']['1'] = mb_substr(trim(sstr($in['player'] ?? 'P1')), 0, 12) ?: 'P1';
     $r['tokens']['1'] = $tok;
     saveRoom($r);
     echo json_encode(['ok' => true, 'room' => $id, 'seat' => '1', 'token' => $tok]); exit;
 }
 
 if ($act === 'join') {
-    $r = loadRoom((string)($in['room'] ?? ''));
+    $r = loadRoom(sstr($in['room'] ?? ''));
     if (!$r) fail('房间不存在');
-    if (($r['pass'] ?? '') !== '' && $r['pass'] !== (string)($in['pass'] ?? '')) { unlockRoom($r); fail('密码错误'); }
+    if (($r['pass'] ?? '') !== '' && $r['pass'] !== sstr($in['pass'] ?? '')) { unlockRoom($r); fail('密码错误'); }
     $seat = 's'; $tok = bin2hex(random_bytes(8));
-    $nm = mb_substr(trim((string)($in['player'] ?? 'P')), 0, 12) ?: 'P';
+    $nm = mb_substr(trim(sstr($in['player'] ?? 'P')), 0, 12) ?: 'P';
     if (!$r['tokens']['1'] || !$r['players']['1']) { $seat = '1'; $r['players']['1'] = $nm; $r['tokens']['1'] = $tok; }
     elseif (!$r['tokens']['2'] || !$r['players']['2']) { $seat = '2'; $r['players']['2'] = $nm; $r['tokens']['2'] = $tok; }
     else $tok = 'spectator-' . $tok;
@@ -444,10 +470,10 @@ if ($act === 'join') {
 }
 
 if ($act === 'state') {
-    $r = loadRoom((string)($_GET['room'] ?? ''));
+    $r = loadRoom(sstr($_GET['room'] ?? ''));
     if (!$r) fail('房间不存在');
-    if (($r['pass'] ?? '') !== '' && $r['pass'] !== (string)($_GET['pass'] ?? '')) { unlockRoom($r); fail('密码错误'); }
-    $seat = seatByToken($r, $_GET['token'] ?? null);
+    if (($r['pass'] ?? '') !== '' && $r['pass'] !== sstr($_GET['pass'] ?? '')) { unlockRoom($r); fail('密码错误'); }
+    $seat = seatByToken($r, sstr($_GET['token'] ?? ''));
     $rev = (int)($_GET['rev'] ?? 0);
     if ($rev === $r['rev']) { unlockRoom($r); echo json_encode(['ok' => true, 'same' => true, 'rev' => $rev]); exit; }
     $out = sanitize($r, $seat);
@@ -457,11 +483,16 @@ if ($act === 'state') {
 }
 
 if ($act === 'op') {
-    $r = loadRoom((string)($in['room'] ?? ''));
+    // 安全约束：op 的 room/token 只认 POST body，绝不回退读 query ——
+    // token 进 URL 会落进 access log / 浏览器历史 / Referer，等同于凭证泄漏。
+    // 脚本化调用请把 room/token 放进 JSON body（与前端一致）。
+    $r = loadRoom(sstr($in['room'] ?? ''));
     if (!$r) fail('房间不存在');
-    $seat = seatByToken($r, (string)($in['token'] ?? ''));
+    $seat = seatByToken($r, sstr($in['token'] ?? ''));
     if ($seat === 's') { unlockRoom($r); fail('观战者不能操作（或 token 失效，请重新加入）'); }
-    $secret = applyOps($r, $seat, $in['ops'] ?? []);
+    // ops 必须是数组：字符串直传 applyOps(array) 会抛 TypeError Fatal，裸 HTML 混入响应
+    if (!is_array($in['ops'] ?? null)) { unlockRoom($r); fail('bad ops'); }
+    $secret = applyOps($r, $seat, $in['ops']);
     saveRoom($r);
     $out = sanitize($r, $seat);
     unlockRoom($r);

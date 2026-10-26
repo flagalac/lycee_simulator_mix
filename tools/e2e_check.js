@@ -761,6 +761,126 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     `rev=${junk && junk.rev}；ok=${junk && junk.ok}；err=${junk && junk.err}`,
     !!junk && junk.rev > 0 && !junk.err, 'move 目标区非法 → break；marker 空文本 → break；roll n<2 → clamp 2');
 
+  /* ---------- G. 越权与输入校验（T1/T1b 回归，封堵 P0 越权盲区） ---------- */
+  section('G · 越权与输入校验（跨座位偷牌/翻面/横置/删标记 + 脏输入）');
+  {
+    // 原始响应体检查用：需要看 text 而非已解析的 json（Fatal/Notice 会以裸 HTML 混入）
+    async function srvPostText(act, b) {
+      const u = new URL(API); u.searchParams.set('act', act);
+      const r2 = await fetch(u.toString(), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b || {}) });
+      const txt = await r2.text();
+      let j = null; try { j = JSON.parse(txt); } catch (e) { }
+      return { status: r2.status, txt, json: j };
+    }
+    // PHP 错误/警告混入响应的特征串
+    const DIRTY = /Fatal error|Parse error|Notice|Warning|Deprecated|Stack trace|<br\s*\/?>/;
+    const cleanOK = (x) => !!x.json && !DIRTY.test(x.txt);
+
+    const rmC = await mkRoom('QA-越权回归房', '');
+    const j2 = await srvPost('join', { player: 'P2c', room: rmC.room, pass: '' });
+    const TC1 = rmC.token, TC2 = j2.json.token, RIDC = rmC.room;
+    // 卡号刻意用唯一串，便于用原文搜「卡号是否泄露」
+    const LOOT = ['T1-A', 'T1-B', 'T1-C', 'T1-D', 'T1-E'];
+    await op(RIDC, TC1, '', [{ op: 'init', cards: LOOT }, { op: 'draw', n: 2 }]);
+    await op(RIDC, TC2, '', [{ op: 'init', cards: ['T2-A', 'T2-B', 'T2-C'] }, { op: 'draw', n: 1 }]);
+    let sC = await state(RIDC, TC1, '');
+    const deckTop = sC.zones['1'].deck[0].i;
+    sC = await op(RIDC, TC1, '', [{ op: 'move', ids: [deckTop], zone: 'field', x: 100, y: 200, f: false }]);
+    const FC = sC.zones['1'].field[0].i;                       // P1 的盖伏场卡
+    sC = await op(RIDC, TC1, '', [{ op: 'token', text: 'P1标记', x: 1, y: 1 }]);
+    const TKC = sC.tokensUi[sC.tokensUi.length - 1].id;        // P1 的桌面标记
+    const handBefore = sC.zones['1'].hand.length;
+
+    // G-01 P2 用 move 偷 P1 手牌的实例 id
+    const stolenId = sC.zones['1'].hand[0].i;                   // 待偷手牌的实例 id
+    const lootNum = sC.zones['1'].hand[0].c;                    // 待偷手牌的卡号
+    const atk1 = await srvPostText('op', { room: RIDC, token: TC2, pass: '', ops: [{ op: 'move', ids: [stolenId], zone: 'hand', dstSeat: '2' }] });
+    const p1After = await state(RIDC, TC1, '');
+    const p2After = await state(RIDC, TC2, '');
+    const p1StillHas = p1After.zones['1'].hand.some(c => c.i === stolenId);  // 仍在 P1 手牌
+    const p2Stole = p2After.zones['2'].hand.some(c => c.i === stolenId);     // 被 P2 拿到
+    const p2SawCid = p2After.zones['2'].hand.some(c => c.c === lootNum);     // P2 读到卡号
+    chk('G-01', '越权防护：P2 move 偷不走 P1 手牌（跨座位查找已收口）★P0',
+      'P1 手牌张数不变、P2 手牌不含该实例、响应不泄露该卡号',
+      `P1 手牌 ${handBefore}→${p1After.zones['1'].hand.length}（仍含该实例=${p1StillHas}）；P2 拿到该实例=${p2Stole}；P2 读到卡号=${p2SawCid}；响应含卡号「${lootNum}」=${atk1.txt.includes(lootNum)}`,
+      p1After.zones['1'].hand.length === handBefore && p1StillHas && !p2Stole && !p2SawCid && !atk1.txt.includes(lootNum) && cleanOK(atk1),
+      'move 现只在 $seat 自己的 6 个区查找，找不到静默跳过（与 stack/marker 语义一致）');
+
+    // G-02 P2 flip P1 的盖伏场卡
+    const atk2 = await srvPostText('op', { room: RIDC, token: TC2, pass: '', ops: [{ op: 'flip', ids: [FC] }] });
+    const p1f = (await state(RIDC, TC1, '')).zones['1'].field.find(c => c.i === FC);
+    const p2f = (await state(RIDC, TC2, '')).zones['1'].field.find(c => c.i === FC);
+    chk('G-02', '越权防护：P2 flip 翻不开 P1 的盖伏场卡★P0', '该卡 f 仍 false、P2 视角 c 仍 null',
+      `f=${p1f.f}（P1 视角）；c=${JSON.stringify(p2f.c)}（P2 视角）`, p1f.f === false && p2f.c === null && cleanOK(atk2),
+      'flip 现只遍历 $r[\'zones\'][$seat]，对手的卡一律跳过');
+
+    // G-03 P2 rotate P1 的场卡
+    const atk3 = await srvPostText('op', { room: RIDC, token: TC2, pass: '', ops: [{ op: 'rotate', ids: [FC] }] });
+    const p1r = (await state(RIDC, TC1, '')).zones['1'].field.find(c => c.i === FC);
+    chk('G-03', '越权防护：P2 rotate 横置不了 P1 的场卡★P0', 'r 值不变（仍 0）',
+      `r=${p1r.r}`, p1r.r === 0 && cleanOK(atk3), 'rotate 同 flip，仅限自己座位');
+
+    // G-04 P2 删 P1 的桌面标记
+    const atk4 = await srvPostText('op', { room: RIDC, token: TC2, pass: '', ops: [{ op: 'tokenDel', id: TKC }] });
+    const tkLeft = (await state(RIDC, TC1, '')).tokensUi.some(t => t.id === TKC);
+    chk('G-04', '越权防护：P2 tokenDel 删不掉 P1 的标记★P0', '标记仍在',
+      `标记仍在=${tkLeft}`, tkLeft && cleanOK(atk4), "tokenDel 增加 ($tk['p'] ?? null) === $seat 属主校验");
+
+    // G-05 ops 传字符串（非数组）→ 干净 JSON
+    const bad1 = await srvPostText('op', { room: RIDC, token: TC1, pass: '', ops: 'not-an-array' });
+    chk('G-05', '健壮性：ops 传字符串 → 干净 JSON 而非 PHP Fatal', 'ok=false + 响应体不含 Fatal/Notice',
+      `status=${bad1.status} body=${bad1.txt.slice(0, 90)}`, bad1.json && bad1.json.ok === false && /bad ops/.test(bad1.json.err || '') && !DIRTY.test(bad1.txt),
+      'op 入口 !is_array($in[\'ops\']) → fail(\'bad ops\')，且先解锁房间再退出');
+
+    // G-06 init cards 含嵌套数组 → 干净 JSON，脏元素跳过
+    const bad2 = await srvPostText('op', { room: RIDC, token: TC2, pass: '', ops: [{ op: 'init', cards: [['X'], 'T2-Z', { a: 1 }] }] });
+    const deck2 = bad2.json && bad2.json.zones ? bad2.json.zones['2'].deck.length : -1;
+    chk('G-06', '健壮性：init cards 含嵌套数组 → 干净 JSON（Array to string 警告已消除）', '仅合法元素入组（1 张），响应无 Notice',
+      `status=${bad2.status} deck=${deck2} body 片段=${bad2.txt.slice(0, 80)}`,
+      cleanOK(bad2) && deck2 === 1 && bad2.json.log.slice(-1)[0].m === '装载卡组（1 张）并洗牌',
+      'init 逐元素 is_string/is_int/is_float 过滤，脏元素静默跳过');
+
+    // G-07 draw n=-3 → clamp 到 1（原逻辑 array_splice 反向语义会让手牌反增）
+    await op(RIDC, TC1, '', [{ op: 'init', cards: ['N-1', 'N-2', 'N-3', 'N-4', 'N-5'] }]);
+    const neg = await op(RIDC, TC1, '', [{ op: 'draw', n: -3 }]);
+    chk('G-07', '健壮性：draw n=-3 → clamp 到 1（deck -1 / hand +1）★P2',
+      'deck 5→4，hand 0→1，日志「抽 1 张」',
+      `deck=${neg.zones['1'].deck.length} hand=${neg.zones['1'].hand.length}；log=${neg.log.slice(-1)[0].m}`,
+      neg.zones['1'].deck.length === 4 && neg.zones['1'].hand.length === 1 && neg.log.slice(-1)[0].m === '抽 1 张',
+      '$n = max(1, min((int)($op[\'n\'] ?? 1), 20))；see 同步加下限');
+
+    // G-08 正向对照：P1 对自己的卡做 move/flip/rotate/tokenDel 必须仍正常（防修坏合法路径）
+    let sP = await state(RIDC, TC1, '');
+    const ownHand = sP.zones['1'].hand[0].i;
+    sP = await op(RIDC, TC1, '', [{ op: 'move', ids: [ownHand], zone: 'field', x: 400, y: 500, f: false }]);
+    const ownFid = sP.zones['1'].field[sP.zones['1'].field.length - 1].i;
+    const mvOK = sP.zones['1'].field.some(c => c.i === ownHand) && !sP.zones['1'].hand.some(c => c.i === ownHand);
+    sP = await op(RIDC, TC1, '', [{ op: 'flip', ids: [ownFid] }]);
+    const flOK = sP.zones['1'].field.find(c => c.i === ownFid).f === true;
+    sP = await op(RIDC, TC1, '', [{ op: 'rotate', ids: [ownFid] }]);
+    const roOK = sP.zones['1'].field.find(c => c.i === ownFid).r === 1;
+    // 合法玩法：把自己的卡交给对手（dstSeat 自由选，属主只校验来源）
+    const give = await op(RIDC, TC1, '', [{ op: 'move', ids: [ownFid], zone: 'field', dstSeat: '2', x: 9, y: 9, f: true }]);
+    const giveOK = give.zones['2'].field.some(c => c.i === ownFid) && !give.zones['1'].field.some(c => c.i === ownFid);
+    sP = await op(RIDC, TC1, '', [{ op: 'token', text: 'own', x: 2, y: 2 }]);
+    const ownTk = sP.tokensUi[sP.tokensUi.length - 1].id;
+    sP = await op(RIDC, TC1, '', [{ op: 'tokenDel', id: ownTk }]);
+    const tdOK = !sP.tokensUi.some(t => t.id === ownTk);
+    chk('G-08', '正向对照：对自己卡片的 move/flip/rotate/tokenDel 与「把卡交给对手」仍正常',
+      'move/flip/rotate 生效、tokenDel 生效、dstSeat=2 可交付',
+      `move=${mvOK} flip=${flOK} rotate=${roOK} 交给对手=${giveOK} tokenDel=${tdOK}`,
+      mvOK && flOK && roOK && giveOK && tdOK,
+      '关键回归点：只校验「来源属主」，不限制「目标座位」');
+
+    // G-09 dstSeat 传数字 1（非字符串）→ 不得 TypeError Fatal
+    const num = await srvPostText('op', { room: RIDC, token: TC1, pass: '', ops: [{ op: 'move', ids: [999999], zone: 'field', dstSeat: 1 }] });
+    chk('G-09', '健壮性：dstSeat 传数字 1 → 干净 JSON（不再 TypeError Fatal）', 'HTTP 200 + 完整 state + 无 Fatal',
+      `status=${num.status} ok=${num.json && num.json.ok} rev=${num.json && num.json.rev} body 片段=${num.txt.slice(0, 70)}`,
+      cleanOK(num) && !!num.json.rev, 'dstSeat 先 sstr() 规整为字符串，再 in_array(..., [\'1\',\'2\'], true) 严格校验');
+
+    await op(RIDC, TC1, '', [{ op: 'restart' }]);
+  }
+
   /* ---------- F. N1 修复确认 ---------- */
   section('F · N1 文案修复确认（前端 alert 实测）');
   {

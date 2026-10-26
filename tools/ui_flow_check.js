@@ -147,6 +147,7 @@ const btnLabel = b => (b.id || '#') + '(' + (b.textContent || '').trim().slice(0
 /* ══════════════════ 主流程 ══════════════════ */
 (async function main() {
   console.log('UI 集成测试 — 目标 ' + WEB);
+  const roomsCreated = {};   // 本轮自建房间号 → 收尾统一清理（server/rooms 不留垃圾）
 
   /* ─────── A. 冷启动 ─────── */
   section('A · 冷启动与卡库');
@@ -283,6 +284,7 @@ const btnLabel = b => (b.id || '#') + '(' + (b.textContent || '').trim().slice(0
   const roomLabel = txt(h1.w, '#roomLabel');
   chk('H-02', '创建后进入桌面', '#tableScreen 可见 + 房间号', inTable1 + ' / ' + roomLabel, inTable1 && /\w{4}/.test(roomLabel));
   const rid = (roomLabel.match(/([A-Z0-9]{4})\s*$/) || [])[1] || roomLabel.replace(/\D/g, '').slice(-4);
+  roomsCreated[rid] = true;   // 记下本轮自建房，收尾统一清理（避免 server/rooms 累积垃圾）
   chk('H-03', '座位为 1P', '座位标签含 1P', txt(h1.w, '#seatLabel'), /1P/.test(txt(h1.w, '#seatLabel')));
   // 房间密码是否真的生效
   const listJ = await (await fetch(API + '?act=list')).json();
@@ -403,5 +405,20 @@ const btnLabel = b => (b.id || '#') + '(' + (b.textContent || '').trim().slice(0
   const out = path.join(ROOT, 'tools', 'ui_flow_report.json');
   fs.writeFileSync(out, JSON.stringify({ ts: new Date().toISOString(), total: R.length, pass: pass.length, fail: fail.length, items: R }, null, 2), 'utf8');
   console.log('\n报告: ' + out);
+
+  /* ─────── 清理本轮测试房间（避免 server/rooms 累积垃圾）─────── */
+  try {
+    const rdir = path.join(ROOT, 'server', 'rooms');
+    const mine = new Set(Object.keys(roomsCreated || {}));
+    let n = 0;
+    for (const f of fs.readdirSync(rdir)) {
+      if (!f.endsWith('.json')) continue;
+      const rid = f.replace(/\.json$/, '');
+      if (!mine.has(rid)) continue;
+      try { fs.unlinkSync(path.join(rdir, f)); n++; } catch (e) { /* 已被服务端归档等，忽略 */ }
+    }
+    if (n) console.log(`清理本轮测试房间 ${n} 个：${[...mine].join(',')}`);
+  } catch (e) { console.log('清理测试房间跳过：' + e.message); }
+
   process.exit(fail.length ? 1 : 0);
 })().catch(e => { console.error('EXCEPTION', e); process.exit(3); });
