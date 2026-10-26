@@ -15,6 +15,20 @@ if (!is_dir($ROOMS)) { mkdir($ROOMS, 0777, true); }
 const ZONES = ['deck', 'hand', 'trash', 'exile', 'side', 'field'];
 // 私密区：对非本人一律隐藏卡号，与 f 无关（draw 后手牌 f=true，但对手仍不可见）
 const PRIVATE_ZONES = ['deck', 'hand', 'side'];
+// 第 7 区「横置区」：故意不入 ZONES —— 一旦进 ZONES，任何卡的 move 都能绕开横置语义钻进去，
+// 且没人会想到还有第 7 区（遍历点必漏）。改为显式接入：move 白名单 / sanitize / newZones + 各 op 遍历列表。
+const TAPPED = 'tapped';
+// 官方 6 格位（持有者视角）：G/H/I = AF 前卫左中右，J/K/L = DF 后卫左中右（docs/09 §2.1）
+const SLOTS = ['G', 'H', 'I', 'J', 'K', 'L'];
+const ITEM_LIMIT = 1;   // 0240 519 行：一个角色同时只能装备 1 张道具
+// 卡号前缀 → 层：服务端不加载卡库，卡号自带类型。CH=角色 AR=场地 IT=道具，其余（EV 等）归 other
+function cardLayer(string $cid): string {
+    $p = strtoupper(substr($cid, 0, 2));
+    if ($p === 'CH') return 'char';
+    if ($p === 'AR') return 'area';
+    if ($p === 'IT') return 'item';
+    return 'other';
+}
 
 function fail(string $msg, int $code = 400): void {
     http_response_code($code);
@@ -43,6 +57,7 @@ function loadRoom(string $id): ?array {
     flock($fp, LOCK_EX);
     $r = json_decode(stream_get_contents($fp), true);
     if (!is_array($r)) { flock($fp, LOCK_UN); fclose($fp); return null; }
+    migrateZones($r);
     // M7：6h 无活动则归档。持锁完成 rename，避免锁外竞态（Windows 允许 rename 已打开句柄的文件）
     $la = (int)($r['lastActive'] ?? time());
     if (time() - $la > 21600) {
@@ -90,6 +105,7 @@ function newRoom(string $name, string $pass): array {
 function newZones(): array {
     $z = [];
     foreach (ZONES as $zn) $z[$zn] = [];
+    $z[TAPPED] = [];   // 横置区不在 ZONES 里，必须显式建，否则新房间到处都是 Undefined index
     return $z;
 }
 function mkcard(array &$r, string $cid, bool $face = false): array {
@@ -121,8 +137,9 @@ function sanitize(array $r, string $seat): array {
     }
     foreach (['1', '2'] as $p) {
         $mine = ($p === $seat);
-        foreach (ZONES as $zn) {
-            foreach ($out['zones'][$p][$zn] as $k => $c) {
+        // ⚠️ 必须显式拼上 TAPPED：tapped 不属于 ZONES，漏了这一步横置区的卡对前端完全不可见
+        foreach (array_merge(ZONES, [TAPPED]) as $zn) {
+            foreach (($out['zones'][$p][$zn] ?? []) as $k => $c) {
                 $cc = hideCard($c, $mine, isset($revIds[(int)$c['i']]), $zn);
                 // 叠放的子卡同样按各自可见性过滤
                 if (isset($cc['stack']) && is_array($cc['stack'])) {
@@ -155,11 +172,12 @@ function jankenCheck(array &$r): void {
 
 /* ---------- op application ---------- */
 function findZone(array $r, string $seat, string $zone, int $cid): ?array {
-    foreach ($r['zones'][$seat][$zone] as $k => $c) if ($c['i'] === $cid) return ['z' => $zone, 'k' => $k, 'c' => $c];
+    foreach (($r['zones'][$seat][$zone] ?? []) as $k => $c) if ($c['i'] === $cid) return ['z' => $zone, 'k' => $k, 'c' => $c];
     return null;
 }
 function removeCard(array &$r, string $seat, string $zone, int $cid): ?array {
-    foreach ($r['zones'][$seat][$zone] as $k => $c) if ($c['i'] === $cid) {
+    // ?? []：tapped 是后来才加的第 7 区，任何历史快照都可能没有这个键
+    foreach (($r['zones'][$seat][$zone] ?? []) as $k => $c) if ($c['i'] === $cid) {
         array_splice($r['zones'][$seat][$zone], $k, 1);
         return $c;
     }
@@ -167,12 +185,134 @@ function removeCard(array &$r, string $seat, string $zone, int $cid): ?array {
 }
 function insertCard(array &$r, string $seat, string $zone, array $card, $where): void {
     $z = &$r['zones'][$seat][$zone];
-    if ($zone === 'field') { $z[] = $card; return; }
+    // field / tapped 都是「平铺展示区」，没有牌序概念，一律追加（where 只在<｜hy_place▁holder▁no▁813｜>/卡组有意义）
+    if ($zone === 'field' || $zone === TAPPED) { $z[] = $card; return; }
     if ($where === 'bottom') $z[] = $card;
     elseif (is_int($where)) array_splice($z, max(0, min(count($z), $where)), 0, [$card]);
     else array_unshift($z, $card); // top
 }
 function canSee(string $seat, string $opSeat): bool { return $seat === $opSeat; }
+
+/* ---------- 场地格位 helpers（官方 6 格位 + 三层共存，见 docs/09）---------- */
+// x/y → 格位：仅供懒迁移与「老前端只发 x/y」兜底。画布坐标见 app.js ZR[p].field（1080×420，3 列 ×2 行）。
+// 2P 是点对称视角：它的 G 画在屏幕右侧、AF 画在自己那块的下方，所以列和行都要镜像。
+function slotFromXY(string $seat, int $x, int $y): string {
+    $AF = ['G', 'H', 'I'];   // 前卫（持有者视角左→右）
+    $DF = ['J', 'K', 'L'];   // 后卫
+    $ci = (int)floor(max(0, $x) / 360); if ($ci > 2) $ci = 2;
+    $ri = (int)floor(max(0, $y) / 210); if ($ri > 1) $ri = 1;
+    if ($seat === '2') { $ci = 2 - $ci; $ri = 1 - $ri; }
+    return $ri === 0 ? $AF[$ci] : $DF[$ci];
+}
+// 严格版：只认已打过 layer 标记的卡（正常路径都由 move 写入 layer）
+function slotChar(array $field, string $slot): ?array {
+    foreach ($field as $c) if (($c['layer'] ?? '') === 'char' && ($c['slot'] ?? '') === $slot) return $c;
+    return null;
+}
+// 宽松版：兼容没补过 layer 的历史快照（现算一层），只给无法确定来源的老数据兜底
+function findCharInSlot(array $field, string $slot): ?array {
+    foreach ($field as $c) {
+        if (($c['slot'] ?? '') !== $slot) continue;
+        if (($c['layer'] ?? cardLayer(sstr($c['c'] ?? ''))) === 'char') return $c;
+    }
+    return null;
+}
+function slotArea(array $field, string $slot): ?array {
+    foreach ($field as $c) if (($c['layer'] ?? '') === 'area' && ($c['slot'] ?? '') === $slot) return $c;
+    return null;
+}
+// 挂在某角色身上的道具必须跨 field+tapped 找 —— 角色横置时道具跟着搬进了横置区（§6.3①）
+function slotItems(array $zones, int $hostId): array {
+    $out = [];
+    foreach (['field', TAPPED] as $zn) foreach (($zones[$zn] ?? []) as $c)
+        if (($c['layer'] ?? '') === 'item' && (int)($c['host'] ?? 0) === $hostId) $out[] = $c;
+    return $out;
+}
+// ⚠️ 占位判定必须同时扫 field（比 slot）和 tapped（比 fromSlot）：横置中的角色**仍算占用原格**，
+// 否则会出现「G 有场地卡 + G 的角色横置了 + 又能往 G 上角色」的三卡怪状态（§6.3③）
+function slotCharAnywhere(array $zones, string $slot): ?array {
+    $hit = slotChar($zones['field'] ?? [], $slot);
+    if ($hit !== null) return $hit;
+    foreach (($zones[TAPPED] ?? []) as $c)
+        if (($c['layer'] ?? '') === 'char' && ($c['fromSlot'] ?? '') === $slot) return $c;
+    return null;
+}
+// 自动布点：area 看「场地位」，char/other 找「没有角色的格」，item 优先落到已有角色的格（无宿主反正也会被破棄）
+function firstEmptySlot(array $zones, string $layer): ?string {
+    $tail = null;
+    foreach (SLOTS as $s) {
+        $hasChar = slotCharAnywhere($zones, $s) !== null;
+        if ($layer === 'area') { if (slotArea($zones['field'] ?? [], $s) === null) return $s; continue; }
+        if ($layer === 'item') { if ($hasChar && $tail === null) $tail = $s; continue; }
+        if (!$hasChar) return $s;   // char / other
+    }
+    return $layer === 'item' ? ($tail ?? 'G') : null;
+}
+// 破棄统一入口（0240/0310：越界一律「先进墓地 + 写日志」，不是拒绝操作）
+function trashCard(array &$r, string $seat, array $card): void {
+    unset($card['slot'], $card['layer'], $card['host'], $card['fromSlot'], $card['x'], $card['y']);
+    $card['f'] = true;   // 墓地公开；实例 id 保留便于日志追溯
+    $card['r'] = 0;
+    $r['zones'][$seat]['trash'][] = $card;
+}
+// 角色位移时的道具连动（0229 513 行）：换格/横置 → 道具跟着走并保持 host；
+// 角色真正离开棋盘（墓地/手牌/卡组/除外/侧边）→ 身上所有卡破棄。$dstZn 记的是角色**实际去**的区。
+function relayItems(array &$r, string $seat, string $dstSeat, int $hostId, string $dstZn, string $slot, string $fromSlot): void {
+    $carry = []; $trashed = [];
+    foreach (['field', TAPPED] as $zn) {
+        $keep = [];
+        foreach (($r['zones'][$seat][$zn] ?? []) as $c) {
+            if (($c['layer'] ?? '') === 'item' && (int)($c['host'] ?? 0) === $hostId) {
+                if ($dstZn === 'field' || $dstZn === TAPPED) {
+                    $c['slot'] = ($dstZn === TAPPED) ? TAPPED : $slot;
+                    $c['r'] = ($dstZn === TAPPED) ? 1 : 0;
+                    if ($dstZn === TAPPED) $c['fromSlot'] = $fromSlot; else unset($c['fromSlot']);
+                    $carry[] = $c;
+                } else {
+                    unset($c['slot'], $c['layer'], $c['host'], $c['fromSlot']);
+                    $c['f'] = true; $c['r'] = 0;
+                    $trashed[] = $c;
+                }
+                continue;   // 已从原区搬走
+            }
+            $keep[] = $c;
+        }
+        $r['zones'][$seat][$zn] = $keep;
+    }
+    // 必须先重建完原区再写入目标区：dstSeat==seat 且 dstZn==field 时，上面的赋值会把刚搬的卡覆盖掉
+    if ($carry) $r['zones'][$dstSeat][$dstZn] = array_merge($r['zones'][$dstSeat][$dstZn] ?? [], $carry);
+    if ($trashed) $r['zones'][$dstSeat]['trash'] = array_merge($r['zones'][$dstSeat]['trash'] ?? [], $trashed);
+}
+// schema v2：旧房间的 field 卡只有自由 x/y → 就近吸附到 6 格位并补 layer；tapped 键补齐。
+// 懒迁移而不是清档：房间有 6h 归档期，中途清档会打断进行中的对局。
+function migrateZones(array &$r): void {
+    foreach (['1', '2'] as $p) {
+        if (!isset($r['zones'][$p]) || !is_array($r['zones'][$p])) { $r['zones'][$p] = newZones(); continue; }
+        foreach (array_merge(ZONES, [TAPPED]) as $zn)
+            if (!isset($r['zones'][$p][$zn]) || !is_array($r['zones'][$p][$zn])) $r['zones'][$p][$zn] = [];
+    }
+    if ((int)($r['v'] ?? 0) >= 2) return;
+    foreach (['1', '2'] as $p) {
+        // 一轮：把缺格位的卡先吸附上岗（缺 x/y 时默认 0,0 → G）
+        foreach ($r['zones'][$p]['field'] as $k => $c) {
+            if (!is_array($c)) { unset($r['zones'][$p]['field'][$k]); continue; }
+            $slot = sstr($c['slot'] ?? '');
+            if (!in_array($slot, SLOTS, true)) $slot = slotFromXY($p, (int)($c['x'] ?? 0), (int)($c['y'] ?? 0));
+            $r['zones'][$p]['field'][$k]['slot'] = $slot;
+            if (!isset($c['layer'])) $r['zones'][$p]['field'][$k]['layer'] = cardLayer(sstr($c['c'] ?? ''));
+            unset($r['zones'][$p]['field'][$k]['x'], $r['zones'][$p]['field'][$k]['y']);
+        }
+        $r['zones'][$p]['field'] = array_values($r['zones'][$p]['field']);
+        // 二轮：旧数据没有 host，按「同格角色」回填，让道具仍认得宿主（判不出来的就留着当无主道具）
+        foreach ($r['zones'][$p]['field'] as $k => $c) {
+            if (($c['layer'] ?? '') !== 'item' || isset($c['host'])) continue;
+            $h = slotChar($r['zones'][$p]['field'], (string)$c['slot']);
+            if ($h) $r['zones'][$p]['field'][$k]['host'] = (int)$h['i'];
+        }
+    }
+    $r['v'] = 2;
+    $r['rev'] = (int)($r['rev'] ?? 0) + 1;   // 强制双方刷新：否则对端 rev 相同会一直 same:true 看不到新结构
+}
 
 function applyOps(array &$r, string $seat, array $ops): array {
     $secret = []; // per-op private results for requester
@@ -229,24 +369,106 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 // 否则数字 1 传进 insertCard(string $seat) 会触发 TypeError Fatal
                 $dstSeat = sstr($op['dstSeat'] ?? '');
                 if ($dstSeat === '') $dstSeat = $seat;
-                if (!in_array($dst, ZONES, true) || !in_array($dstSeat, ['1', '2'], true)) break;
+                // tapped 不入 ZONES，此处显式放行，否则 zone:"tapped" 会被判非法直接 break
+                if (!in_array($dst, array_merge(ZONES, [TAPPED]), true) || !in_array($dstSeat, ['1', '2'], true)) break;
                 if ($where !== 'top' && $where !== 'bottom' && !is_int($where)) $where = 'top';
+                $movedN = 0;
                 foreach ($ids as $cid) {
                     if (!is_scalar($cid)) continue;
-                    // 只在**自己座位**的区域内查找：跨座位搜卡会让对手偷走我方手牌/卡组顶并直接读到卡号
-                    $found = null;
-                    foreach (ZONES as $zn) { if (($c = removeCard($r, $seat, $zn, (int)$cid)) !== null) { $found = $c; break; } }
-                    if (!$found) continue; // 不存在/属对手：静默跳过（与 stack/marker 语义一致）
-                    if ($dst === 'field') {
-                        $found['x'] = (int)($op['x'] ?? 0); $found['y'] = (int)($op['y'] ?? 0);
-                        if (isset($op['f'])) $found['f'] = (bool)$op['f'];
-                    } elseif ($dst === 'trash' || $dst === 'exile' || $dst === 'deck') {
-                        if ($dst !== 'deck') $found['f'] = true; else $found['f'] = false;
+                    // 只在**自己座位**的区域内查找：跨座位搜卡会让对手偷走我方手牌/卡组顶并直接读到卡号。
+                    // ⚠️ 必须带上 TAPPED：漏了这一步，横置区的卡永远移不出来（解除横置静默失效）
+                    $found = null; $srcZn = null;
+                    foreach (array_merge(ZONES, [TAPPED]) as $zn) {
+                        if (($c = removeCard($r, $seat, $zn, (int)$cid)) !== null) { $found = $c; $srcZn = $zn; break; }
                     }
-                    if ($dst === 'hand' && $dstSeat === $seat) $found['f'] = true;
-                    insertCard($r, $dstSeat, $dst, $found, $where);
+                    if (!$found) continue; // 不存在/属对手：静默跳过（与 stack/marker 语义一致）
+                    $cidI  = (int)$found['i'];
+                    $layer = cardLayer(sstr($found['c'] ?? ''));
+                    $dstZn = $dst;   // 实际落点区：规则不满足时改写成 'trash'（官方「破棄」而非拒绝）
+                    $slot  = '';     // 目标格：'' = 交给服务端自动安排
+                    $from  = '';     // 进横置区时的来源格
+
+                    if ($dstZn === TAPPED) {
+                        // (a) 只有角色卡能横置；道具由角色连带搬运，其余卡一律破棄
+                        if ($layer !== 'char') {
+                            $dstZn = 'trash';
+                            addLog($r, $seat, '只有角色卡可以横置，其他卡被破坏');
+                        } else {
+                            $from = sstr($found['fromSlot'] ?? ($found['slot'] ?? ''));
+                            if (!in_array($from, SLOTS, true)) {
+                                $dstZn = 'trash'; $from = '';
+                                addLog($r, $seat, '该角色不在格位上，无法横置');
+                            }
+                        }
+                    } elseif ($dstZn === 'field') {
+                        // (b) 目标格：显式 slot > 老前端的 x/y 吸附 > 解除横置归位 > 自动补空
+                        $req = strtoupper(trim(sstr($op['slot'] ?? '')));
+                        if (in_array($req, SLOTS, true)) $slot = $req;
+                        elseif (isset($op['x']) || isset($op['y'])) $slot = slotFromXY($dstSeat, (int)($op['x'] ?? 0), (int)($op['y'] ?? 0));
+                        if ($slot === '') {
+                            $fs = sstr($found['fromSlot'] ?? '');
+                            // 解除横置：源得是自己的横置区，且原格还空着，才优先回原格
+                            if ($srcZn === TAPPED && in_array($fs, SLOTS, true) && !slotCharAnywhere($r['zones'][$dstSeat], $fs)) $slot = $fs;
+                            else $slot = (string)(firstEmptySlot($r['zones'][$dstSeat], $layer) ?? '');
+                            if ($slot === '') { $dstZn = 'trash'; addLog($r, $seat, '6 格已满，卡被破坏'); }
+                        }
+                        // 按层做占用校验；char 的占用判定要连横置区一起算（§6.3③）
+                        if ($dstZn === 'field' && $layer === 'char') {
+                            $occ = slotCharAnywhere($r['zones'][$dstSeat], $slot);
+                            if ($occ && (int)$occ['i'] !== $cidI) {   // 0310 716/719：一格两张角色 → 后放的破棄
+                                $dstZn = 'trash';
+                                addLog($r, $seat, "格 $slot 已有角色，新角色被破坏");
+                            }
+                        } elseif ($dstZn === 'field' && $layer === 'area') {
+                            if (slotArea($r['zones'][$dstSeat]['field'] ?? [], $slot)) {   // 0310 725/728：后放的破棄
+                                $dstZn = 'trash';
+                                addLog($r, $seat, "格 $slot 已有场地卡，新场地卡被破坏");
+                            }
+                        } elseif ($dstZn === 'field' && $layer === 'item') {
+                            // 硬约束①：host 只能由服务端按格反查，前端给的 host 不一致时以服务端为准
+                            $ch = slotCharAnywhere($r['zones'][$dstSeat], $slot)
+                                ?? findCharInSlot($r['zones'][$dstSeat]['field'] ?? [], $slot);   // 后者仅兜底没 layer 的老数据
+                            if ($ch === null) {
+                                $dstZn = 'trash';
+                                addLog($r, $seat, "格 $slot 无角色，道具被破坏");
+                            } elseif (count(slotItems($r['zones'][$dstSeat], (int)$ch['i'])) >= ITEM_LIMIT) {   // 0240 522/525
+                                $dstZn = 'trash';
+                                addLog($r, $seat, '角色已装备道具，新道具被破坏');
+                            } else {
+                                $found['host'] = (int)$ch['i'];
+                            }
+                        }
+                        // other（EV 等）不占任何层：不校验，允许落在任意格（手动桌面不想拦玩家摆事件卡）
+                    }
+
+                    if ($dstZn === TAPPED) {
+                        $found['slot'] = TAPPED; $found['layer'] = $layer; $found['fromSlot'] = $from;
+                        $found['r'] = 1; $found['f'] = true;   // 横置区是公开区，进区恒为横向
+                        unset($found['x'], $found['y']);
+                        insertCard($r, $dstSeat, TAPPED, $found, $where);
+                        // (c) 道具跟着角色一起横置；场地卡归格位不归角色，绝不带走（0250 NOTES 596）
+                        if ($layer === 'char') relayItems($r, $seat, $dstSeat, $cidI, TAPPED, TAPPED, $from);
+                    } elseif ($dstZn === 'field') {
+                        $found['slot'] = $slot; $found['layer'] = $layer; $found['r'] = 0;   // 0229 500：回到场上即未行动
+                        unset($found['x'], $found['y'], $found['fromSlot']);
+                        if (isset($op['f'])) $found['f'] = (bool)$op['f'];   // 手动桌面保留盖伏能力
+                        insertCard($r, $dstSeat, 'field', $found, $where);
+                        if ($layer === 'char') relayItems($r, $seat, $dstSeat, $cidI, 'field', $slot, '');
+                    } else {
+                        // (d) 离开 field/tapped 去其他区：清掉格位相关字段并复位「未行动」
+                        unset($found['slot'], $found['layer'], $found['host'], $found['fromSlot'], $found['x'], $found['y']);
+                        $found['r'] = 0;
+                        if ($dstZn === 'trash' || $dstZn === 'exile' || $dstZn === 'deck') {
+                            if ($dstZn !== 'deck') $found['f'] = true; else $found['f'] = false;
+                        }
+                        if ($dstZn === 'hand' && $dstSeat === $seat) $found['f'] = true;
+                        insertCard($r, $dstSeat, $dstZn, $found, $where);
+                        // (c) 角色真正离开棋盘 → 身上所有卡破棄（0229 513），道具当时在 field 还是 tapped 都要收走
+                        if ($layer === 'char') relayItems($r, $seat, $dstSeat, $cidI, $dstZn, '', '');
+                    }
+                    $movedN++;
                 }
-                if ($ids) addLog($r, $seat, '移动 ' . count($ids) . " 张 → " . ($dstSeat === $seat ? '' : "P$dstSeat ") . $dst);
+                if ($movedN) addLog($r, $seat, '移动 ' . $movedN . " 张 → " . ($dstSeat === $seat ? '' : "P$dstSeat ") . $dst);
                 break;
             }
             case 'shuffle': {
@@ -261,7 +483,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 foreach ($ids as $cid) {
                     if (!is_scalar($cid)) continue;
                     // 仅自己座位：跨座位翻面会替对手翻开盖伏卡（直接泄露卡号）
-                    foreach (ZONES as $zn) foreach ($r['zones'][$seat][$zn] as $k => $c)
+                    foreach (array_merge(ZONES, [TAPPED]) as $zn) foreach ($r['zones'][$seat][$zn] as $k => $c)
                         if ($c['i'] === (int)$cid) { $r['zones'][$seat][$zn][$k]['f'] = !$c['f']; $n++; }
                 }
                 if ($n) addLog($r, $seat, '翻面 ' . $n);
@@ -272,8 +494,13 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 if (!is_array($ids)) break;
                 foreach ($ids as $cid) {
                     if (!is_scalar($cid)) continue;
-                    foreach (ZONES as $zn) foreach ($r['zones'][$seat][$zn] as $k => $c)
-                        if ($c['i'] === (int)$cid) $r['zones'][$seat][$zn][$k]['r'] = ($c['r'] ? 0 : 1);
+                    // rotate 在 field 上只是视觉旋转；在横置区上等价于「归位」，归位须走 move（要重算 slot/fromSlot）。
+                    // 这里遇到横置区的卡直接跳过，避免 r 被翻成 0 后出现「slot=tapped 却是纵向」的自相矛盾状态。
+                    foreach (array_merge(ZONES, [TAPPED]) as $zn) {
+                        if ($zn === TAPPED) continue;
+                        foreach ($r['zones'][$seat][$zn] as $k => $c)
+                            if ($c['i'] === (int)$cid) $r['zones'][$seat][$zn][$k]['r'] = ($c['r'] ? 0 : 1);
+                    }
                 }
                 break;
             }
@@ -309,9 +536,9 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $ids = $op['ids'] ?? [];
                 $onto = (int)($op['onto'] ?? 0);
                 if (!is_array($ids) || $onto <= 0) break;
-                // 目标卡必须属于自己（桌上叠放只叠自己的卡）
+                // 目标卡必须属于自己（桌上叠放只叠自己的卡）；横置区的卡也要能被叠
                 $tloc = null;
-                foreach (ZONES as $zn) foreach ($r['zones'][$seat][$zn] as $k => $c)
+                foreach (array_merge(ZONES, [TAPPED]) as $zn) foreach ($r['zones'][$seat][$zn] as $k => $c)
                     if ($c['i'] === $onto) { $tloc = ['zn' => $zn, 'k' => $k]; break 2; }
                 if (!$tloc) break;
                 $moved = 0;
@@ -321,7 +548,8 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     // 只在自己座位内查找，禁止拖对手 hand/deck
                     $card = removeCard($r, $seat, 'deck', $cid) ?? removeCard($r, $seat, 'hand', $cid)
                           ?? removeCard($r, $seat, 'trash', $cid) ?? removeCard($r, $seat, 'exile', $cid)
-                          ?? removeCard($r, $seat, 'side', $cid) ?? removeCard($r, $seat, 'field', $cid);
+                          ?? removeCard($r, $seat, 'side', $cid) ?? removeCard($r, $seat, 'field', $cid)
+                          ?? removeCard($r, $seat, TAPPED, $cid);   // 横置区的卡也要能被拿去叠
                     if (!$card) continue; // 越界/不存在/属对手：静默跳过
                     if (!isset($r['zones'][$seat][$tloc['zn']][$tloc['k']]['stack']))
                         $r['zones'][$seat][$tloc['zn']][$tloc['k']]['stack'] = [];
@@ -339,7 +567,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $n = 0;
                 foreach ($ids as $cid) {
                     $cid = (int)$cid;
-                    foreach (ZONES as $zn) foreach ($r['zones'][$seat][$zn] as $k => $c) {
+                    foreach (array_merge(ZONES, [TAPPED]) as $zn) foreach ($r['zones'][$seat][$zn] as $k => $c) {
                         if ($c['i'] === $cid) {
                             if (!isset($r['zones'][$seat][$zn][$k]['m'])) $r['zones'][$seat][$zn][$k]['m'] = [];
                             $cur = (int)($r['zones'][$seat][$zn][$k]['m'][$text] ?? 0) + $delta;
@@ -364,7 +592,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     $cid = (int)$cid;
                     // 只允许公开自己的牌：定位所属座位，属对手则跳过（信息隐藏铁律）
                     $owner = null;
-                    foreach (['1', '2'] as $p) foreach (ZONES as $zn) foreach ($r['zones'][$p][$zn] as $c)
+                    foreach (['1', '2'] as $p) foreach (array_merge(ZONES, [TAPPED]) as $zn) foreach ($r['zones'][$p][$zn] as $c)
                         if ($c['i'] === $cid) { $owner = $p; break 2; }
                     if ($owner === null || $owner !== $seat) continue; // 不存在或属对手：静默跳过
                     $found = false;
@@ -467,6 +695,28 @@ if ($act === 'join') {
     else $tok = 'spectator-' . $tok;
     saveRoom($r);
     echo json_encode(['ok' => true, 'room' => $r['id'], 'seat' => $seat, 'token' => $tok]); exit;
+}
+
+if ($act === 'leave') {
+    // 离开房间：只解绑身份（tokens/players），房间与桌面状态一律保留。
+    // 安全约束同 act=op —— room/token 只认 POST body，不读 query（token 进 URL 会落进日志/历史）。
+    $r = loadRoom(sstr($in['room'] ?? ''));
+    if (!$r) fail('房间不存在');
+    // 不校验密码：离开是退出动作，token 本身就是凭证；且 join 端已校验过密码才发得出 token。
+    // seatByToken 用 hash_equals 逐个比对，查不到即 's' —— 保证无效 token 绝不会误清任何座位。
+    $seat = seatByToken($r, sstr($in['token'] ?? ''));
+    if ($seat === 's') {
+        // 观战者（含 spectator- 前缀）本无占座记录；无效 token 同样走这里 —— 幂等成功，
+        // 且对「房间是否存在/座位是否有人」不返回任何额外信息，避免被当成探测接口。
+        unlockRoom($r);
+        echo json_encode(['ok' => true, 'seat' => 's']); exit;
+    }
+    // 仅清身份绑定；zones/tokensUi/log 等房间状态保留（上一局的牌仍在，座位可被新人接续）
+    $r['tokens'][$seat] = null;
+    $r['players'][$seat] = null;
+    $r['rev']++;                 // 与其他玩家的 rev 比对挂钩，否则对方轮询一直 same:true，看不到座位已空
+    saveRoom($r);
+    echo json_encode(['ok' => true, 'seat' => $seat]); exit;
 }
 
 if ($act === 'state') {

@@ -12,8 +12,14 @@
 <!-- ═══════════ 大厅 ═══════════ -->
 <div id="lobby" class="screen">
   <h1>Lycee Simulator <span class="mix">Mix</span></h1>
+  <!-- 对局优先：默认只显示「联机」，构筑器收进第二个 Tab（状态存 localStorage） -->
+  <div class="lobby-tabs" role="tablist" aria-label="大厅视图">
+    <button class="lg-tab" id="tabOnline" role="tab" aria-selected="true" aria-controls="paneOnline" data-pane="online">联机</button>
+    <button class="lg-tab" id="tabBuilder" role="tab" aria-selected="false" aria-controls="paneBuilder" data-pane="builder">构筑器</button>
+    <span class="hint tab-hint">没有空位？自己建房也能单人演练（摆卡 / 掷骰都正常）</span>
+  </div>
   <div class="lobby-grid">
-    <section class="panel">
+    <section class="panel lg-pane" id="paneOnline" data-pane="online" role="tabpanel" aria-labelledby="tabOnline">
       <h2>联机</h2>
       <label>昵称 <input id="myName" maxlength="12" placeholder="P1"></label>
       <div class="row">
@@ -31,7 +37,7 @@
       <div id="roomList" class="roomlist"></div>
     </section>
 
-    <section class="panel grow">
+    <section class="panel lg-pane" id="paneBuilder" data-pane="builder" role="tabpanel" aria-labelledby="tabBuilder" hidden>
       <h2>构筑器 <span class="hint">卡组存于浏览器 localStorage</span></h2>
       <div class="decktools">
         <select id="deckSel"></select>
@@ -50,6 +56,7 @@
             <select id="fAttr"><option value="">全部属性</option><option>Star</option><option>Snow</option><option>Moon</option><option>Flower</option><option>Sky</option><option>Sun</option></select>
             <select id="fEx"><option value="">EX全</option><option>0</option><option>1</option><option>2</option><option>3</option></select>
             <label class="foldtoggle"><input type="checkbox" id="foldChk"> 显示变体</label>
+            <button type="button" id="btnView1" class="viewbtn" aria-pressed="false" title="切换为瀑布流卡图视图">🖼 卡图</button>
           </div>
           <div id="cardList" class="cardlist"></div>
           <div class="pagebar"><button id="pgPrev">◀</button><span id="pgInfo"></span><button id="pgNext">▶</button></div>
@@ -67,8 +74,10 @@
 <div id="tableScreen" class="screen" hidden>
   <div id="topbar">
     <button id="btnLobby">◀ 大厅</button>
+    <button id="btnLeave" title="释放当前座位并回到大厅">🚪 离开</button>
     <span id="roomLabel"></span>
     <span id="seatLabel"></span>
+    <span id="watchBadge" hidden>观战中</span>
     <span id="firstLabel"></span>
     <button id="btnJanken">猜拳</button>
     <button id="btnRestart">重新开局</button>
@@ -101,6 +110,7 @@
           <select id="fType2"><option value="">全部类型</option><option>CH</option><option>EV</option><option>IT</option><option>AR</option></select>
           <select id="fAttr2"><option value="">全部属性</option><option>Star</option><option>Snow</option><option>Moon</option><option>Flower</option><option>Sky</option><option>Sun</option></select>
         <label class="foldtoggle"><input type="checkbox" id="foldChk2"> 显示变体</label>
+        <button type="button" id="btnView2" class="viewbtn" aria-pressed="false" title="切换为瀑布流卡图视图">🖼 卡图</button>
         </div>
         <div id="cardList2" class="cardlist"></div>
         <div class="pagebar"><button id="pgPrev2">◀</button><span id="pgInfo2"></span><button id="pgNext2">▶</button></div>
@@ -134,5 +144,7 @@
 <script src="rules.js"></script>
 <!-- M1/M2/M3 收尾增强层（公开徽标 / 卡组右键菜单 / 桌面卡 hover），由独立 agent 填充 -->
 <script src="extras.js"></script>
+<!-- 构筑器瀑布流卡图视图（列表/瀑布流切换，只读 app.js 渲染结果） -->
+<script src="gallery.js"></script>
 </body>
 </html>

@@ -23,11 +23,20 @@
   "players": { "1": {"name":"Alice","token":"..."}, "2": {...}, "spec": [...] },
   "janken": {"1": 1, "2": 3},          // 1石2剪3布, 双方出手后裁决 first
   "first": "1",
-  "zones": {                            // 每个座位 6 区
+  "zones": {                            // 每个座位 7 区（v0.9 起：+tapped）
     "1": {
       "deck":  [ {"i":1,"c":"CH-0003","f":false} ],   // i=实例id f=faceup
       "hand":  [ {"i":2,"c":"CH-0004","f":true} ],
-      "field": [ {"i":3,"c":"EV-001","f":true,"x":300,"y":200,"r":90} ],
+      // field 自 v0.9 起**按官方 6 格位存储**（取代自由 x/y）；
+      // 一格可同时放：场地卡 area + 角色 char + 挂在角色上的道具 item（上限 1）
+      "field": [
+        {"i":3,"c":"CH-0001","f":true,"slot":"G","layer":"char"},
+        {"i":4,"c":"AR-0007","f":true,"slot":"G","layer":"area"},        // 与角色平行，不归角色所有
+        {"i":5,"c":"IT-0044","f":true,"slot":"G","layer":"item","host":3} // host 指向角色实例
+      ],
+      // 独立横置区（Master 拍板的主动偏离：官方横置是卡片状态而非区域）
+      // fromSlot 保证解除横置时能回到原格；道具跟着角色走，场地卡留在原格不动
+      "tapped":[ {"i":3,"c":"CH-0001","f":true,"r":1,"slot":"tapped","layer":"char","fromSlot":"G"} ],
       "trash": [], "exile": [], "side": []
     },
     "2": {...}
@@ -54,7 +63,9 @@
 { "room":"ABCD", "token":"...", "ops":[
   {"op":"init","cards":["CH-0003",...]},          // 装卡组(服务端洗牌, 服务端才知道顺序)
   {"op":"draw","n":2},                             // deck顶 -> hand
-  {"op":"move","ids":[1],"zone":"field","x":300,"y":200,"dstSeat":"2"},
+  {"op":"move","ids":[1],"zone":"field","slot":"G","dstSeat":"2"},       // v0.9 起：slot 取代 x/y
+  {"op":"move","ids":[1],"zone":"tapped","dstSeat":"1"},                  // 横置（fromSlot 由服务端自取）
+  {"op":"move","ids":[1],"zone":"field","dstSeat":"1"},                   // 无 slot → 自动补空/按 fromSlot 归位
   {"op":"flip","ids":[1]}, {"op":"rotate","ids":[1]},
   {"op":"shuffle"},                                // 仅洗自己区
   {"op":"see","n":2,"from":"top"},                 // 看顶, 结果走 secret.see
@@ -65,19 +76,24 @@
 响应 = 操作者视角的完整 state（rev 递增）。其他玩家靠 `?act=state&rev=N` 轮询；
 rev 相同返回 `{same:true}` 空荷，省流量。
 
-### 已实现 ops 全集（v0.4，**18 个**，全部经双座位 curl 实测 + 端到端验收）
-> 注：早期文档写的「19 个」有误，`applyOps` 的 switch 实际 18 个 case，以本节清单为准。
+### 已实现 ops 全集（v0.9，**21 个**）
+
+> 注：早期文档写的「19 个」有误。v0.9 新增 `tap` 相关语义**复用 `move` 的 `zone:tapped`**（不新增独立 op），
+> 本节清单以 `applyOps` 的 switch 实际 case 为准。
 
 ```jsonc
 // —— 基础（v0.1）——
 {"op":"init","cards":[...]}                       // 装卡组(服务端洗牌)
 {"op":"draw","n":2}                                // deck顶 -> hand
-{"op":"move","ids":[1],"zone":"field","x":300,"y":200,"dstSeat":"2"}
-{"op":"flip","ids":[1]}  {"op":"rotate","ids":[1]}
+{"op":"move","ids":[1],"zone":"field","slot":"G","dstSeat":"2"}   // v0.9: slot 取代 x/y
+{"op":"move","ids":[1],"zone":"tapped"}            // 横置(仅角色卡)；道具跟随、场地卡不动
+{"op":"flip","ids":[1]}  {"op":"rotate","ids":[1]} // rotate 对横置区的卡无效(归位须走 move)
 {"op":"shuffle"}                                   // 仅洗自己区
 {"op":"see","n":2,"from":"top"}                    // 看顶, 结果走 secret.see
 {"op":"janken","choice":1}  {"op":"token","text":"伤害2","x":400,"y":300}
 {"op":"restart"}                                   // 重开(同时清 hist/revealed)
+{"op":"exileAll"}                                  // 墓地全部除外
+{"op":"leave"}                                     // v0.8: 释放座位(HTTP act=leave, 非 op)
 
 // —— 扩展（v0.3 新增）——
 {"op":"stack","ids":[5],"onto":3}                  // 叠卡: 只允许叠自己座位的牌; 子卡存于父卡 stack[]

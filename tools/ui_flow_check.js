@@ -144,6 +144,41 @@ async function hasFeedback(w, btn, ctx, waitMs) {
 }
 const btnLabel = b => (b.id || '#') + '(' + (b.textContent || '').trim().slice(0, 8) + ')';
 
+/* ──────── 桌面拖拽工具（格位改造专项）────────
+ * jsdom 没有布局：#table 的 getBoundingClientRect 全 0，toTable() 里 scale=r.width/TW=0 会算出 Infinity，
+ * 坐标失真到无法做落点判定。这里把 #table 的 rect 打桩成 1600×900 逻辑尺寸（scale=1，视口坐标=桌面坐标），
+ * 并补上 jsdom 未实现的 setPointerCapture，才能真实跑完 pointerdown→move→up 的落点分流。 */
+function stubTableRect(w) {
+  const t = w.document.querySelector('#table');
+  if (t) t.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1600, height: 900, right: 1600, bottom: 900, x: 0, y: 0 });
+  if (!w.Element.prototype.setPointerCapture) w.Element.prototype.setPointerCapture = function () { };
+  if (!w.Element.prototype.releasePointerCapture) w.Element.prototype.releasePointerCapture = function () { };
+}
+async function dragCardTo(w, el, x, y) {
+  const mk = (type, cx, cy) => new w.MouseEvent(type, { bubbles: true, cancelable: true, view: w, button: 0, clientX: cx, clientY: cy });
+  el.dispatchEvent(mk('pointerdown', 60, 700));   // 起点任意，只需与落点距离 >6px 越过拖拽阈值
+  await sleep(15);
+  el.dispatchEvent(mk('pointermove', x, y));
+  await sleep(15);
+  el.dispatchEvent(mk('pointerup', x, y));        // 落点判定只看 pointerup 的坐标
+  await sleep(150);
+}
+// 抓取真实发往服务端的 op 报文体（抓 wire 而非包装 op()，避免测到的是桩不是真路径）
+function tapOps(w) {
+  const sent = [];
+  const orig = w.fetch;
+  w.fetch = async (url, init) => {
+    try {
+      if (init && typeof init.body === 'string' && /api\.php/.test(String(url))) {
+        const b = JSON.parse(init.body);
+        if (b && Array.isArray(b.ops)) sent.push(...b.ops);
+      }
+    } catch (e) { /* 非 JSON 报文忽略 */ }
+    return orig(String(url), init);
+  };
+  return sent;
+}
+
 /* ══════════════════ 主流程 ══════════════════ */
 (async function main() {
   console.log('UI 集成测试 — 目标 ' + WEB);
@@ -156,6 +191,20 @@ const btnLabel = b => (b.id || '#') + '(' + (b.textContent || '').trim().slice(0
   chk('A-02', '卡库加载', '>9000 张', Object.keys(a.w.LyceeApp.getCards()).length + ' 张', Object.keys(a.w.LyceeApp.getCards()).length > 9000);
   chk('A-03', '大厅默认渲染出卡列表', '#cardList 有行', nOf(a.w, '#cardList .crow') + ' 行', nOf(a.w, '#cardList .crow') > 0);
   chk('A-04', '卡组下拉初始状态', '（无卡组）占位', txt(a.w, '#deckSel').trim(), /无卡组/.test(txt(a.w, '#deckSel')));
+  chk('A-04b', '大厅默认视图 = 联机（构筑器收起）', 'tabOnline 激活 + paneBuilder 隐藏',
+    `aria-online=${a.w.document.querySelector('#tabOnline').getAttribute('aria-selected')} ｜ paneBuilder.hidden=${a.w.document.querySelector('#paneBuilder').hidden}`,
+    a.w.document.querySelector('#tabOnline').getAttribute('aria-selected') === 'true'
+    && a.w.document.querySelector('#paneBuilder').hidden === true);
+  {
+    // 切到构筑器 → 面板互换；再切回 → 复原（验证 Tab 双向可用，而非单向死锁）
+    click(a.w, '#tabBuilder'); await sleep(150);
+    const toB = a.w.document.querySelector('#paneBuilder').hidden === false && a.w.document.querySelector('#paneOnline').hidden === true;
+    const persisted = a.w.localStorage.getItem('lycee_lobby_tab');
+    click(a.w, '#tabOnline'); await sleep(150);
+    const backO = a.w.document.querySelector('#paneOnline').hidden === false && a.w.document.querySelector('#paneBuilder').hidden === true;
+    chk('A-04c', '大厅 Tab 双向切换并持久化', '切构筑器生效→切回联机生效，localStorage 记录',
+      `切构筑器=${toB}，存储=${persisted}，切回联机=${backO}`, toB && backO && persisted === 'builder');
+  }
 
   /* ─────── B. 构筑器点击流 ─────── */
   section('B · 构筑器：搜索 → 加卡');
@@ -356,12 +405,22 @@ const btnLabel = b => (b.id || '#') + '(' + (b.textContent || '').trim().slice(0
   click(h1.w, '#pgNext'); click(h1.w, '#pgNext2'); await sleep(200);
   const dead = [];
   const skipTable = ['btnDeckDel', 'btnRestart', 'btnDoCreate', 'btnLobby'];   // 删数据/重开/离开桌面的破坏性按钮跳过
+  // v0.8：「死按钮」的语义是「用户点得到但没反应」。因此扫描前必须排除用户根本点不到的元素：
+  //  ① hidden / display:none（构筑器收进隐藏 Tab 后大量元素属于此类）
+  //  ② disabled（观战门禁把玩家专属按钮禁用了，这是**正确**行为，不是死按钮）
+  //  ③ 已激活的 Tab（点它本就是幂等操作，无可观测变化属正常）
+  const skipNoop = ['tabOnline', 'tabBuilder'];
   for (const b of [...h1.w.document.querySelectorAll('button')]) {
     if (skipTable.includes(b.id)) continue;
+    if (skipNoop.includes(b.id)) continue;
+    if (b.disabled) continue;
+    if (b.hidden) continue;
+    if (h1.w.getComputedStyle(b).display === 'none') continue;
+    if (b.offsetParent === null) continue;          // 祖先被 hidden 隐藏（构筑器面板内）
     const r = await hasFeedback(h1.w, b, h1, 1500);
     if (!r.ok) dead.push(btnLabel(b));
   }
-  chk('J-01', '桌面态所有按钮点击均有回执', '无死按钮', dead.length ? '死按钮: ' + dead.join(', ') : `全部有反应（共 ${h1.w.document.querySelectorAll('button').length} 个）`, dead.length === 0);
+  chk('J-01', '桌面态所有可点按钮点击均有回执', '无死按钮（已排除 hidden/disabled/Tab 幂等项）', dead.length ? '死按钮: ' + dead.join(', ') : `全部有反应（共 ${h1.w.document.querySelectorAll('button').length} 个，可点者已全部验证）`, dead.length === 0);
 
   // 大厅态：先提供房间号/卡组名，让建房、加入、保存处于可成功状态
   const dead2 = [];
@@ -373,10 +432,14 @@ const btnLabel = b => (b.id || '#') + '(' + (b.textContent || '').trim().slice(0
   for (const b of [...lb.w.document.querySelectorAll('#lobby button')]) {
     if (skipLobby.includes(b.id)) continue;
     if (b.id === 'btnDoCreate' || b.id === 'btnJoin') continue;   // 会真的建房/进桌，单独在 H 段验证
+    if (skipNoop.includes(b.id)) continue;                        // Tab 点击本就幂等
+    if (b.disabled || b.hidden) continue;                         // 点不到的不算死按钮
+    if (lb.w.getComputedStyle(b).display === 'none') continue;
+    if (b.offsetParent === null) continue;                        // 未激活 Tab 面板内的按钮
     const r = await hasFeedback(lb.w, b, lb, 1500);
     if (!r.ok) dead2.push(btnLabel(b));
   }
-  chk('J-02', '大厅态所有按钮点击均有回执', '无死按钮', dead2.length ? '死按钮: ' + dead2.join(', ') : `全部有反应（共 ${lb.w.document.querySelectorAll('#lobby button').length} 个）`, dead2.length === 0);
+  chk('J-02', '大厅态所有可点按钮点击均有回执', '无死按钮（已排除 hidden/disabled/Tab 幂等项）', dead2.length ? '死按钮: ' + dead2.join(', ') : `全部有反应（共 ${lb.w.document.querySelectorAll('#lobby button').length} 个，可点者已全部验证）`, dead2.length === 0);
 
   /* ─────── K. 观战者限制 ─────── */
   section('K · 观战者只读');
@@ -386,13 +449,189 @@ const btnLabel = b => (b.id || '#') + '(' + (b.textContent || '').trim().slice(0
   typeIn(k3.w, '#joinPass', roomMeta && roomMeta.hasPass ? 'pw123' : '');
   click(k3.w, '#btnJoin'); await sleep(600);
   chk('K-01', '第三人进入为观战', '座位标签含 观战', txt(k3.w, '#seatLabel'), /观战/.test(txt(k3.w, '#seatLabel')));
-  click(k3.w, '#btnCreator'); await sleep(100);
-  click(k3.w, '#btnLoadDeck'); await sleep(300);
-  chk('K-02', '观战者装入卡组被拒', '弹出「观战者不能操作」', JSON.stringify(k3.dialogs.filter(x => x[0] === 'alert')), k3.dialogs.some(x => x[0] === 'alert' && /观战/.test(x[1])));
+  // v0.8 交互变更：观战门禁「进桌即生效」——玩家专属按钮进桌就被禁用，
+  // 用户不再能点开构筑器、选完卡、点到「装入」才被告知无权限（旧行为见 K-02 旧版）。
+  {
+    const gateIds = ['btnCreator', 'btnLoadDeck', 'btnJanken', 'btnRestart', 'btnToken', 'btnUndo', 'btnDice', 'btnCoin'];
+    const states = gateIds.map(id => { const b = k3.w.document.getElementById(id); return id + '=' + (b ? (b.disabled ? 'disabled' : 'enabled') : 'missing'); });
+    const bad = gateIds.filter(id => { const b = k3.w.document.getElementById(id); return !b || !b.disabled; });
+    chk('K-01b', '观战者玩家专属按钮进桌即禁用', '8 个按钮全部 disabled',
+      states.join(' '), bad.length === 0);
+    const badge = k3.w.document.getElementById('watchBadge');
+    chk('K-01c', '观战者顶栏显示「观战中」徽章', '徽章可见', `hidden=${badge ? badge.hidden : 'no-badge'}`, !!badge && badge.hidden === false);
+  }
+  // 按钮已禁用，因此不再有 alert；改为断言「点不动 + 服务端仍拒绝」双保险
+  // 注意：jsdom 的 dispatchEvent 会绕过 disabled（真实浏览器不会）——这里要模拟真实语义，
+  //       disabled 时按「用户点不到」处理，同时验证 handler 内也有防御（否则程序化调用仍能开）。
+  const realClick = (w, sel) => {
+    const el = w.document.querySelector(sel);
+    if (!el) return false;
+    if (el.disabled) return false;            // 真实浏览器：disabled 按钮不派发 click
+    el.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true, view: w }));
+    return true;
+  };
+  const clickedCreator = realClick(k3.w, '#btnCreator');
+  await sleep(100);
+  const overlayAfter = k3.w.document.querySelector('#creatorOverlay');
+  // 强制程序化派发（模拟恶意/脚本绕过 disabled）——handler 必须自己拒绝
+  k3.w.document.querySelector('#btnCreator').dispatchEvent(new k3.w.MouseEvent('click', { bubbles: true, view: k3.w }));
+  await sleep(100);
+  chk('K-02', '观战者装入卡组被禁（disabled + handler 双重防御）', '真实点击不派发，且程序化派发也不打开浮层',
+    `真实点击派发=${clickedCreator}，forced 派发后 creatorOverlay.hidden=${overlayAfter ? overlayAfter.hidden : 'n/a'}`,
+    clickedCreator === false && (!overlayAfter || overlayAfter.hidden === true));
   const undoBtn3 = [...k3.w.document.querySelectorAll('#topbar button')].find(b => /撤销/.test(b.textContent));
+  const undoBefore = k3.dialogs.length;
+  // 强制旧式派发，验证 handler 内部防御（不再弹 alert）
   undoBtn3 && undoBtn3.dispatchEvent(new k3.w.MouseEvent('click', { bubbles: true, view: k3.w }));
   await sleep(300);
-  chk('K-03', '观战者撤销被拒', '弹出提示', JSON.stringify(k3.dialogs.filter(x => x[0] === 'alert').slice(-2)), k3.dialogs.filter(x => x[0] === 'alert').length >= 2);
+  chk('K-03', '观战者撤销被静默拦截（handler 内防御，不弹窗）', '不产生任何弹窗', `点后新增弹窗 ${k3.dialogs.length - undoBefore} 个`,
+    k3.dialogs.length === undoBefore);
+  // K-04：服务端第二道防线——即使绕过 UI 直接发 op，服务端仍拒绝
+  {
+    const me3 = k3.w.LyceeApp.getMe();
+    const r = await (await fetch(API + '?act=op', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ room: me3.room, token: me3.token, ops: [{ op: 'roll', n: 6 }] })
+    })).json();
+    chk('K-04', '观战者绕过 UI 直接发 op 仍被服务端拒绝', 'ok=false 且 err 含「观战者不能操作」',
+      JSON.stringify(r).slice(0, 120), r && r.ok === false && /观战者不能操作/.test(r.err || ''));
+  }
+  // K-05：离开房间释放观战身份（act=leave 幂等）
+  {
+    const me3 = k3.w.LyceeApp.getMe();
+    const r = await (await fetch(API + '?act=leave', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ room: me3.room, token: me3.token })
+    })).json();
+    chk('K-05', '观战者离开房间（act=leave 幂等）', 'ok=true 且 seat=s',
+      JSON.stringify(r), r && r.ok === true && r.seat === 's');
+  }
+
+  /* ─────── S. 场地 6 格位渲染与拖拽 ─────── */
+  section('S · 场地 6 格位渲染与拖拽（jsdom 真实事件）');
+  {
+    // 自建房间：H 段的 rid 两座位已满，第三人只能观战（无 op 权限），会污染结果
+    const rmU = await (await fetch(API + '?act=create', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ player: 'UI格位测试', name: 'QA-格位UI', pass: '' }),
+    })).json();
+    roomsCreated[rmU.room] = true;
+    const u = await boot({});
+    stubTableRect(u.w);
+    const sent = tapOps(u.w);
+    u.w.eval(`me = {seat:'1', token:'${rmU.token}', room:'${rmU.room}', pass:''}; $("#lobby").hidden=true; $("#tableScreen").hidden=false; startPolling();`);
+    await sleep(1000);
+    const rectOf = (seat, slot) => u.w.eval(`slotRect('${seat}','${slot}')`);
+    const centerOf = (seat, slot) => { const r = rectOf(seat, slot); return [r[0] + r[2] / 2, r[1] + r[3] / 2]; };
+
+    // S-U01 6 个格子，字母 G~L 齐全（双座位各一套）
+    const cells = u.w.document.querySelectorAll('#table .slot-cell[data-slot]');
+    const letters = s => Array.from(u.w.document.querySelectorAll(`#table .slot-cell[data-seat="${s}"]`))
+      .map(e => e.dataset.slot).sort().join('');
+    chk('S-U01', '渲染出 6 个格子，字母 G~L 齐全（双方各一套）', '12 个 [data-slot]，每个座位 GHIJKL',
+      `${cells.length} 个：1P=${letters('1')} / 2P=${letters('2')}`,
+      cells.length === 12 && letters('1') === 'GHIJKL' && letters('2') === 'GHIJKL');
+
+    // S-U02 点对称镜像：1P 的 G 在左列，2P 的 G 在右列
+    const g1 = rectOf('1', 'G'), i1 = rectOf('1', 'I'), g2 = rectOf('2', 'G'), i2 = rectOf('2', 'I');
+    chk('S-U02', '1P 的 G 在左列，2P 的 G 在右列（点对称镜像）', '1P.G.x < 1P.I.x；2P.G.x > 2P.I.x；且 1P.G 与 2P.I 同列（同 x）',
+      `1P G.x=${g1[0]} I.x=${i1[0]}；2P G.x=${g2[0]} I.x=${i2[0]}`,
+      g1[0] < i1[0] && g2[0] > i2[0] && g1[0] === i2[0] && i1[0] === g2[0]);
+
+    // S-U03 格内子行顺序：1P AF 在上 / DF 在下；2P 相反
+    const j1 = rectOf('1', 'J'), j2 = rectOf('2', 'J');
+    chk('S-U03', '格内子行顺序：1P AF 在上 / DF 在下，2P 相反', '1P.G.y < 1P.J.y；2P.G.y > 2P.J.y',
+      `1P G.y=${g1[1]} J.y=${j1[1]}；2P G.y=${g2[1]} J.y=${j2[1]}`,
+      g1[1] < j1[1] && g2[1] > j2[1]);
+
+    // S-U04 slotAt() 命中 6 格中心且不误判相邻格（含格间隙必须落空）
+    const hitAt = (x, y) => u.w.eval(`JSON.stringify(slotAt(${x},${y}))`);
+    let hitOK = 0;
+    const miss = [];
+    for (const p of ['1', '2']) for (const s of ['G', 'H', 'I', 'J', 'K', 'L']) {
+      const [cx, cy] = centerOf(p, s);
+      if (hitAt(cx, cy) === JSON.stringify({ seat: p, slot: s })) hitOK++; else miss.push(`${p}.${s}`);
+    }
+    // 相邻格：G(col0) 与 H(col1) 才是列相邻，G 与 I 中间还隔着 H，不能拿 G/I 算列间隙
+    const h1 = rectOf('1', 'H');
+    const gapX = (g1[0] + g1[2] + h1[0]) / 2, gapY = (g1[1] + g1[3] + j1[1]) / 2;
+    const gapHits = [hitAt(gapX, g1[1] + g1[3] / 2), hitAt(g1[0] + g1[2] / 2, gapY)];
+    // 贴邻边 1px 内侧仍须判给 G，不能被吸附到相邻的 H
+    const edgeIn = hitAt(g1[0] + g1[2] - 1, g1[1] + g1[3] / 2);
+    chk('S-U04', 'slotAt() 命中 6 格中心，且不误判相邻格（格间隙落空、贴边不串格）',
+      '12 个中心全部命中自身；相邻列/行间隙返回 null；G 右边缘内 1px 仍判 G',
+      `命中 ${hitOK}/12${miss.length ? ' 未命中=' + miss.join(',') : ''}；列间隙(${gapX},…)=${gapHits[0]}；行间隙(…,${gapY})=${gapHits[1]}；G 右边缘内1px=${edgeIn}`,
+      hitOK === 12 && gapHits[0] === 'null' && gapHits[1] === 'null'
+      && edgeIn === JSON.stringify({ seat: '1', slot: 'G' }));
+
+    // 铺一手牌，供拖拽用例使用
+    await u.w.LyceeApp.op({ op: 'init', cards: ['CH-0001', 'CH-0002', 'CH-0003'] });
+    await u.w.LyceeApp.op({ op: 'draw', n: 2 });
+    await sleep(150);
+
+    // S-U05 拖拽落到格位 → 发出含 slot 的 move
+    sent.length = 0;
+    const [hx, hy] = centerOf('1', 'H');
+    await dragCardTo(u.w, u.w.document.querySelector('#table .zone[data-zone="hand"][data-seat="1"] .cardimg'), hx, hy);
+    const mv1 = sent.filter(o => o.op === 'move' && o.zone === 'field').pop();
+    chk('S-U05', '拖拽落到格位 → 发出含 slot 的 move', `move 带 slot='H' 且 dstSeat='1'`,
+      JSON.stringify(sent), !!mv1 && mv1.slot === 'H' && mv1.dstSeat === '1' && Array.isArray(mv1.ids) && mv1.ids.length === 1);
+
+    // S-U06 拖拽落到场地容器空白 → 发出不含 slot 的 move（服务端自动补空）
+    sent.length = 0;
+    await dragCardTo(u.w, u.w.document.querySelector('#table .zone[data-zone="hand"][data-seat="1"] .cardimg'), 30, 480);
+    const mv2 = sent.filter(o => o.op === 'move' && o.zone === 'field').pop();
+    chk('S-U06', '拖拽落到容器空白 → 发出不含 slot 的 move（自动补空）', `move 只带 zone='field'，不带 slot`,
+      JSON.stringify(sent), !!mv2 && mv2.zone === 'field' && !('slot' in mv2));
+
+    /* ─────── T. 横置区渲染与交互 ─────── */
+    section('T · 横置区渲染与交互（jsdom 真实事件）');
+    // T-U01 横置区矩形与手牌/四堆纵向核账（总高 900）
+    const ZR = JSON.parse(u.w.eval('JSON.stringify(ZR)'));
+    const overlaps = (a, b) => !(a[1] + a[3] <= b[1] || b[1] + b[3] <= a[1]);
+    const clash = [];
+    for (const p of ['2', '1']) for (const zn of ['hand', 'deck', 'trash', 'exile', 'side'])
+      if (overlaps(ZR[p].tapped, ZR[p][zn])) clash.push(`${p}.tapped↔${p}.${zn}`);
+    chk('T-U01', '横置区矩形与 hand/deck/trash/exile/side 纵向无重叠（总高 900）',
+      '2P 横置 312–444、1P 横置 456–588，与各自手牌/四堆均不重叠',
+      `2P tapped=${JSON.stringify(ZR['2'].tapped)}；1P tapped=${JSON.stringify(ZR['1'].tapped)}；冲突=${clash.join(',') || '无'}`,
+      clash.length === 0 && ZR['2'].tapped[1] === 312 && ZR['2'].tapped[3] === 132
+      && ZR['1'].tapped[1] === 456 && ZR['1'].tapped[3] === 132
+      && ZR['2'].tapped[1] + ZR['2'].tapped[3] < ZR['1'].tapped[1]
+      && ZR['1'].tapped[1] + ZR['1'].tapped[3] <= 900);
+
+    // init 会重置本座位全部区域，用作干净的横置用例前置
+    await u.w.LyceeApp.op({ op: 'init', cards: ['CH-0001', 'CH-0002'] });
+    await u.w.LyceeApp.op({ op: 'draw', n: 2 });
+    await sleep(120);
+    const chId = (u.w.LyceeApp.getState().zones['1'].hand.find(c => c.c === 'CH-0001') || {}).i;
+    await u.w.LyceeApp.op({ op: 'move', ids: [chId], zone: 'field', slot: 'G' });
+    await u.w.LyceeApp.op({ op: 'move', ids: [chId], zone: 'tapped' });
+    await sleep(200);
+    const tapZone = u.w.document.querySelector('#table .zone[data-zone="tapped"][data-seat="1"]');
+    const tapImgs = tapZone ? tapZone.querySelectorAll('.cardimg') : [];
+    const badge = tapZone ? tapZone.querySelector('.fromslot-badge') : null;
+    const tapCount = tapZone ? Number((tapZone.querySelector('.zcount') || {}).textContent || -1) : -1;
+    chk('T-U02', '横置区渲染出卡片且带 fromSlot 徽标', '横置区有 ≥1 张 .cardimg，徽标文本 = 来源格 G',
+      `卡片 ${tapImgs.length} 张 / zcount=${tapCount}；徽标=${badge ? JSON.stringify(badge.textContent) : '无'}`,
+      tapImgs.length >= 1 && tapCount >= 1 && !!badge && badge.textContent === 'G');
+
+    // T-U03 横置区卡片右键出现「解除横置（归位到 G）」且字母正确
+    tapImgs[0].dispatchEvent(new u.w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, view: u.w }));
+    await sleep(120);
+    const menuItems = Array.from(u.w.document.querySelectorAll('#modalBox .mitem')).map(b => b.textContent);
+    chk('T-U03', '横置区卡片右键出现「解除横置（归位到 G）」且字母正确', '菜单含该条目，字母取自 c.fromSlot',
+      JSON.stringify(menuItems), menuItems.some(t => t === '解除横置（归位到 G）'));
+    u.w.eval('closeModal()');
+
+    // T-U04 从横置区拖回格位 → 发出 zone:'field' + slot
+    sent.length = 0;
+    const [kx, ky] = centerOf('1', 'K');
+    await dragCardTo(u.w, u.w.document.querySelector('#table .zone[data-zone="tapped"][data-seat="1"] .cardimg'), kx, ky);
+    const mv3 = sent.filter(o => o.op === 'move' && o.zone === 'field').pop();
+    chk('T-U04', '从横置区拖回格位 → 发出 zone:field + slot', `move 带 slot='K'（归位格由服务端读 fromSlot 决定，前端只报落点）`,
+      JSON.stringify(sent), !!mv3 && mv3.zone === 'field' && mv3.slot === 'K' && mv3.dstSeat === '1');
+  }
 
   /* ─────── L. 汇总 ─────── */
   const pass = R.filter(r => r.ok), fail = R.filter(r => !r.ok);

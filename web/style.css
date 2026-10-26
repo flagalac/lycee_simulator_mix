@@ -3,6 +3,9 @@
   --tx:#e8eaf0; --tx2:#9aa3b2; --acc:#e8543f; --acc2:#f0917b; --ok:#5dbb7e;
 }
 *{box-sizing:border-box}
+/* [hidden] 兜底：UA 的 [hidden]{display:none} 会被下方 `#creatorOverlay/#modal{display:flex}` 覆盖，
+ * 导致这两个全屏层「hidden 了也照样显示」。加 !important 保证 hidden 语义始终生效。 */
+[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.5 system-ui,"Microsoft Yahei",sans-serif;overflow:hidden}
 button{background:var(--panel2);color:var(--tx);border:1px solid var(--line);border-radius:6px;padding:5px 12px;cursor:pointer;font-size:13px}
 button:hover{border-color:var(--acc2)}
@@ -17,9 +20,23 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 
 /* lobby */
 #lobby{padding:0 22px;overflow:auto}
+/* 大厅 Tab：默认「联机」，构筑器收进第二页签（对局优先） */
+.lobby-tabs{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0 0 10px}
+.lg-tab{background:transparent;border:1px solid var(--line);border-bottom-color:transparent;border-radius:8px 8px 0 0;padding:6px 18px;font-size:13px;color:var(--tx2);opacity:.85}
+.lg-tab:hover{color:var(--tx);border-color:var(--acc2)}
+.lg-tab.active{background:var(--panel);border-color:var(--acc);color:var(--tx);font-weight:700;opacity:1}
+.tab-hint{margin-left:auto}
 .lobby-grid{display:flex;gap:16px;align-items:flex-start}
+.lg-pane{flex:1;min-width:0}
+/* 联机面板不随着窗口拉满整屏（原来被构筑器挤成一条，现在反过来也不能铺得过宽） */
+#paneOnline{flex:0 1 560px;max-width:620px}
+#paneBuilder{flex:1 1 100%}
+.lg-pane[hidden]{display:none}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}
-.panel.grow{flex:1}
+/* 空房引导：给一个可直接点的入口 + 一人演练说明 */
+.roomempty{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:18px 14px;border:1px dashed var(--line);border-radius:10px;background:var(--panel2)}
+.roomempty .re-title{font-weight:700;color:var(--tx)}
+.roomempty .re-desc{font-size:12px;color:var(--tx2);line-height:1.6}
 .panel label{display:flex;gap:8px;align-items:center;margin:8px 0}
 .roomlist{margin-top:10px;max-height:300px;overflow:auto}
 .roomitem{display:flex;gap:10px;align-items:center;padding:7px 10px;border:1px solid var(--line);border-radius:8px;margin-bottom:6px;cursor:pointer}
@@ -75,9 +92,16 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 .bar{display:inline-block;height:8px;border-radius:4px;background:var(--acc);vertical-align:middle;margin:0 6px}
 
 /* table */
-#topbar{display:flex;gap:8px;align-items:center;padding:6px 10px;background:var(--panel);border-bottom:1px solid var(--line);flex:none}
+#topbar{display:flex;gap:8px;align-items:center;padding:6px 10px;background:var(--panel);border-bottom:1px solid var(--line);flex:none;flex-wrap:wrap}
 #roomLabel{font-weight:700;color:var(--acc2)}
 #seatLabel,#firstLabel{color:var(--tx2)}
+/* 观战徽章：小字「（观战）」不够醒目，单独给一个高对比标签 */
+#watchBadge{background:var(--acc);color:#fff;font-size:12px;font-weight:700;letter-spacing:1px;
+  border-radius:10px;padding:1px 10px;box-shadow:0 0 0 1px rgba(232,84,63,.45),0 2px 8px rgba(232,84,63,.35)}
+#watchBadge[hidden]{display:none}
+/* 观战门禁：禁用态要一眼看出「点不动」，而不是点了没反应 */
+#topbar button:disabled{opacity:.4;cursor:not-allowed;border-color:var(--line);filter:grayscale(1)}
+#topbar button:disabled:hover{border-color:var(--line)}
 #tableWrap{flex:1;overflow:hidden;position:relative;background:
   radial-gradient(circle at 50% 50%, #23303a 0%, #141a20 70%)}
 #table{position:absolute;left:50%;top:50%;width:1600px;height:900px;transform-origin:center}
@@ -143,5 +167,57 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 .marker-badge{position:absolute;transform:translateX(-100%);background:#000b;color:#ffd76a;font-size:11px;font-weight:700;padding:0 5px;border-radius:8px;pointer-events:none;white-space:nowrap;z-index:30;line-height:1.4}
 .rotate-badge{position:absolute;background:#000b;color:#7ecbe0;font-size:14px;font-weight:700;padding:0 4px;border-radius:6px;pointer-events:none;z-index:30;line-height:1}
 .reveal-badge{position:absolute;background:#000b;color:#5dbb7e;font-size:12px;padding:0 4px;border-radius:6px;pointer-events:none;z-index:30;line-height:1}
+/* ══ 场地 6 格位（G/H/I 前卫 · J/K/L 后卫）+ 横置区 ══
+   只新增规则、不改既有样式；配色沿用本文件顶部暗色变量（#table 是深色桌布，浅底深字在此不适用）。 */
+/* 格位容器是纯布局底纹：必须 pointer-events:none，否则会吃掉格内卡片的拖拽与右键
+   （卡图渲染在 .zone 上、与 .slot-cell 是兄弟节点，不会被这条规则连带失效） */
+.slot-cell{position:absolute;border:1.5px dashed #46536b;border-radius:10px;background:#1b222b66;pointer-events:none}
+/* 格徽标「G 前·左」：绝对定位在左上，永不参与命中测试 */
+.slot-label{position:absolute;left:6px;top:4px;font-size:11px;font-family:monospace;color:var(--tx2);opacity:.7;pointer-events:none;white-space:nowrap}
+/* 空位提示（格位内 / 横置区内共用）：父级都是定位容器，故用 50%+translate 居中 */
+.slot-empty{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:11px;color:var(--tx2);opacity:.55;pointer-events:none;white-space:nowrap}
+/* 层样式：只加修饰，不动 .cardimg 的定位属性（left/top/width/height/z-index 全由 app.js 内联给） */
+/* 场地卡：贴在格子下半带的 0.86 缩略，用 --acc2 描边与角色区分；border+border-box 不会撑破内联尺寸 */
+.cardimg.slot-area{border:1.5px solid var(--acc2)}
+/* 道具：44×62 压在角色右下，金边沿用 .token 的 #ffe9a8 语义（token=附属物） */
+.cardimg.slot-item{border:1px solid #ffe9a8;box-shadow:0 3px 8px #000c}
+/* 事件卡：格子右下的半透明附注层 */
+.cardimg.slot-other{opacity:.75;border:1px dashed #ffffff40}
+/* 横置卡的来源格徽标：配色与 .rotate-badge 一致（同为「横置」语义） */
+.fromslot-badge{position:absolute;background:#000b;color:#7ecbe0;font-size:11px;font-family:monospace;font-weight:700;padding:0 5px;border-radius:6px;line-height:1.5;pointer-events:none}
+
 /* 叠放子卡稍暗，露出层次 */
 .cardimg.stacked{filter:brightness(.88);box-shadow:0 1px 4px #0007}
+
+/* ══ 构筑器瀑布流卡图视图（gallery.js）══
+   只在 .cardlist.gmv 上生效；列表模式完全沿用既有 .crow 样式。
+   自适应多列用 grid auto-fill minmax(110px,1fr)：卡牌纵横比 63:88 ≈ 0.716，
+   aspect-ratio 固定后列宽变化只影响大小、不改变比例。 */
+.viewbtn{margin-left:auto;font-size:12px;padding:3px 10px;line-height:1.3;flex:none}
+.viewbtn[aria-pressed="true"]{border-color:var(--acc);color:var(--acc2);background:var(--panel)}
+/* 瀑布流容器：行内注入的 .gcard 占满整行网格 */
+.cardlist.gmv{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));
+  gap:8px;padding:8px;align-content:start;align-items:start}
+/* 隐藏 .crow 行（由 gallery.js 写 inline style，这里只是双保险） */
+.cardlist.gmv>.crow{display:none}
+.gcard{position:relative;line-height:0;cursor:pointer;
+  transition:transform .12s ease}
+.gcard img{width:100%;aspect-ratio:63/88;height:auto;display:block;object-fit:cover;
+  border-radius:7px;box-shadow:0 2px 6px #000a;background:var(--panel2)}
+/* hover：只用 transform + outline，不动 box-shadow/尺寸（避免布局抖动与掉帧） */
+.gcard:hover{transform:translateY(-2px) scale(1.035);z-index:2}
+.gcard:hover img{outline:2px solid var(--acc);outline-offset:-2px}
+.gcard:active{transform:scale(.99)}
+.gcard .gcnt{position:absolute;right:3px;bottom:3px;background:#000c;color:#ffd76a;
+  font-weight:700;font-size:11px;padding:1px 5px;border-radius:8px;line-height:1.35;pointer-events:none}
+.gempty{grid-column:1/-1;text-align:center;color:var(--tx2);padding:30px 10px;font-size:13px;line-height:1.6}
+/* 加卡后的轻量回执（gallery.js 自有 toast，独立于 app.js 的 #lyceeToast） */
+#gToast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%) translateY(6px);z-index:99998;
+  padding:8px 16px;border-radius:10px;background:rgba(18,24,32,.95);color:var(--tx);font-size:13px;
+  border:1px solid var(--line);box-shadow:0 6px 22px #000a;pointer-events:none;
+  opacity:0;transition:opacity .16s,transform .16s;white-space:nowrap;max-width:70vw}
+#gToast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+/* 窄屏（对局浮层内左右两栏更挤）时缩小下限列宽，保证仍有 3~4 列 */
+@media (max-width:900px){
+  .cardlist.gmv{grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:6px;padding:6px}
+}

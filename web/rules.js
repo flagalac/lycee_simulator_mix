@@ -21,6 +21,10 @@
 
   // 所有由本文件注入的 DOM 统一标记，便于一次性清理
   const INJECTED_SEL = '.rule-badge, [data-rules-dom]';
+
+  // 格位字母 → 列号（0=左 1=中 2=右，各自视角）。官方 6 格：AF/DF 共用同一套列号，
+  // 故 G/J 同列、H/K 同列、I/L 同列。两位玩家点对称，所以「我左列」正对「对方右列」。
+  const COL_OF = { G: 0, H: 1, I: 2, J: 0, K: 1, L: 2 };
   function clearInjected(root) {
     const scope = root || document;
     if (!scope || !scope.querySelectorAll) return;
@@ -180,7 +184,8 @@
   function findCardObj(S, cardid) {
     for (const p of ['1', '2']) {
       const z = S.zones && S.zones[p]; if (!z) continue;
-      for (const zn of ['hand', 'field', 'trash', 'exile', 'deck', 'side']) {
+      // 'tapped' 必须显式列出：它不在服务端的 ZONES 常量里，漏掉会导致横置卡查不到本体
+      for (const zn of ['hand', 'field', 'trash', 'exile', 'deck', 'side', 'tapped']) {
         const arr = z[zn]; if (!arr) continue;
         for (const c of arr) if (String(c.i) === String(cardid)) return { seat: p, zone: zn, c };
       }
@@ -195,16 +200,20 @@
     const cards = getCards();
     const imgs = Array.from(document.querySelectorAll('#table .cardimg'));
 
-    // 收集双方场地正面 CH（用于战斗配对 & 费用可用属性池）
+    // 收集双方场地/横置区的正面 CH（用于战斗配对 & 费用可用属性池）
     const myFieldCH = [], oppFieldCH = [];
     for (const im of imgs) {
       const cardid = im.dataset && im.dataset.cardid; if (!cardid) continue;
       const f = findCardObj(S, cardid); if (!f) continue;
       const cd = cards[f.c.c]; if (!cd || cd.t !== 'CH') continue;
       const faceUp = !im.classList.contains('facedown');
-      if (f.zone === 'field' && faceUp) {
-        if (f.seat === seat) myFieldCH.push({ im, cd, x: f.c.x });
-        else oppFieldCH.push({ im, cd, x: f.c.x });
+      if ((f.zone === 'field' || f.zone === 'tapped') && faceUp) {
+        // 格位化后 field 卡不再有 x/y，改用「所属列」：0=左 1=中 2=右（**各自视角**）
+        // 横置区的角色按其 fromSlot 折算所在列 —— 它与对面同列的对手仍是合法的攻防对手
+        const col = COL_OF[f.c.slot || f.c.fromSlot];
+        if (col == null) continue;
+        if (f.seat === seat) myFieldCH.push({ im, cd, col });
+        else oppFieldCH.push({ im, cd, col });
       }
     }
 
@@ -216,13 +225,14 @@
       addCostBadge(im, f.c.c, cd, S, seat);
     }
 
-    // 2) 战斗浮窗：我方场地 CH 与对方场地 CH 处于“同列”（x 接近）时显示 AP ▸ DP
+    // 2) 战斗浮窗：我方场地 CH 与对方场地 CH 处于「同列」时显示 AP ▸ DP
+    //    官方布局两位玩家点对称：我的 G(左) 正对着对方的 I(右)，故 mine + theirs === 2 即同列
     for (const m of myFieldCH) {
-      let best = null, bd = 1e9;
-      for (const o of oppFieldCH) { const d = Math.abs((m.x == null ? 0 : m.x) - (o.x == null ? 0 : o.x)); if (d < bd) { bd = d; best = o; } }
-      if (best && bd <= 300) {
-        addBadge(m.im, 'battle', `AP <b>${m.cd.ap}</b> ▸ DP <b>${best.cd.dp}</b>`,
+      for (const o of oppFieldCH) {
+        if (m.col + o.col !== 2) continue;
+        addBadge(m.im, 'battle', `AP <b>${m.cd.ap}</b> ▸ DP <b>${o.cd.dp}</b>`,
           'AP 对比 DP（仅数值对比，不做胜负判定）', null);
+        break;
       }
     }
   }
@@ -250,33 +260,58 @@
     });
   }
 
-  // 一键整理：按属性分组列出建议排列，需用户确认后才发 op 移动（纯本地 UI 建议）
+  // 一键整理：把场地卡按属性序排进官方 6 格位（G/H/I 前卫优先），排不下的移入侧边区
+  // 为什么必须发 slot 而不能再发 x/y：服务端 migrateZones 已把旧的自由坐标丢掉，field 的唯一排布
+  // 依据是 slot；只带 x/y 的 move 会落到 slotFromXY 兜底分支，等于随机上岗。
   function doSort() {
     const S = getState(), me = getMe();
     if (!S || !me || !(me.seat === '1' || me.seat === '2')) return;
     const seat = me.seat;
-    const field = (S.zones[seat] && S.zones[seat].field) || [];
+    const zs = S.zones[seat] || {};
     const cards = getCards();
+    // 横置区的卡由服务端单独维护 fromSlot，卷进整理会把「已行动」标记洗掉 → 整体排除。
+    // （新服务端下它们已不在 field 里，这个过滤纯属防御旧快照 / 竞态中间态）
+    const tappedIds = new Set(((zs.tapped) || []).map(c => String(c.i)));
+    const field = ((zs.field) || []).filter(c => !tappedIds.has(String(c.i)));
     const attrOrder = ['Star', 'Snow', 'Moon', 'Flower', 'Sky', 'Sun'];
-    const groups = {};
-    for (const c of field) {
-      const a = (cards[c.c] && cards[c.c].a && cards[c.c].a[0]) || 'Star';
-      (groups[a] = groups[a] || []).push(c);
+    const SLOTS6 = ['G', 'H', 'I', 'J', 'K', 'L'];   // 与 app.js SLOTS 同序：前 3 格是前卫
+    // 层决定「谁能共处一格」：一格 = 1 角色 + 1 场地 + N 事件 + 该角色身上的道具（api.php move (b)）
+    const layerOfCard = c => c.layer ||
+      ({ CH: 'char', AR: 'area', IT: 'item' }[String((cards[c.c] || {}).t || '').toUpperCase()] || 'other');
+    const rank = { char: 0, area: 1, other: 2, item: 3 };
+    const attrKey = c => { const k = attrOrder.indexOf(((cards[c.c] || {}).a || [])[0]); return k < 0 ? 99 : k; };
+    // 同属性内让角色先占格，否则事件卡会把角色挤到后面、平白溢出进侧边区
+    const list = field.slice().sort((a, b) =>
+      (attrKey(a) - attrKey(b)) || (rank[layerOfCard(a)] - rank[layerOfCard(b)]));
+
+    const ops = [], slotOf = {}, takenChar = new Set(), takenArea = new Set();
+    let overflow = 0, otherIdx = 0;
+    for (const c of list) {
+      const layer = layerOfCard(c);
+      // 道具不自己挑格：服务端按「目标格内有无角色」反查 host，格空就地破棄；
+      // 而宿主移动时 relayItems 会把道具连地带走 —— 这里一发 op 都不生成就是最稳的写法
+      if (layer === 'item') { if (slotOf[c.host] != null) slotOf[c.i] = slotOf[c.host]; continue; }
+      let slot;
+      if (layer === 'char') slot = SLOTS6.find(s => !takenChar.has(s));
+      else if (layer === 'area') slot = SLOTS6.find(s => !takenArea.has(s));
+      else slot = SLOTS6[otherIdx++ % SLOTS6.length];     // 事件卡不占层，轮流贴到各格
+      if (!slot) {                                        // 该层 6 格排满 → 侧边区
+        overflow++; slotOf[c.i] = null;
+        ops.push({ op: 'move', ids: [c.i], zone: 'side' });
+        continue;
+      }
+      if (layer === 'char') takenChar.add(slot); else if (layer === 'area') takenArea.add(slot);
+      slotOf[c.i] = slot;
+      if (c.slot === slot) continue;                      // 已在目标格：别制造无意义的历史快照
+      ops.push({ op: 'move', ids: [c.i], zone: 'field', dstSeat: seat, slot });
     }
-    const colW = 190, rowH = 130, x0 = 40, y0 = 40, perCol = 3;
-    const ops = [];
-    let baseCol = 0;
-    for (const a of attrOrder) {
-      const arr = groups[a] || [];
-      arr.forEach((c, idx) => {
-        const col = baseCol + Math.floor(idx / perCol);
-        const row = idx % perCol;
-        ops.push({ op: 'move', ids: [c.i], zone: 'field', dstSeat: seat, x: x0 + col * colW, y: y0 + row * rowH });
-      });
-      if (arr.length) baseCol += Math.ceil(arr.length / perCol);
-    }
-    if (!ops.length) { alert('你的场地上没有可整理的卡'); return; }
-    if (!confirm(`按属性重新排列你的场地卡（将发送 ${ops.length} 个移动操作）？`)) return;
+    if (!ops.length) { alert('你的场地上没有需要整理的卡'); return; }
+    const tip = overflow
+      ? `按 6 格整理（属性序 Star→Snow→Moon→Flower→Sky→Sun，前卫 G/H/I 优先）：\n` +
+        `${ops.length - overflow} 张移入对应格位，超出的 ${overflow} 张将移入侧边区` +
+        `（角色离开场地时，它装备的道具按规则一并破棄）。是否执行？`
+      : `按 6 格整理（属性序 Star→Snow→Moon→Flower→Sky→Sun，前卫 G/H/I 优先），将发送 ${ops.length} 个移动操作。是否执行？`;
+    if (!confirm(tip)) return;
     const op = lyceeOp();
     if (op) op(...ops);
   }

@@ -26,21 +26,45 @@
 .rule-badge.battle { background: #222a3a; color: #9fc4ff; border: 1px solid #9fc4ff55; }
 .rule-badge.battle b { color: #fff; }
 
-/* ══ M3 常驻大图详情面板 ══ */
+/* ══ M3 常驻大图详情面板（非模态浮层）══
+   设计要点：外层只是定位容器，不铺满、不遮罩、不拦截事件（pointer-events:none），
+   只有 .dp-box 本体接收事件，因此下方桌面卡与各个按钮在面板打开时仍可点击。
+   位置由 detail.js 的 place() 按点击锚点写 left/top。 */
 #detailPanel {
-  position: fixed; inset: 0; z-index: 300; display: flex; align-items: center; justify-content: center;
-  background: #0008;
+  position: fixed; left: 0; top: 0; width: 0; height: 0; z-index: 300;
+  pointer-events: none;            /* 事件穿透到下方页面，不再阻塞其他按钮 */
 }
 #detailPanel[hidden] { display: none; }
 .dp-box {
-  position: relative; background: var(--panel); border: 1px solid var(--acc2); border-radius: 14px;
-  padding: 16px; max-width: 640px; max-height: 88vh; overflow: auto; box-shadow: 0 12px 40px #000c;
+  position: fixed;                 /* 相对视口定位，left/top 由脚本夹紧写入 */
+  background: var(--panel); border: 1px solid var(--acc2); border-radius: 14px;
+  padding: 16px; max-width: min(640px, calc(100vw - 24px)); max-height: 88vh;
+  overflow: auto; box-shadow: 0 12px 40px #000c;
+  pointer-events: auto;            /* 只有面板本体接收事件 */
 }
 .dp-close { position: absolute; right: 10px; top: 10px; z-index: 2; padding: 2px 9px; }
 #detailPanel .dp-img { width: 200px; flex: none; border-radius: 8px; align-self: flex-start; }
 #detailPanel .dp-back { width: 200px; border-radius: 8px; }
 .dp-backwrap { text-align: center; }
 .dp-backtxt { color: var(--tx2); margin-top: 8px; font-size: 13px; }
+
+/* Q&A 折叠区（默认收起；详情面板内唯一持有 Q&A 的地方） */
+.dp-qa { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 6px; }
+.dp-qa-toggle {
+  display: block; width: 100%; text-align: left; background: var(--panel2);
+  border: 1px solid var(--line); border-radius: 6px; color: var(--tx2);
+  font-size: 11px; padding: 4px 8px; cursor: pointer;
+}
+.dp-qa-toggle:hover, .dp-qa-toggle:focus-visible {
+  color: var(--tx); border-color: var(--acc2); outline: none;
+}
+.dp-qa-toggle[aria-expanded="true"] { color: var(--acc2); border-color: var(--acc2); }
+.dp-qa-body {
+  margin-top: 6px; color: var(--tx2); font-size: 11px; line-height: 1.7;
+  white-space: pre-wrap; background: var(--panel2); border: 1px solid var(--line);
+  border-radius: 6px; padding: 8px; max-height: 220px; overflow: auto;
+}
+.dp-qa-body[hidden] { display: none; }
 
 /* 中文卡名小字（hover tip / 列表行 / 详情面板共用） */
 .zh-jp { font-size: 11px; color: var(--tx2); margin-left: 6px; font-weight: 400; }

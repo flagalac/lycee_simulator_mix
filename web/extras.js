@@ -75,7 +75,9 @@
     if (!S || !S.zones || i == null) return null;
     for (const p of ['1', '2']) {
       const z = S.zones[p]; if (!z) continue;
-      for (const zn of ['hand', 'field', 'trash', 'exile', 'deck', 'side']) {
+      // ⚠️ 'tapped' 必须显式列出：它不在服务端的 ZONES 常量里，按 6 区遍历会漏掉整个横置区，
+      // 结果是横置卡 hover 无预览（不报错，只当陌生卡给卡背，极难定位）
+      for (const zn of ['hand', 'field', 'trash', 'exile', 'deck', 'side', 'tapped']) {
         const arr = z[zn]; if (!arr) continue;
         for (const c of arr) if (String(c.i) === String(i)) return c.c || null;
       }
@@ -92,6 +94,7 @@
     return findCidByI(getState(), im.dataset ? im.dataset.cardid : null);
   }
 
+  // hover tip 只做速览：不含 Q&A（Q&A 是查询行为，只在 detail.js 的折叠详情里提供）
   function tipHTML(cid, c) {
     const ai = a => '<img class="ai" src="' + aIcon(a) + '" title="' + esc(a) + '">';
     const pvp = (c.t === 'CH' && c.ap != null)
@@ -104,7 +107,6 @@
       pvp + cost +
       (c.eff ? '<div class="tip-eff">' + esc(c.eff) + '</div>' : '<div class="tip-eff dim">（无效果文本）</div>') +
       (c.orig ? '<div class="tip-meta">原作 ' + esc(c.orig) + (c.ill ? ' ／ 画师 ' + esc(c.ill) : '') + '</div>' : '') +
-      (c.qa ? '<div class="tip-qa"><b>Q&amp;A</b> ' + esc(c.qa) + '</div>' : '') +
       '</div>';
   }
   // 盖伏 / 未知卡：只给卡背，不给卡名、卡号、卡图 URL（信息隐藏铁律）
