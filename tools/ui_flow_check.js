@@ -6,14 +6,14 @@
  *   e2e_check.js  = 协议/服务端/信息隐藏（直接驱动 api.php + 少量内部变量）
  *   本脚本        = 真实用户操作路径（dispatch 真实事件点按钮、填表单、读 localStorage）
  *
- * 运行：确保 php -S 127.0.0.1:8642 -t . 已启动
+ * 运行：确保 php -S 127.0.0.1:8642 server/router.php 已启动（不可用 -t .，会暴露整个仓库）
  *   node tools/ui_flow_check.js
  */
 'use strict';
 const fs = require('fs');
 const path = require('path');
 
-const ROOT = path.resolve(__dirname, '..');
+const ROOT = 'C:/Users/Flagalac/WorkBuddy/lycee_simulator_mix';
 const WEBDIR = path.join(ROOT, 'web');
 const WEB = 'http://127.0.0.1:8642/web/';
 const API = 'http://127.0.0.1:8642/server/api.php';
@@ -29,8 +29,9 @@ function loadJsdom() {
 const { JSDOM, VirtualConsole } = loadJsdom();
 
 const INDEX = fs.readFileSync(path.join(WEBDIR, 'index.html'), 'utf8');
+const STYLE = fs.readFileSync(path.join(WEBDIR, 'style.css'), 'utf8');
 const SRC = {};
-for (const f of ['app.js', 'zh.js', 'detail.js', 'rules.js']) SRC[f] = fs.readFileSync(path.join(WEBDIR, f), 'utf8');
+for (const f of ['app.js', 'zh.js', 'detail.js', 'rules.js', 'gallery.js']) SRC[f] = fs.readFileSync(path.join(WEBDIR, f), 'utf8');
 let CARDS_TXT = null;
 
 /* ────────── 结果收集 ────────── */
@@ -73,7 +74,7 @@ async function boot(o) {
   });
   const w = dom.window;
   const inject = src => { const s = w.document.createElement('script'); s.textContent = src; w.document.body.appendChild(s); };
-  inject(SRC['zh.js']); inject(SRC['detail.js']); inject(SRC['rules.js']); inject(SRC['app.js']);
+  inject(SRC['zh.js']); inject(SRC['detail.js']); inject(SRC['rules.js']); inject(SRC['app.js']); inject(SRC['gallery.js']);
   const t0 = Date.now();
   while (Date.now() - t0 < 90000) {
     try { if (w.LyceeApp && Object.keys(w.LyceeApp.getCards()).length > 9000) break; } catch (e) { }
@@ -578,29 +579,34 @@ function tapOps(w) {
       JSON.stringify(sent), !!mv1 && mv1.slot === 'H' && mv1.dstSeat === '1' && Array.isArray(mv1.ids) && mv1.ids.length === 1);
 
     // S-U06 拖拽落到场地容器空白 → 发出不含 slot 的 move（服务端自动补空）
+    // 为什么不再写死 (30,480)：v1.0 改成点对称布局后 1P 场地挪到 [440,470,720,420]，
+    // 旧的 (30,480) 落在所有区之外，落点判空、压根不发 move —— 那样测的是「拖到桌外」而不是「区内空白」。
+    // 改用 G/H 两列之间的列间隙：S-U04 已证明该点 slotAt() 返回 null，但仍在 field 矩形内。
     sent.length = 0;
-    await dragCardTo(u.w, u.w.document.querySelector('#table .zone[data-zone="hand"][data-seat="1"] .cardimg'), 30, 480);
+    const gapX2 = (g1[0] + g1[2] + h1[0]) / 2, gapY2 = g1[1] + g1[3] / 2;
+    const inField = u.w.eval(`JSON.stringify(zoneAt(${gapX2},${gapY2}))`);
+    await dragCardTo(u.w, u.w.document.querySelector('#table .zone[data-zone="hand"][data-seat="1"] .cardimg'), gapX2, gapY2);
     const mv2 = sent.filter(o => o.op === 'move' && o.zone === 'field').pop();
-    chk('S-U06', '拖拽落到容器空白 → 发出不含 slot 的 move（自动补空）', `move 只带 zone='field'，不带 slot`,
-      JSON.stringify(sent), !!mv2 && mv2.zone === 'field' && !('slot' in mv2));
+    chk('S-U06', '拖拽落到容器空白 → 发出不含 slot 的 move（自动补空）', `落点仍在 field 区内但不在任何格位；move 只带 zone='field'，不带 slot`,
+      `落点(${gapX2},${gapY2}) 命中=${inField}；${JSON.stringify(sent)}`,
+      !!mv2 && mv2.zone === 'field' && !('slot' in mv2) && inField === JSON.stringify({ seat: '1', zone: 'field' }));
 
-    /* ─────── T. 横置区渲染与交互 ─────── */
-    section('T · 横置区渲染与交互（jsdom 真实事件）');
-    // T-U01 横置区矩形与手牌/四堆纵向核账（总高 900）
+    /* ─────── T. 行動済み区渲染与交互 ─────── */
+    section('T · 行動済み区渲染与交互（jsdom 真实事件）');
+    // T-U01 行動済み区按新点对称几何放在个人竖栏内；比较完整矩形，不能只看 y（field 与它纵向重叠但横向分离）。
     const ZR = JSON.parse(u.w.eval('JSON.stringify(ZR)'));
-    const overlaps = (a, b) => !(a[1] + a[3] <= b[1] || b[1] + b[3] <= a[1]);
+    const overlaps = (a, b) => a[0] < b[0] + b[2] && b[0] < a[0] + a[2]
+      && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
     const clash = [];
-    for (const p of ['2', '1']) for (const zn of ['hand', 'deck', 'trash', 'exile', 'side'])
+    for (const p of ['2', '1']) for (const zn of ['hand', 'deck', 'trash', 'exile', 'field'])
       if (overlaps(ZR[p].tapped, ZR[p][zn])) clash.push(`${p}.tapped↔${p}.${zn}`);
-    chk('T-U01', '横置区矩形与 hand/deck/trash/exile/side 纵向无重叠（总高 900）',
-      '2P 横置 312–444、1P 横置 456–588，与各自手牌/四堆均不重叠',
+    chk('T-U01', '行動済み区与其余五区矩形不重叠（新点对称坐标）',
+      '2P tapped=[20,28,400,132]；1P tapped=[1180,740,400,132]，与 hand/deck/trash/exile/field 无交叠',
       `2P tapped=${JSON.stringify(ZR['2'].tapped)}；1P tapped=${JSON.stringify(ZR['1'].tapped)}；冲突=${clash.join(',') || '无'}`,
-      clash.length === 0 && ZR['2'].tapped[1] === 312 && ZR['2'].tapped[3] === 132
-      && ZR['1'].tapped[1] === 456 && ZR['1'].tapped[3] === 132
-      && ZR['2'].tapped[1] + ZR['2'].tapped[3] < ZR['1'].tapped[1]
-      && ZR['1'].tapped[1] + ZR['1'].tapped[3] <= 900);
+      clash.length === 0 && JSON.stringify(ZR['2'].tapped) === JSON.stringify([20, 28, 400, 132])
+      && JSON.stringify(ZR['1'].tapped) === JSON.stringify([1180, 740, 400, 132]));
 
-    // init 会重置本座位全部区域，用作干净的横置用例前置
+    // init 会重置本座位全部区域，用作干净的行動済み用例前置
     await u.w.LyceeApp.op({ op: 'init', cards: ['CH-0001', 'CH-0002'] });
     await u.w.LyceeApp.op({ op: 'draw', n: 2 });
     await sleep(120);
@@ -612,25 +618,171 @@ function tapOps(w) {
     const tapImgs = tapZone ? tapZone.querySelectorAll('.cardimg') : [];
     const badge = tapZone ? tapZone.querySelector('.fromslot-badge') : null;
     const tapCount = tapZone ? Number((tapZone.querySelector('.zcount') || {}).textContent || -1) : -1;
-    chk('T-U02', '横置区渲染出卡片且带 fromSlot 徽标', '横置区有 ≥1 张 .cardimg，徽标文本 = 来源格 G',
-      `卡片 ${tapImgs.length} 张 / zcount=${tapCount}；徽标=${badge ? JSON.stringify(badge.textContent) : '无'}`,
-      tapImgs.length >= 1 && tapCount >= 1 && !!badge && badge.textContent === 'G');
+    chk('T-U02', '行動済み区渲染出卡片且带「済+来源格」角标', '行動済み区有 ≥1 张 .cardimg，badge-done 文本 = 済G',
+      `卡片 ${tapImgs.length} 张 / zcount=${tapCount}；角标=${badge ? JSON.stringify(badge.textContent) : '无'}`,
+      tapImgs.length >= 1 && tapCount >= 1 && !!badge && badge.classList.contains('badge-done') && badge.textContent === '済G');
 
-    // T-U03 横置区卡片右键出现「解除横置（归位到 G）」且字母正确
+    // T-U03 行動済み卡菜单使用规则原词「ウォームアップ」，并保留 fromSlot 归位提示。
     tapImgs[0].dispatchEvent(new u.w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, view: u.w }));
     await sleep(120);
     const menuItems = Array.from(u.w.document.querySelectorAll('#modalBox .mitem')).map(b => b.textContent);
-    chk('T-U03', '横置区卡片右键出现「解除横置（归位到 G）」且字母正确', '菜单含该条目，字母取自 c.fromSlot',
-      JSON.stringify(menuItems), menuItems.some(t => t === '解除横置（归位到 G）'));
+    chk('T-U03', '行動済み卡右键出现「ウォームアップ」且归位字母正确', '菜单含「ウォームアップ（未行動に戻す · 归位到 G）」',
+      JSON.stringify(menuItems), menuItems.some(t => t === 'ウォームアップ（未行動に戻す · 归位到 G）'));
     u.w.eval('closeModal()');
 
-    // T-U04 从横置区拖回格位 → 发出 zone:'field' + slot
+    // T-U04 从行動済み区拖回格位 → 发出 zone:'field' + slot
     sent.length = 0;
     const [kx, ky] = centerOf('1', 'K');
     await dragCardTo(u.w, u.w.document.querySelector('#table .zone[data-zone="tapped"][data-seat="1"] .cardimg'), kx, ky);
     const mv3 = sent.filter(o => o.op === 'move' && o.zone === 'field').pop();
-    chk('T-U04', '从横置区拖回格位 → 发出 zone:field + slot', `move 带 slot='K'（归位格由服务端读 fromSlot 决定，前端只报落点）`,
+    chk('T-U04', '从行動済み区拖回格位 → 发出 zone:field + slot', `move 带 slot='K'（显式落点优先；菜单ウォームアップ才按 fromSlot 归位）`,
       JSON.stringify(sent), !!mv3 && mv3.zone === 'field' && mv3.slot === 'K' && mv3.dstSeat === '1');
+
+    /* ─────── L. v1.0 可见入口 / 状态角标 / 构筑器对齐 ─────── */
+    section('L · v1.0 快捷条、状态语义与构筑器对齐');
+
+    // 快捷条必须从真实桌面状态渲染，不能只搜源码类名；对手座位也不得误拿到我方专属按钮。
+    await u.w.LyceeApp.op({ op: 'init', cards: ['CH-0001', 'CH-0002', 'CH-0003', 'CH-0004'] });
+    await sleep(180);
+    const ownDeckZone = () => u.w.document.querySelector('#table .zone[data-zone="deck"][data-seat="1"]');
+    const pileButtons = () => Array.from((ownDeckZone() || u.w.document).querySelectorAll('.pile-actions .pile-btn'));
+    const labels = pileButtons().map(b => b.textContent);
+    const oppActions = u.w.document.querySelectorAll('#table .zone[data-zone="deck"][data-seat="2"] .pile-actions').length;
+    chk('L-U01', '卡组区渲染常驻快捷条', '自己座位恰有 抽1/抽5/洗/看顶，2P 对手区不渲染',
+      `1P=${JSON.stringify(labels)}；2P快捷条=${oppActions}`, JSON.stringify(labels) === JSON.stringify(['抽1', '抽5', '洗', '看顶']) && oppActions === 0);
+
+    sent.length = 0;
+    const beforeDraw = u.w.LyceeApp.getState().zones['1'];
+    const beforeDrawCount = [beforeDraw.deck.length, beforeDraw.hand.length];
+    const draw1 = pileButtons().find(b => b.textContent === '抽1');
+    draw1 && draw1.dispatchEvent(new u.w.MouseEvent('click', { bubbles: true, cancelable: true, view: u.w }));
+    await sleep(220);
+    const drawWire = sent.filter(o => o.op === 'draw').pop();
+    const afterDraw = u.w.LyceeApp.getState().zones['1'];
+    chk('L-U02', '点卡组区「抽1」发送 draw n=1', 'wire 为 {op:"draw",n:1}，且 deck -1 / hand +1',
+      `wire=${JSON.stringify(drawWire)}；deck/hand ${beforeDrawCount.join('/')}→${afterDraw.deck.length}/${afterDraw.hand.length}`,
+      !!drawWire && drawWire.op === 'draw' && drawWire.n === 1
+      && afterDraw.deck.length === beforeDrawCount[0] - 1 && afterDraw.hand.length === beforeDrawCount[1] + 1);
+
+    sent.length = 0;
+    const shuffle = pileButtons().find(b => b.textContent === '洗');
+    shuffle && shuffle.dispatchEvent(new u.w.MouseEvent('click', { bubbles: true, cancelable: true, view: u.w }));
+    await sleep(220);
+    const shuffleWire = sent.filter(o => o.op === 'shuffle').pop();
+    chk('L-U03', '点卡组区「洗」发送 deck shuffle', 'wire 为 {op:"shuffle",zone:"deck"}',
+      JSON.stringify(shuffleWire), !!shuffleWire && shuffleWire.op === 'shuffle' && shuffleWire.zone === 'deck');
+
+    // 只派 click 测不到父级 onpointerdown；这里还原真实 pointerdown→click 序列，区菜单若被冒泡击中会立刻打开 #modal。
+    // 为什么不能用「.mitem 数量为 0」判定：closeModal() 只设 hidden、不清 innerHTML，前面 T-U03 开的菜单项仍在 DOM 里，
+    // 写死 0 会恒红。改插一个哨兵子节点 —— modal() 是 b.innerHTML = html，一旦菜单被打开哨兵必然被冲掉
+    // （哨兵不能挂在 #modalBox 的属性上：innerHTML 只换子节点，属性会残留）。
+    u.w.eval('closeModal()');
+    const box = u.w.document.querySelector('#modalBox');
+    const mark = u.w.document.createElement('i');
+    mark.id = 'qa-menu-sentinel';
+    box.appendChild(mark);
+    const sentinelKept = () => !!box.querySelector('#qa-menu-sentinel');
+    const mitemBefore = nOf(u.w, '#modalBox .mitem');
+    const modalBefore = u.w.document.querySelector('#modal').hidden;
+    const guarded = pileButtons().find(b => b.textContent === '洗');
+    if (guarded) {
+      guarded.dispatchEvent(new u.w.MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, view: u.w }));
+      guarded.dispatchEvent(new u.w.MouseEvent('click', { bubbles: true, cancelable: true, button: 0, view: u.w }));
+    }
+    await sleep(220);
+    const modalAfter = u.w.document.querySelector('#modal').hidden;
+    const kept = sentinelKept();
+    const mitemAfter = nOf(u.w, '#modalBox .mitem');
+    // 正向对照：直接对区容器（不是按钮）派发同一次 pointerdown，区菜单必须打开 —— 否则上面的「没打开」是假阳性
+    ownDeckZone().dispatchEvent(new u.w.MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, view: u.w }));
+    await sleep(120);
+    const modalCtrl = u.w.document.querySelector('#modal').hidden;
+    const keptCtrl = sentinelKept();
+    u.w.eval('closeModal()');
+    chk('L-U04', '快捷条点击不会触发区菜单', '真实 pointerdown+click 后 #modal 始终 hidden、菜单未重建；对照组直接点区容器则必须开菜单',
+      `按钮=${!!guarded}；modal hidden ${modalBefore}→${modalAfter}（对照=${modalCtrl}）；mitem ${mitemBefore}→${mitemAfter}；哨兵保留=${kept}（对照=${keptCtrl}）`,
+      !!guarded && modalBefore === true && modalAfter === true && kept && mitemAfter === mitemBefore
+      && modalCtrl === false && keptCtrl === false);
+
+    const doneLabel = txt(u.w, '#table .zone[data-zone="tapped"][data-seat="1"] .zlabel').trim();
+    chk('L-U05', 'tapped 区标签使用规则术语「行動済み」', '标签含「行動済み」且不再显示「横置」',
+      JSON.stringify(doneLabel), /行動済み/.test(doneLabel) && !/横置/.test(doneLabel));
+
+    // 同屏放一张真正行動済み角色与一张仅手动横向き角色，防止两个角标互相冒充。
+    await u.w.LyceeApp.op({ op: 'init', cards: ['CH-0001', 'CH-0002'] });
+    await u.w.LyceeApp.op({ op: 'draw', n: 2 });
+    let semantic = u.w.LyceeApp.getState();
+    const doneId = semantic.zones['1'].hand.find(c => c.c === 'CH-0001').i;
+    const sideId = semantic.zones['1'].hand.find(c => c.c === 'CH-0002').i;
+    await u.w.LyceeApp.op({ op: 'move', ids: [doneId], zone: 'field', slot: 'G' });
+    await u.w.LyceeApp.op({ op: 'move', ids: [sideId], zone: 'field', slot: 'H' });
+    await u.w.LyceeApp.op({ op: 'move', ids: [doneId], zone: 'tapped' });
+    await u.w.LyceeApp.op({ op: 'rotate', ids: [sideId] });
+    await sleep(180);
+    const doneBadge = u.w.document.querySelector('#table .zone[data-zone="tapped"][data-seat="1"] .badge-done');
+    const sideBadge = u.w.document.querySelector('#table .zone[data-zone="field"][data-seat="1"] .badge-sideways');
+    chk('L-U06', '行動済み与手动横向き使用不同角标', 'tapped 卡显示「済G」，field 中 r=1 的卡显示「横」',
+      `done=${doneBadge ? JSON.stringify(doneBadge.textContent) : '无'}；sideways=${sideBadge ? JSON.stringify(sideBadge.textContent) : '无'}`,
+      !!doneBadge && doneBadge.textContent === '済G' && !!sideBadge && sideBadge.textContent === '横');
+
+    const grid = await boot({});
+    const roleSeq = row => Array.from(row ? row.children : [])
+      .filter(el => !el.classList.contains('vindent'))
+      .map(el => el.matches('img') ? 'img' : ['cid', 'cname', 'attrs', 'pvp', 'tg', 'cextra'].find(c => el.classList.contains(c)) || el.tagName.toLowerCase());
+    const samples = [];
+    typeIn(grid.w, '#q', 'CH-4426'); await sleep(160);
+    const exp = grid.w.document.querySelector('#cardList .expbtn');
+    exp && exp.dispatchEvent(new grid.w.MouseEvent('click', { bubbles: true, cancelable: true, view: grid.w }));
+    await sleep(120);
+    const mainRow = grid.w.document.querySelector('#cardList .crow:not(.vrow)');
+    const variantRow = grid.w.document.querySelector('#cardList .crow.vrow');
+    samples.push(['CH主行', roleSeq(mainRow), !!(mainRow && mainRow.querySelector('.pvp'))]);
+    samples.push(['CH变体', roleSeq(variantRow), !!(variantRow && variantRow.querySelector('.pvp'))]);
+    for (const type of ['EV', 'IT', 'AR']) {
+      typeIn(grid.w, '#q', ''); pick(grid.w, '#fType', type); await sleep(130);
+      const row = grid.w.document.querySelector('#cardList .crow');
+      samples.push([type, roleSeq(row), !!(row && row.querySelector('.pvp.pvp-na'))]);
+    }
+    const expectedSeq = ['img', 'cid', 'cname', 'attrs', 'pvp', 'tg', 'cextra'];
+    const seqOK = samples.every(s => JSON.stringify(s[1]) === JSON.stringify(expectedSeq) && s[2]);
+    const crowBlock = (/\.crow\s*\{([^}]*)\}/.exec(STYLE) || [])[1] || '';
+    const gridCols = ((/grid-template-columns\s*:\s*([^;]+);/.exec(crowBlock) || [])[1] || '').replace(/\s+/g, ' ').trim();
+    const gap = ((/(?:^|;)\s*gap\s*:\s*([^;]+);/.exec(crowBlock) || [])[1] || '').trim();
+    const expectedCols = '30px 84px minmax(0,1fr) 44px 96px 44px 88px';
+    // 从右边界反推固定列：cextra/tg/pvp/attrs 左沿分别距外框 96/148/252/304px，所有行共享同一轨道。
+    const tailOffsets = { cextra: 8 + 88, tg: 8 + 88 + 8 + 44, pvp: 8 + 88 + 8 + 44 + 8 + 96, attrs: 8 + 88 + 8 + 44 + 8 + 96 + 8 + 44 };
+    chk('L-U07', '构筑器所有行保持同一 AP/DP/SP DOM 列序列', '主行/变体/EV/IT/AR 均为 7 列；非角色有 pvp-na；CSS Grid 固定轨道与 8px gap 正确',
+      `${samples.map(s => `${s[0]}:${s[1].join('>')}:pvp=${s[2]}`).join('；')}；grid=${gridCols}；gap=${gap}；右侧偏移=${JSON.stringify(tailOffsets)}`,
+      seqOK && gridCols === expectedCols && gap === '8px'
+      && JSON.stringify(tailOffsets) === JSON.stringify({ cextra: 96, tg: 148, pvp: 252, attrs: 304 }));
+
+    const vrowBlock = (/\.crow\.vrow\s*\{([^}]*)\}/.exec(STYLE) || [])[1] || '';
+    const vindentBlock = (/\.crow\s+\.vindent\s*\{([^}]*)\}/.exec(STYLE) || [])[1] || '';
+    const mainPadding = ((/(?:^|;)\s*padding\s*:\s*([^;}]*)/.exec(crowBlock) || [])[1] || '').trim();
+    const variantPaddingLeft = ((/(?:^|;)\s*padding-left\s*:\s*([^;}]*)/.exec(vrowBlock) || [])[1] || '').trim();
+    const indentPosition = ((/(?:^|;)\s*position\s*:\s*([^;}]*)/.exec(vindentBlock) || [])[1] || '').trim();
+    const firstFlow = row => Array.from(row ? row.children : []).find(el => el.classList.contains('vindent') ? indentPosition !== 'absolute' : true);
+    const sameFirstTrack = firstFlow(mainRow)?.tagName === 'IMG' && firstFlow(variantRow)?.tagName === 'IMG';
+    chk('L-U08', '变体行与主行首列一致，不再整体偏移 28px', '两行首个流内元素均为 IMG；padding 左边同为 8px；vindent 绝对定位且 CSS 无 28px 缩进',
+      `首元素=${firstFlow(mainRow)?.tagName}/${firstFlow(variantRow)?.tagName}；main padding=${mainPadding}；vrow padding-left=${variantPaddingLeft}；vindent position=${indentPosition}`,
+      sameFirstTrack && mainPadding === '4px 8px' && variantPaddingLeft === '8px' && indentPosition === 'absolute'
+      && !/\.crow\.vrow\s*\{[^}]*padding-left\s*:\s*28px/.test(STYLE));
+
+    // gallery.js 复用隐藏 .crow 的 onclick；切换后必须验证真实点击让卡组张数增长，不能只看 .gcard 是否存在。
+    pick(grid.w, '#fType', ''); typeIn(grid.w, '#q', 'CH-0001'); await sleep(150);
+    grid.w.eval('setDeck([]); deckChanged();');
+    const deckTotal = () => Array.from(grid.w.document.querySelectorAll('#deckList .dcnt'))
+      .reduce((n, el) => n + Number((el.textContent.match(/\d+/) || [0])[0]), 0);
+    const beforeGallery = deckTotal();
+    click(grid.w, '#btnView1'); await sleep(180);
+    const gcard = grid.w.document.querySelector('#cardList.gmv .gcard');
+    gcard && gcard.dispatchEvent(new grid.w.MouseEvent('click', { bubbles: true, cancelable: true, view: grid.w }));
+    await sleep(180);
+    const afterGallery = deckTotal();
+    chk('L-U09', '瀑布流模式切换后 .gcard 仍可点击加卡', '进入 gallery 模式，有 .gcard，点击后 deck 总数 +1',
+      `mode=${grid.w.LyceeGallery && grid.w.LyceeGallery.getMode()}；gcard=${!!gcard}；deck ${beforeGallery}→${afterGallery}`,
+      !!grid.w.LyceeGallery && grid.w.LyceeGallery.getMode() === 'gallery' && !!gcard && afterGallery === beforeGallery + 1);
+    grid.dom.window.close();
   }
 
   /* ─────── L. 汇总 ─────── */

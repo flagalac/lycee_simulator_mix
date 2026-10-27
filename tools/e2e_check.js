@@ -16,11 +16,13 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 
-const ROOT = path.resolve(__dirname, '..');
-const WEB = 'http://127.0.0.1:8642/web/';
-const API = 'http://127.0.0.1:8642/server/api.php';
+const ROOT = 'C:/Users/Flagalac/WorkBuddy/lycee_simulator_mix';
+const BASE = 'http://127.0.0.1:8642';
+const WEB = BASE + '/web/';
+const API = BASE + '/server/api.php';
 
 /* ─────────── jsdom 定位 ─────────── */
 function loadJsdom() {
@@ -78,6 +80,23 @@ async function srvPostText(act, b) {
   const txt = await r.text();
   let j = null; try { j = JSON.parse(txt); } catch (e) { }
   return { status: r.status, txt, json: j };
+}
+async function srvGetText(act, params) {
+  const u = new URL(API); u.searchParams.set('act', act);
+  for (const k in (params || {})) u.searchParams.set(k, params[k]);
+  const r = await fetch(u.toString());
+  const txt = await r.text();
+  let j = null; try { j = JSON.parse(txt); } catch (e) { }
+  return { status: r.status, txt, json: j };
+}
+// P0 门禁必须走真实 curl，并显式绕过本机代理；否则代理的 502 会伪装成服务端故障。
+function curlStatus(url, method, body) {
+  const args = ['--noproxy', '*', '-sS', '-w', '%{http_code}', '-o', process.platform === 'win32' ? 'NUL' : '/dev/null'];
+  if (method) args.push('-X', method);
+  if (body !== undefined) args.push('-H', 'Content-Type: application/json', '--data', body);
+  args.push(url);
+  try { return execFileSync('curl', args, { encoding: 'utf8' }).trim(); }
+  catch (e) { return 'EXC ' + String(e.message || e).slice(0, 120); }
 }
 // PHP 错误/警告混入响应的特征串
 const DIRTY = /Fatal error|Parse error|Notice|Warning|Deprecated|Stack trace|<br\s*\/?>/;
@@ -154,10 +173,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   /* ---------- 0. 静态资源（真实 curl） ---------- */
   section('0 · 静态资源可达性（curl 实测）');
   for (const f of ['index.html', 'app.js', 'style.css', 'rules.css', 'cards.json', 'detail.js', 'zh.js', 'rules.js', 'icons/cr_icon_01.gif']) {
-    let code = 'ERR';
-    try {
-      code = execFileSync('curl', ['-s', '-w', '%{http_code}', '-o', 'NUL', WEB + f], { encoding: 'utf8' }).trim();
-    } catch (e) { code = 'EXC ' + e.message; }
+    const code = curlStatus(WEB + f);
     chk('A-00-' + f, `静态资源 ${f}`, 'HTTP 200', 'HTTP ' + code, code === '200');
   }
 
@@ -237,7 +253,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     `精确 ${S(typo, '', '', '').length} 条；近似标记 ${nearTags} 个 ｜ ${w.document.querySelector('#pgInfo').textContent}`, nearTags > 0);
 
   // 加卡 → 卡组网格
-  w.eval('deck = []; deckChanged();');
+  w.eval('setDeck([]); deckChanged();');
   const c1 = sampleCH, c2 = ids.find(k => CARDS[k].t === 'EV'), c3 = ids.find(k => CARDS[k].t === 'IT'), c4 = ids.find(k => CARDS[k].t === 'AR');
   w.eval(`['${c1}','${c1}','${c1}','${c2}','${c3}','${c4}'].forEach(addToDeck);`);
   await sleep(30);
@@ -245,8 +261,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const dcnt = Array.from(tiles).map(t => t.querySelector('.dcnt').textContent);
   chk('A-16', '加卡 → 卡组网格大图 + ×N', '去重 tile 数=种类数，最多一张 ×3', `${tiles.length} 个 tile，计数=${dcnt.join(',')}`,
     tiles.length === 4 && dcnt.includes('×3') && tiles[0].querySelector('img') !== null);
-  const tile2 = Array.from(tiles).find(t => t.querySelector('.dcnt').textContent === '×3');
-  tile2.dispatchEvent(new w.MouseEvent('mouseenter', { bubbles: false, clientX: 100, clientY: 100 }));
+
+  // D4 只删除右侧「我的卡组」网格浮窗；左侧搜索列表仍承担 hover 速览入口。
+  w.document.querySelector('#q').value = c1;
+  w.document.querySelector('#q').dispatchEvent(new w.Event('input'));
+  await sleep(30);
+  const hoverRow = w.document.querySelector('#cardList .crow');
+  hoverRow && hoverRow.dispatchEvent(new w.MouseEvent('mouseenter', { bubbles: false, clientX: 100, clientY: 100 }));
   await sleep(20);
   const tip = w.document.querySelector('#cardTip');
   const tipOK = tip && !tip.hidden &&
@@ -255,10 +276,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     /AP/.test(tip.querySelector('.tip-pvp') ? tip.querySelector('.tip-pvp').textContent : '') &&
     /cost/.test(tip.textContent) && tip.querySelector('.tip-eff') &&
     /原作/.test(tip.textContent) &&
-    // v0.8 交互变更：hover 是速览，不再塞长文本 Q&A（QA 移入详情面板折叠区，见 A-17b）
+    // hover 是速览，不塞长文本 Q&A（Q&A 移入详情面板折叠区，见 A-17b）
     !tip.querySelector('.tip-qa');
-  chk('A-17', 'hover 详情（卡名/属性图标/AP·DP·SP/cost/效果/原作，且不含 Q&A）', '全部要素齐全且无 Q&A 区块',
-    `hidden=${tip ? tip.hidden : 'no-tip'}，pvp=${tip && tip.querySelector('.tip-pvp') ? tip.querySelector('.tip-pvp').textContent.trim() : '-'}，QA=${!!(tip && tip.querySelector('.tip-qa'))}，图标 ${tip ? tip.querySelectorAll('.ai').length : 0} 个`, !!tipOK);
+  chk('A-17', '搜索列表 hover 详情（卡名/属性图标/AP·DP·SP/cost/效果/原作，且不含 Q&A）', '左侧 .crow 的速览要素齐全且无 Q&A 区块',
+    `row=${!!hoverRow}，hidden=${tip ? tip.hidden : 'no-tip'}，pvp=${tip && tip.querySelector('.tip-pvp') ? tip.querySelector('.tip-pvp').textContent.trim() : '-'}，QA=${!!(tip && tip.querySelector('.tip-qa'))}，图标 ${tip ? tip.querySelectorAll('.ai').length : 0} 个`, !!hoverRow && !!tipOK);
+  w.eval('hideCardTip();');
 
   // A-17b：详情面板的 Q&A 折叠（默认收起 → 点击展开），且无 qa 的卡不渲染折叠区
   {
@@ -350,18 +372,18 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
   // 导出 → 重新导入
   const exportTxt = (() => {
-    const c = {}; w.eval('deck').forEach(x => c[x] = (c[x] || 0) + 1);
+    const c = {}; w.eval('myDeck()').forEach(x => c[x] = (c[x] || 0) + 1);
     return Object.keys(c).sort().map(k => `${k}x${c[k]}`).join('\n');
   })();
-  const before = JSON.stringify([...w.eval('deck')].sort());
+  const before = JSON.stringify([...w.eval('myDeck()')].sort());
   w.doExport(); await sleep(20);
   const taTxt = w.document.querySelector('#modalBox textarea').value;
-  w.eval('deck = []; deckChanged();');
+  w.eval('setDeck([]); deckChanged();');
   w.doImport(); await sleep(20);
   w.document.querySelector('#modalBox #impTxt').value = taTxt;
   w.document.querySelector('#modalBox #impDo').dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
   await sleep(30);
-  const after = JSON.stringify([...w.eval('deck')].sort());
+  const after = JSON.stringify([...w.eval('myDeck()')].sort());
   chk('A-19', '导出卡组文本 → 重新导入', '卡组完全一致', `导出 ${taTxt.split('\n').length} 行 6 张；重导后一致=${before === after}`, before === after && taTxt.split('\n').length === 4);
 
   // 导入容错
@@ -412,13 +434,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         deck: [{ i: 91, c: c1, f: false }], hand: [{ i: 92, c: c1, f: true }, { i: 93, c: c2, f: true }],
         // 格位化后的卡必须带 slot/layer，否则 renderField 会走「旧 x/y 兜底」路径。
         // 我方 H(中列) 与对方 H 在官方点对称格局下正是同一竖列（col 1+1=2），故 i:95 与 i:85 配对成 AP▸DP
-        trash: [], exile: [], side: [], tapped: [],
+        trash: [], exile: [], tapped: [],
         field: [{ i: 94, c: c1, f: false, r: 0, slot: 'G', layer: 'char' },
                 { i: 95, c: sampleCH, f: true, r: 0, slot: 'H', layer: 'char' }],
       },
       '2': {   // 对手视角（sanitize 后）：手牌/盖伏 c=null
         deck: [{ i: 81, c: null, f: false }], hand: [{ i: 82, c: null, f: false }, { i: 83, c: null, f: false }],
-        trash: [], exile: [], side: [], tapped: [],
+        trash: [], exile: [], tapped: [],
         field: [{ i: 84, c: null, f: false, r: 0, slot: 'I', layer: 'char' },
                 { i: 85, c: sampleCH2, f: true, r: 0, slot: 'H', layer: 'char' }],
       },
@@ -492,17 +514,22 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     chk('C-05', 'M4 列表行：中文主显 + 日文小字', '主显中文，<small class="zh-jp"> 保留日文',
       `innerHTML=${cn ? cn.innerHTML.slice(0, 80) : 'null'}`,
       !!cn && cn.textContent.includes('中文测试名A') && !!cn.querySelector('small.zh-jp') && cn.querySelector('small.zh-jp').textContent === CARDS[c1].n);
-    // hover tip（卡组 tile 与搜索列表行均已挂 hover，见 C-06 / C-06b）
-    b.window.eval(`(function(){ deck=['${c1}','${c1}','${c2}']; deckChanged(); })()`);
+    // D4：右侧「我的卡组」网格只负责展示/右键删卡，hover 与单击都不得再制造浮窗。
+    b.window.eval(`setDeck(['${c1}','${c1}','${c2}']); deckChanged(); hideCardTip(); LyceeDetail.close();`);
     await sleep(80);
     const tile = b.window.document.querySelector('#deckList .dtile');
-    tile.dispatchEvent(new b.window.MouseEvent('mouseenter', { bubbles: false, clientX: 80, clientY: 80 }));
+    if (tile) {
+      tile.dispatchEvent(new b.window.MouseEvent('mouseenter', { bubbles: false, clientX: 80, clientY: 80 }));
+      tile.dispatchEvent(new b.window.MouseEvent('click', { bubbles: true, clientX: 80, clientY: 80 }));
+    }
     await sleep(120);
-    const tt = b.window.document.querySelector('#cardTip .tip-title');
-    chk('C-06', 'M4 hover tip（卡组 tile）：中文主显 + 日文小字', 'tip 标题显示中文 + 日文小字',
-      `${tt ? tt.innerHTML.slice(0, 90) : 'null'}`,
-      !!tt && tt.textContent.includes('中文测试名A') && !!tt.querySelector('small.zh-jp'));
-    // 搜索列表行是否有 hover tip（04-modules M3 声称接入点含「构筑器搜索列表行」）
+    const tileTip = b.window.document.querySelector('#cardTip');
+    const tileTipVisible = !!tileTip && !tileTip.hidden;
+    const tileDetailOpen = !!(b.window.LyceeDetail && b.window.LyceeDetail.isOpen());
+    chk('C-06', 'M4/D4 卡组 tile 不再弹浮窗', 'mouseenter/click 后 #cardTip 不可见且详情面板保持关闭',
+      `tile=${!!tile}；handlers enter/click=${!!(tile && tile.onmouseenter)}/${!!(tile && tile.onclick)}；cardTip可见=${tileTipVisible}；detail打开=${tileDetailOpen}`,
+      !!tile && !tile.onmouseenter && !tile.onmousemove && !tile.onclick && !tileTipVisible && !tileDetailOpen);
+    // 搜索列表行仍保留 hover tip，它是 D4 删除 tile 弹窗后的唯一构筑器速览入口。
     b.window.LyceeDetail.close();
     b.window.eval('hideCardTip();');   // 先清掉上一次 tile hover 残留，避免假阳性
     await sleep(30);
@@ -512,9 +539,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await sleep(80);
     const tipEl = b.window.document.querySelector('#cardTip');
     const hasRowTip = !!tipEl && !tipEl.hidden && !!tipEl.querySelector('.tip-title');
-    chk('C-06b', 'M4/回归：搜索列表行 hover tip 是否接入', '（预期同 deckTile 有 tip；若无则与 04-modules M3 描述不符）',
-      `清残留后 tip 隐藏=${tipGone}；列表行 hover 出 tip=${hasRowTip}（替代路径：点击卡图打开常驻详情面板，见 C-07）`, hasRowTip && tipGone,
-      hasRowTip ? '' : 'app.js cardRow() 未挂 onmouseenter/mousemove，hover tip 入口实际只有 deckTile');
+    chk('C-06b', 'M4/回归：搜索列表行 hover tip 仍可用', '清掉残留后，左侧 .crow hover 独立打开 tip',
+      `清残留后 tip 隐藏=${tipGone}；列表行 hover 出 tip=${hasRowTip}（卡组 tile 保持无浮窗）`, hasRowTip && tipGone,
+      hasRowTip ? '' : 'app.js cardRow() 的 onmouseenter/mousemove 速览入口失效');
     // 详情面板
     b.window.LyceeDetail.open(c2); await sleep(30);
     const dpTitle = b.window.document.querySelector('#detailPanel .tip-title');
@@ -611,14 +638,14 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const sv = specState.json;
   const specHands = ['1', '2'].map(p => (sv.zones[p].hand || []).map(c => c.c));
   const specField = ['1', '2'].map(p => (sv.zones[p].field || []).map(c => ({ c: c.c, f: c.f })));
-  // 私密区（本场景 deck 非空；side/exile 为空，断言恒真但保留以固化语义）
-  const specPriv = ['1', '2'].flatMap(p => ['deck', 'side', 'exile'].flatMap(z => (sv.zones[p][z] || []).map(c => c.c)));
+  // 私密区（本场景 deck 非空；exile 为空，仍与 deck 一起验证不会泄露）
+  const specPriv = ['1', '2'].flatMap(p => ['deck', 'exile'].flatMap(z => (sv.zones[p][z] || []).map(c => c.c)));
   const specDown = ['1', '2'].flatMap(p => (sv.zones[p].field || []).filter(c => c.f !== true).map(c => c.c)); // 盖伏卡
   const specUp   = ['1', '2'].flatMap(p => (sv.zones[p].field || []).filter(c => c.f === true).map(c => c.c));  // 场上正面卡=公开区
-  chk('B-05b', '观战视角信息隐藏（手牌/卡组/侧边/除外 + 盖伏卡均 null；场上正面卡为公开信息）★一票否决',
+  chk('B-05b', '观战视角信息隐藏（手牌/卡组/除外 + 盖伏卡均 null；场上正面卡为公开信息）★一票否决',
     '观战者拿不到任何隐藏卡号；场上正面卡可见（公开区，正确行为）',
     `P1手牌=${JSON.stringify(specHands[0])}；P2手牌=${JSON.stringify(specHands[1])}；双方场上=${JSON.stringify(specField)}；`
-    + `私密区(deck/side/exile)=${JSON.stringify(specPriv)}；盖伏卡=${JSON.stringify(specDown)}；场上正面卡=${JSON.stringify(specUp)}；secret=${sv.secret}`,
+    + `私密区(deck/exile)=${JSON.stringify(specPriv)}；盖伏卡=${JSON.stringify(specDown)}；场上正面卡=${JSON.stringify(specUp)}；secret=${sv.secret}`,
     specHands[0].every(c => c === null) && specHands[1].every(c => c === null)
     && specHands[0].length === 2 && specPriv.every(c => c === null) && specDown.every(c => c === null)
     && specUp.length >= 1 && specUp.every(c => c !== null)   // 正面卡必须可见（防「过度隐藏」回归）
@@ -654,7 +681,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   chk('B-09b', 'op:draw 抽到手的牌应为正面（f=true）', 'hand 每张 f=true',
     `P1 hand=${JSON.stringify(st1.zones['1'].hand.map(c => ({ i: c.i, f: c.f })))}`,
     st1.zones['1'].hand.every(c => c.f === true),
-    '已修：draw 改为按键写回 $taken[$k][\'f\']=true；私密区（hand/deck/side）对非本人仍隐藏，不因 f=true 泄露');
+    '已修：draw 改为按键写回 $taken[$k][\'f\']=true；私密区（hand/deck）对非本人仍隐藏，不因 f=true 泄露');
   st2 = await state(RID, T2, '');
   chk('B-10', '信息隐藏：对手手牌 c 全为 null（仅露张数）', 'P2 视角 P1 手牌 c=null 且张数正确',
     `P2 见 P1 hand=${JSON.stringify(st2.zones['1'].hand)}`,
@@ -685,7 +712,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   chk('B-14', '信息隐藏：我方盖伏卡 → 对手 c=null', '对手视角 c 为 null',
     `P2 见 P1 field[0]=${JSON.stringify(st2.zones['1'].field[0])}`, st2.zones['1'].field[0].c === null);
   st1 = await op(RID, T1, '', [{ op: 'rotate', ids: [fid] }]);
-  chk('B-15', 'op:rotate 横置', 'r=1', `r=${st1.zones['1'].field[0].r}`, st1.zones['1'].field[0].r === 1);
+  chk('B-15', 'op:rotate 横向き（物理旋转）', 'r=1', `r=${st1.zones['1'].field[0].r}`, st1.zones['1'].field[0].r === 1);
   st1 = await op(RID, T1, '', [{ op: 'rotate', ids: [fid] }]);
 
   // stack
@@ -863,7 +890,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     !!junk && junk.rev > 0 && !junk.err, 'move 目标区非法 → break；marker 空文本 → break；roll n<2 → clamp 2');
 
   /* ---------- G. 越权与输入校验（T1/T1b 回归，封堵 P0 越权盲区） ---------- */
-  section('G · 越权与输入校验（跨座位偷牌/翻面/横置/删标记 + 脏输入）');
+  section('G · 越权与输入校验（跨座位偷牌/翻面/横向き/删标记 + 脏输入）');
   {
     const rmC = await mkRoom('QA-越权回归房', '');
     const j2 = await srvPost('join', { player: 'P2c', room: rmC.room, pass: '' });
@@ -906,7 +933,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     // G-03 P2 rotate P1 的场卡
     const atk3 = await srvPostText('op', { room: RIDC, token: TC2, pass: '', ops: [{ op: 'rotate', ids: [FC] }] });
     const p1r = (await state(RIDC, TC1, '')).zones['1'].field.find(c => c.i === FC);
-    chk('G-03', '越权防护：P2 rotate 横置不了 P1 的场卡★P0', 'r 值不变（仍 0）',
+    chk('G-03', '越权防护：P2 rotate 转不了 P1 的场卡★P0', 'r 值不变（仍 0）',
       `r=${p1r.r}`, p1r.r === 0 && cleanOK(atk3), 'rotate 同 flip，仅限自己座位');
 
     // G-04 P2 删 P1 的桌面标记
@@ -1162,7 +1189,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const rOn = (fd(s1, CH[2]) || {}).r;                 // 正对照：rotate 后确实 r=1
     s1 = await O1([{ op: 'move', ids: [ID[CH[2]]], zone: 'hand' }]);
     const h9 = (s1.zones['1'].hand || []).find(c => c.c === CH[2]);
-    chk('S-09', '角色移出场地 → r 复位为 0（0229 500 行：不在场上即失去横置信息）',
+    chk('S-09', '角色移出场地 → r 复位为 0（0229 500 行：不在场上即失去横向き信息）',
       `场上 rotate 后 r=1，移到手牌后 r=0 且 slot/fromSlot 被清除`,
       `场上 r=${rOn} → 手牌=${JSON.stringify(h9)}`,
       rOn === 1 && !!h9 && h9.r === 0 && h9.slot === undefined && h9.fromSlot === undefined);
@@ -1237,10 +1264,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       && /6 格已满/.test((sf.log || []).slice(-3).map(l => l.m).join(' | ')));
   }
 
-  /* ---------- T. 独立横置区（docs/09 §6 的 T-01~T-07） ---------- */
-  section('T · 独立横置区（真实 HTTP 双座位）');
+  /* ---------- T. 独立行動済み区（docs/09 §6 的 T-01~T-07） ---------- */
+  section('T · 独立行動済み区（真实 HTTP 双座位）');
   {
-    const rmT = await mkRoom('QA-横置房', '');
+    const rmT = await mkRoom('QA-行動済み房', '');
     const jT = await srvPost('join', { player: 'P2t', room: rmT.room, pass: '' });
     const RT = rmT.room, TT2 = jT.json.token;
     const O1 = ops => op(RT, rmT.token, '', ops);
@@ -1261,7 +1288,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     t = await O1([{ op: 'move', ids: [TID[TIT[0]]], zone: 'field', slot: 'G' }]);
     t = await O1([{ op: 'move', ids: [TID[TAR[0]]], zone: 'field', slot: 'G' }]);
 
-    /* T-01 ~ T-03 一次横置同时验证三条连带语义 */
+    /* T-01 ~ T-03 一次「变为行動済み」同时验证三条连带语义 */
     t = await O1([{ op: 'move', ids: [TID[TCH[0]]], zone: 'tapped' }]);
     const tc = tp(t).find(c => c.c === TCH[0]);
     chk('T-01', '角色 field→tapped：slot=tapped、fromSlot=G、r=1、f=true（公开区）',
@@ -1270,7 +1297,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       !!tc && tc.slot === 'tapped' && tc.fromSlot === 'G' && tc.r === 1 && tc.f === true && tc.layer === 'char'
       && !fl(t).find(c => c.c === TCH[0]));
     const ti = tp(t).find(c => c.c === TIT[0]);
-    chk('T-02', '道具跟着角色一起进横置区（§6.3①：横置不是离场，等价原地转 90°）',
+    chk('T-02', '道具跟着角色一起进行動済み区（§6.3①：行動済み不是离场，等价原地转 90°）',
       `tapped 里有 ${TIT[0]}，host 仍是 ${TID[TCH[0]]}，fromSlot 与宿主一致，r=1`,
       JSON.stringify(ti),
       !!ti && ti.host === TID[TCH[0]] && ti.fromSlot === 'G' && ti.r === 1 && ti.layer === 'item'
@@ -1281,45 +1308,212 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       `field 的 G 格=${JSON.stringify(fl(t).filter(c => c.slot === 'G'))}；tapped=${JSON.stringify(tp(t).map(c => c.c))}`,
       !tp(t).some(c => c.layer === 'area') && !!ta && ta.slot === 'G' && ta.layer === 'area');
 
-    /* T-04 横置中的角色仍占原格 */
+    /* T-04 行動済み中的角色仍占原格 */
     t = await O1([{ op: 'move', ids: [TID[TCH[1]]], zone: 'field', slot: 'G' }]);
-    chk('T-04', '横置中的角色仍占用原格：往 G 上第二个角色 → 进 trash（§6.3③）',
+    chk('T-04', '行動済み中的角色仍占用原格：往 G 上第二个角色 → 进 trash（§6.3③）',
       `${TCH[1]} 进墓地；G 格 field 里没有角色；tapped 里的原角色不受影响`,
       `trash=${JSON.stringify(tr(t).map(c => c.c))}；G 格角色=${fl(t).filter(c => c.slot === 'G' && c.layer === 'char').length}；tapped=${JSON.stringify(tp(t).map(c => c.c))}；日志=${logs(t)}`,
       !!tr(t).find(c => c.c === TCH[1]) && fl(t).filter(c => c.slot === 'G' && c.layer === 'char').length === 0
       && !!tp(t).find(c => c.c === TCH[0]) && /已有角色/.test(logs(t)));
 
-    /* T-05 解除横置：不带 slot，由服务端按 fromSlot 归位 */
+    /* T-05 ウォームアップ（解除行動済み）：不带 slot，由服务端按 fromSlot 归位 */
     t = await O1([{ op: 'move', ids: [TID[TCH[0]]], zone: 'field' }]);
     const b1 = fl(t).find(c => c.c === TCH[0]);
     const b2 = fl(t).find(c => c.c === TIT[0]);
-    chk('T-05', '解除横置（不带 slot）→ 按 fromSlot 归位到 G，r=0、fromSlot 清除、道具跟回',
-      `角色回 G 且 r=0/无 fromSlot；道具同回 G 且 host 不变；横置区清空`,
+    chk('T-05', 'ウォームアップ（不带 slot）→ 按 fromSlot 归位到 G，r=0、fromSlot 清除、道具跟回',
+      `角色回 G 且 r=0/无 fromSlot；道具同回 G 且 host 不变；行動済み区清空`,
       `角色=${JSON.stringify(b1)}；道具=${JSON.stringify(b2)}；tapped=${JSON.stringify(tp(t).map(c => c.c))}`,
       !!b1 && b1.slot === 'G' && b1.r === 0 && b1.fromSlot === undefined
       && !!b2 && b2.slot === 'G' && b2.host === TID[TCH[0]] && b2.r === 0 && b2.fromSlot === undefined
       && tp(t).length === 0);
 
-    /* T-06 非角色卡进横置区 → 破棄 */
+    /* T-06 非角色卡进行動済み区 → 破棄 */
     t = await O1([{ op: 'move', ids: [TID[TAR[0]]], zone: 'tapped' }]);
-    chk('T-06', '非角色卡进 tapped → 被拒并进 trash（只有角色能横置）',
-      `${TAR[0]} 进墓地、不在 tapped，日志含「只有角色卡可以横置」`,
+    chk('T-06', '非角色卡进 tapped → 被拒并进 trash（只有角色能变为行動済み）',
+      `${TAR[0]} 进墓地、不在 tapped，日志含「只有角色卡可以变为行動済み，其他卡被破坏」`,
       `trash=${JSON.stringify(tr(t).map(c => c.c))}；tapped=${JSON.stringify(tp(t).map(c => c.c))}；日志=${logs(t)}`,
       !!tr(t).find(c => c.c === TAR[0]) && !tp(t).find(c => c.c === TAR[0])
-      && /只有角色卡可以横置/.test(logs(t)));
+      && /只有角色卡可以变为行動済み，其他卡被破坏/.test(logs(t)));
 
-    /* T-07 sanitize 覆盖 tapped + undo 还原横置状态 */
+    /* T-07 sanitize 覆盖 tapped + undo 还原行動済み状态 */
     t = await O1([{ op: 'move', ids: [TID[TCH[0]]], zone: 'tapped' }]);
     const v2 = await V2();
     const seenT = (v2.zones['1'].tapped || []).find(c => c.c === TCH[0]);
     const snapT = JSON.stringify(tp(t).map(c => ({ i: c.i, c: c.c, slot: c.slot, layer: c.layer, host: c.host, fromSlot: c.fromSlot, r: c.r })));
-    t = await O1([{ op: 'move', ids: [TID[TCH[0]]], zone: 'trash' }]);   // 从横置区破坏掉
+    t = await O1([{ op: 'move', ids: [TID[TCH[0]]], zone: 'trash' }]);   // 从行動済み区破坏掉
     t = await O1([{ op: 'undo' }]);
     const backT = JSON.stringify(tp(t).map(c => ({ i: c.i, c: c.c, slot: c.slot, layer: c.layer, host: c.host, fromSlot: c.fromSlot, r: c.r })));
-    chk('T-07', 'sanitize 覆盖 tapped（对端可见）+ undo 后横置状态完全还原',
+    chk('T-07', 'sanitize 覆盖 tapped（对端可见）+ undo 后行動済み状态完全还原',
       `P2 视角能读到 tapped 里的卡号与 fromSlot；撤销「破坏」后 tapped 逐字段还原`,
       `P2 见=${JSON.stringify(seenT)}；还原一致=${backT === snapT}（${backT}）`,
       !!seenT && seenT.c === TCH[0] && seenT.fromSlot === 'G' && backT === snapT && tp(t).length === 2);
+  }
+
+  /* ---------- L. v1.0 布局 / 行動済み / 旧房间兼容 ---------- */
+  section('L · v1.0 布局、行動済み与旧房间兼容');
+  {
+    const zr = JSON.parse(w.eval('JSON.stringify(ZR)'));
+    const d1 = zr['1'].deck, f1 = zr['1'].field, d2 = zr['2'].deck, f2 = zr['2'].field;
+    chk('L-01', '1P 卡组区位于格子右边', 'deck.x > field.x + field.w',
+      `deck.x=${d1[0]}；field 右边界=${f1[0] + f1[2]}`, d1[0] > f1[0] + f1[2]);
+    chk('L-02', '2P 卡组区位于格子左边', 'deck.x + deck.w < field.x',
+      `deck 右边界=${d2[0] + d2[2]}；field.x=${f2[0]}`, d2[0] + d2[2] < f2[0]);
+    const c1x = d1[0] + d1[2] / 2, c1y = d1[1] + d1[3] / 2;
+    const c2x = d2[0] + d2[2] / 2, c2y = d2[1] + d2[3] / 2;
+    chk('L-03', '1P/2P 卡组中心严格点对称', '中心满足 x2=1600-x1、y2=900-y1',
+      `1P=(${c1x},${c1y})；2P=(${c2x},${c2y})；镜像=(${1600 - c1x},${900 - c1y})`,
+      c2x === 1600 - c1x && c2y === 900 - c1y);
+
+    const legal = ['deck', 'hand', 'trash', 'exile', 'field', 'tapped'];
+    const rects = ['1', '2'].flatMap(p => legal.map(zn => ({ p, zn, r: zr[p][zn] })));
+    const clashes = [];
+    const intersects = (a, b) => a[0] < b[0] + b[2] && b[0] < a[0] + a[2]
+      && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
+    for (let i = 0; i < rects.length; i++) for (let j = i + 1; j < rects.length; j++)
+      if (intersects(rects[i].r, rects[j].r)) clashes.push(`${rects[i].p}.${rects[i].zn}↔${rects[j].p}.${rects[j].zn}`);
+    const zoneKeysOK = ['1', '2'].every(p => JSON.stringify(Object.keys(zr[p]).sort()) === JSON.stringify([...legal].sort()));
+    chk('L-04', '双方六区矩形两两不重叠（含 hand/tapped）', '12 个矩形无正面积交叠，且每座位恰好只有六个合法区',
+      `区键正确=${zoneKeysOK}；冲突=${clashes.join(',') || '无'}`, zoneKeysOK && clashes.length === 0);
+  }
+  {
+    const rmL = await mkRoom('QA-v1行动済房', '');
+    let sl = await op(rmL.room, rmL.token, '', [{ op: 'init', cards: ['CH-3001'] }, { op: 'draw', n: 1 }]);
+    const cid = sl.zones['1'].hand[0].i;
+    sl = await op(rmL.room, rmL.token, '', [{ op: 'move', ids: [cid], zone: 'field', slot: 'G' }]);
+    sl = await op(rmL.room, rmL.token, '', [{ op: 'move', ids: [cid], zone: 'tapped' }]);
+    const done = sl.zones['1'].tapped.find(c => c.i === cid);
+    chk('L-06', '未行動角色 move→tapped 成功', '卡离开 field，进入 tapped 且 fromSlot=G、r=1',
+      `field含卡=${sl.zones['1'].field.some(c => c.i === cid)}；tapped=${JSON.stringify(done)}`,
+      !!done && !sl.zones['1'].field.some(c => c.i === cid) && done.fromSlot === 'G' && done.slot === 'tapped' && done.r === 1);
+
+    const revBeforeRotate = sl.rev;
+    const rejected = await op(rmL.room, rmL.token, '', [{ op: 'rotate', ids: [cid] }]);
+    const afterRotate = rejected.zones['1'].tapped.find(c => c.i === cid);
+    const warns = (rejected.secret && rejected.secret.warn) || [];
+    chk('L-05', '行動済み区的卡执行 rotate 被拒绝', 'rev 不变、r 保持 1，并返回 secret.warn 指明 rotate 与实例 id',
+      `rev ${revBeforeRotate}→${rejected.rev}；r=${afterRotate && afterRotate.r}；warn=${JSON.stringify(warns)}`,
+      rejected.rev === revBeforeRotate && !!afterRotate && afterRotate.r === 1
+      && warns.some(v => v.op === 'rotate' && Array.isArray(v.ids) && v.ids.includes(cid) && /行動済み/.test(v.msg || '')));
+
+    const warmed = await op(rmL.room, rmL.token, '', [{ op: 'move', ids: [cid], zone: 'field' }]);
+    const back = warmed.zones['1'].field.find(c => c.i === cid);
+    chk('L-07', 'ウォームアップ（tapped→field）按 fromSlot 归位', '回到 G、r=0、fromSlot 清除，tapped 不再含该卡',
+      `field=${JSON.stringify(back)}；tapped=${JSON.stringify(warmed.zones['1'].tapped)}`,
+      !!back && back.slot === 'G' && back.r === 0 && back.fromSlot === undefined
+      && !warmed.zones['1'].tapped.some(c => c.i === cid));
+  }
+  {
+    const rmOld = await mkRoom('QA-side旧房迁移', '');
+    const oldFile = path.join(ROOT, 'server', 'rooms', rmOld.room + '.json');
+    const old = JSON.parse(fs.readFileSync(oldFile, 'utf8'));
+    old.v = 1;
+    old.tokens['1'] = rmOld.token; // 旧 schema 落的是明文，迁移后的首次保存应顺带升级为 hash。
+    old.zones['1'].side = [{ i: 90001, c: 'CH-OLD1', f: false, r: 0 }];
+    old.zones['2'].side = [];
+    old.hist['1'] = [{ z: JSON.parse(JSON.stringify(old.zones)), rv: [], tk: [], s1: 0, s2: 0 }];
+    fs.writeFileSync(oldFile, JSON.stringify(old), 'utf8');
+    const migrated = await srvPostText('op', { room: rmOld.room, token: rmOld.token, pass: '', ops: [{ op: 'see', n: 1, from: 'top' }] });
+    const disk = JSON.parse(fs.readFileSync(oldFile, 'utf8'));
+    const legal = ['deck', 'hand', 'trash', 'exile', 'field', 'tapped'].sort();
+    const stateKeysOK = migrated.json && ['1', '2'].every(p => JSON.stringify(Object.keys(migrated.json.zones[p]).sort()) === JSON.stringify(legal));
+    const diskNoSide = ['1', '2'].every(p => !Object.prototype.hasOwnProperty.call(disk.zones[p], 'side'))
+      && Object.values(disk.hist || {}).flat().every(s => ['1', '2'].every(p => !Object.prototype.hasOwnProperty.call((s.z || {})[p] || {}, 'side')));
+    chk('L-08', 'side 删除后旧房间仍能 load 并迁移', '原含 side 的 v1 房返回干净 JSON；内存/落盘均升 v3 且六区完整、side 消失',
+      `HTTP=${migrated.status} clean=${cleanOK(migrated)} state.v=${migrated.json && migrated.json.v} state六区=${stateKeysOK}；disk.v=${disk.v} disk无side=${diskNoSide}`,
+      migrated.status === 200 && cleanOK(migrated) && migrated.json.v === 3 && stateKeysOK && disk.v === 3 && diskNoSide);
+  }
+
+  /* ---------- X. P0 门禁 / 卡组隔离 / 回填 / 日志 ---------- */
+  section('X · P0 安全、卡组隔离与日志验收');
+  {
+    const rmX = await mkRoom('QA-X验收房', '');
+    const roomCode = curlStatus(`${BASE}/server/rooms/${rmX.room}.json`);
+    const webCode = curlStatus(`${BASE}/web/`);
+    chk('X-01', '房间 JSON 静态下载被封堵且 Web 首页未误伤', 'rooms/<id>.json=403，同时 /web/=200',
+      `rooms=${roomCode}；web=${webCode}`, roomCode === '403' && webCode === '200');
+
+    const gitCode = curlStatus(`${BASE}/.git/config`);
+    const appCode = curlStatus(`${BASE}/web/app.js`);
+    const cardsCode = curlStatus(`${BASE}/web/cards.json`);
+    const apiCode = curlStatus(`${API}?act=list`, 'POST', '{}');
+    chk('X-02', '.git/config 被封堵且白名单资源/API 未误伤', '.git/config=403；app.js/cards.json/POST api.php 均 200',
+      `git=${gitCode}；app=${appCode}；cards=${cardsCode}；api=${apiCode}`,
+      gitCode === '403' && appCode === '200' && cardsCode === '200' && apiCode === '200');
+
+    const jx2 = await srvPost('join', { player: 'X-P2', room: rmX.room, pass: '' });
+    const rawPath = path.join(ROOT, 'server', 'rooms', rmX.room + '.json');
+    const rawTxt = fs.readFileSync(rawPath, 'utf8');
+    const raw = JSON.parse(rawTxt);
+    const h1 = crypto.createHash('sha256').update(rmX.token).digest('hex');
+    const h2 = crypto.createHash('sha256').update(jx2.json.token).digest('hex');
+    chk('X-03', '双方 token 仅以 sha256 形式落盘', 'tokens 等于各自 64 位 hash，房间原文不含两份明文 token',
+      `t1=${raw.tokens['1']}；t2=${raw.tokens['2']}；明文命中=${rawTxt.includes(rmX.token)}/${rawTxt.includes(jx2.json.token)}`,
+      raw.tokens['1'] === h1 && raw.tokens['2'] === h2 && /^[a-f0-9]{64}$/.test(raw.tokens['1'])
+      && /^[a-f0-9]{64}$/.test(raw.tokens['2']) && !rawTxt.includes(rmX.token) && !rawTxt.includes(jx2.json.token));
+
+    const p1Deck = DECK1.slice(0, 8), p2Deck = DECK1.slice(0, 3);
+    await op(rmX.room, rmX.token, '', [{ op: 'init', cards: p1Deck }]);
+    await op(rmX.room, jx2.json.token, '', [{ op: 'init', cards: p2Deck }]);
+    await op(rmX.room, rmX.token, '', [{ op: 'draw', n: 2 }]);
+    let x1 = await state(rmX.room, rmX.token, '');
+    let x2 = await state(rmX.room, jx2.json.token, '');
+    const afterP1 = [x1.zones['1'].deck.length, x1.zones['1'].hand.length, x1.zones['2'].deck.length, x1.zones['2'].hand.length];
+    await op(rmX.room, jx2.json.token, '', [{ op: 'draw', n: 1 }]);
+    x1 = await state(rmX.room, rmX.token, '');
+    x2 = await state(rmX.room, jx2.json.token, '');
+    chk('X-04', '双方不同卡组按座位隔离且抽牌互不干扰', 'P1 8→deck6/hand2；P2 保持3/0，再抽后仅 P2 变2/1',
+      `P1抽后 [P1d,P1h,P2d,P2h]=${JSON.stringify(afterP1)}；P2抽后 P1=${x1.zones['1'].deck.length}/${x1.zones['1'].hand.length} P2=${x2.zones['2'].deck.length}/${x2.zones['2'].hand.length}`,
+      JSON.stringify(afterP1) === JSON.stringify([6, 2, 3, 0])
+      && x1.zones['1'].deck.length === 6 && x1.zones['1'].hand.length === 2
+      && x2.zones['2'].deck.length === 2 && x2.zones['2'].hand.length === 1);
+
+    const bx = await boot({});
+    bx.window.eval(`me={seat:'1',token:'${rmX.token}',room:'${rmX.room}',pass:''}; setDeck([]); deckBackfillKey=''; needFullSync=true; $('#lobby').hidden=true; $('#tableScreen').hidden=false; startPolling();`);
+    await sleep(1000);
+    const backfillCount = Array.from(bx.window.document.querySelectorAll('#deckList .dtile .dcnt'))
+      .reduce((n, el) => n + Number((el.textContent.match(/\d+/) || [0])[0]), 0);
+    const roomDeckCount = (await state(rmX.room, rmX.token, '')).zones['1'].deck.length;
+    const statsTotal = Number(((bx.window.document.querySelector('#stats b') || {}).textContent) || -1);
+    chk('X-05', '进入房间后构筑器从自己座位牌堆回填', '#deckList 汇总张数与房间 deck 张数一致，stats 总数同步',
+      `deckList=${backfillCount}；stats=${statsTotal}；room.deck=${roomDeckCount}`,
+      roomDeckCount > 0 && backfillCount === roomDeckCount && statsTotal === roomDeckCount);
+    bx.dom.window.close();
+  }
+  {
+    const rmSolo = await mkRoom('QA-X单人装载房', '');
+    const soloCards = ['CH-4001', 'CH-4002'];
+    let solo = await op(rmSolo.room, rmSolo.token, '', [{ op: 'init', cards: soloCards, dstSeat: '2' }]);
+    const soloOK = solo.zones['2'].deck.length === soloCards.length && /P2 装载卡组/.test((solo.log || []).slice(-1)[0].m || '');
+    const soloP2 = await srvPost('join', { player: 'X-占用2P', room: rmSolo.room, pass: '' });
+    const before = (await state(rmSolo.room, rmSolo.token, '')).zones['2'].deck.length;
+    const denied = await op(rmSolo.room, rmSolo.token, '', [{ op: 'init', cards: ['CH-4991', 'CH-4992', 'CH-4993', 'CH-4994', 'CH-4995'], dstSeat: '2' }]);
+    const deniedLog = (denied.log || []).slice(-1)[0] || {};
+    chk('X-06', '单人可给 2P 装卡组，双人时拒绝覆盖对方座位', '空 2P 成功装 2 张；2P 入座后 P1 再装被拒且原 2 张不变',
+      `单人成功=${soloOK}；join seat=${soloP2.json && soloP2.json.seat}；deck ${before}→${denied.zones['2'].deck.length}；log=${deniedLog.m}`,
+      soloOK && soloP2.json && soloP2.json.seat === '2' && before === 2 && denied.zones['2'].deck.length === 2
+      && /座位 2 已被占用，无法装载/.test(deniedLog.m || ''));
+  }
+  {
+    const css = fs.readFileSync(path.join(ROOT, 'web', 'style.css'), 'utf8');
+    // 为什么用「最后一个声明了 position:fixed 的 #logPanel 块」而不是最后一个 #logPanel 块：
+    // style.css 尾部媒体查询里还有一条 `#logPanel{width:216px}` 的窄屏覆盖，它没有 position/right/top/bottom，
+    // 若按出现顺序取最后一块会把窄屏覆盖误当成桌面规则，导致断言恒红。桌面基线规则必然带 position:fixed。
+    const blocks = Array.from(css.matchAll(/#logPanel\s*\{([^}]*)\}/g)).map(m => m[1]);
+    const desktop = blocks.filter(t => /position\s*:\s*fixed/.test(t)).pop() || '';
+    const prop = n => { const m = new RegExp('(?:^|;)\\s*' + n + '\\s*:\\s*([^;]+)').exec(desktop); return m ? m[1].trim() : ''; };
+    const lp = w.document.querySelector('#logPanel');
+    const defaultOpen = !!lp && !lp.hidden && w.localStorage.getItem('lycee_log_open') === null;
+    const rightRail = prop('position') === 'fixed' && prop('left') === 'auto' && prop('right') === '8px'
+      && prop('top') === '52px' && prop('bottom') === '8px' && prop('width') === '280px';
+    // 让位与还原：#tableWrap 必须真的把宽度让出来（否则桌面右段被面板压住），且收起时靠 :has() 整宽还原
+    // 同 #logPanel：style.css 里 #tableWrap 有多条（基础规则 / 桌面让位 / 窄屏覆盖），
+    // 只有「存在一条 296px 让位规则」才说明桌面真的让位，逐块扫描而不是取第一块或最后一块
+    const wrapBlocks = Array.from(css.matchAll(/#tableWrap\s*\{([^}]*)\}/g)).map(m => m[1]);
+    const givesWay = wrapBlocks.some(t => /width\s*:\s*calc\(100%\s*-\s*296px\)/.test(t) && /padding-right\s*:\s*296px/.test(t));
+    const restores = /#tableScreen:has\(#logPanel\[hidden\]\)\s*#tableWrap\s*\{[^}]*width\s*:\s*100%/.test(css);
+    chk('X-07', '日志面板默认可见且固定在视口右侧', '默认无 hidden/localStorage 覆盖；CSS 为 fixed + right:8px + 280px 右栏；#tableWrap 让位且收起可还原',
+      `默认展开=${defaultOpen}；CSS position=${prop('position')} left=${prop('left')} right=${prop('right')} top=${prop('top')} bottom=${prop('bottom')} width=${prop('width')}；让位=${givesWay}；还原=${restores}`,
+      defaultOpen && rightRail && givesWay && restores);
   }
 
   /* ---------- F. N1 修复确认 ---------- */
@@ -1373,7 +1567,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const maxMs = Math.max(...perfRows.map(r => parseFloat(r.match(/([\d.]+)ms/)[1])));
   chk('E-01', '9728 卡过滤性能 <50ms', '最坏 <50ms', perfRows.join(' ｜ ') + ` → 最坏 ${rnd(maxMs)}ms`, maxMs < 50);
 
-  const tBuild = w.eval(`(()=>{const t0=performance.now(); deck=[]; for(let i=0;i<60;i++) deck.push('${c1}'); deckChanged(); return performance.now()-t0;})()`);
+  const tBuild = w.eval(`(()=>{const t0=performance.now(); setDeck(Array(60).fill('${c1}')); deckChanged(); return performance.now()-t0;})()`);
   chk('E-02', '装 60 张卡组渲染耗时', '无明显卡顿（<500ms）', `${rnd(tBuild)}ms`, tBuild < 500);
 
   // 请求失败 → 前端不崩溃 + 断线恢复
@@ -1452,10 +1646,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     }
     chk('D-01', '回归：桌面卡拖拽 handler 挂载', 'pointerdown/up 已绑定（代码+实测 attachDrag）',
       `桌面 .cardimg ${dragImgs.length} 个，均含拖拽画布`, dragImgs.length > 0);
-    const rot = w.eval('(()=>{ S.zones["1"].field.push({i:9001,c:window.__c1,f:true,x:600,y:700,r:1}); renderTable(); const im=Array.from(document.querySelectorAll("#table .cardimg")).find(x=>x.dataset.cardid==="9001"); return {rot:im.className, tf:im.style.transform, badge:!!document.querySelector(".rotate-badge")}; })()');
-    chk('D-02', '回归：横置（rotate 90° + ⟳ 徽标）', 'im 含 rotated + transform rotate(90deg) + 徽标',
-      `class=${rot.rot} transform=${rot.tf} 徽标=${rot.badge}`,
-      /rotated/.test(rot.rot) && /rotate\(90deg\)/.test(rot.tf) && rot.badge);
+    const rot = w.eval('(()=>{ S.zones["1"].field.push({i:9001,c:window.__c1,f:true,slot:"I",layer:"char",r:1}); renderTable(); const im=Array.from(document.querySelectorAll("#table .cardimg")).find(x=>x.dataset.cardid==="9001"); const b=document.querySelector(".badge-sideways"); return {rot:im.className, tf:im.style.transform, badge:b&&b.textContent}; })()');
+    chk('D-02', '回归：手动横向き（rotate 90° +「横」角标）', '卡图 rotated + rotate(90deg)，并有 badge-sideways「横」',
+      `class=${rot.rot} transform=${rot.tf} 角标=${rot.badge}`,
+      /rotated/.test(rot.rot) && /rotate\(90deg\)/.test(rot.tf) && rot.badge === '横');
     const fd = w.eval('(()=>{ const im=Array.from(document.querySelectorAll("#table .cardimg")).find(x=>x.classList.contains("facedown")); return {cls:im.className, src:im.getAttribute("src").slice(0,20)}; })()');
     chk('D-03', '回归：翻面（盖伏显卡背 data-uri）', 'class 含 facedown，src 为卡背', `${JSON.stringify(fd)}`, /facedown/.test(fd.cls) && /data:image\/svg/.test(fd.src));
     chk('D-04', '回归：看顶/底 see 私密入口存在', 'pileMenu 含「查看卡组顶/底」分支',

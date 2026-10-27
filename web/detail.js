@@ -216,9 +216,9 @@
   let openEvent = null;                                // 触发本次打开的那个 click（供外部点击关闭排除）
   document.addEventListener('click', e => {
     if (Date.now() < suppressClickUntil) return;   // 拖拽派生的 click：忽略，不弹面板
-    // 卡组 tile（deckTile，仅有 hover tip，无左键动作）
-    const dt = e.target.closest('.dtile');
-    if (dt) { const cid = cidFromEl(dt); if (cid) { open(cid, at(e)); openEvent = e; } return; }
+    // ⚠️ D4：构筑器右侧「我的卡组」网格 .dtile 已**不再**弹详情。
+    // 原先它在捕获阶段（早于 .dtile 自身的 handler，app.js 里挡不住）无条件 open()，
+    // 单击卡组格子就会弹出一块常驻面板，正好压住正在看的卡组。卡组格子只保留右键删除。
     // 桌面卡
     const ci = e.target.closest('.cardimg');
     if (ci) { handleTableCard(ci, e); openEvent = e; return; }
@@ -252,7 +252,7 @@
       const z = S.zones[p]; if (!z) continue;
       // 'tapped' 必须显式列出（它不在服务端 ZONES 常量里）：漏了会让点击横置区卡片取不到卡号，
       // 只能显示卡背而非详情（详情面板是权威唯一救兵，务必保持全区域可达）
-      for (const zn of ['hand', 'field', 'trash', 'exile', 'deck', 'side', 'tapped']) {
+      for (const zn of ['hand', 'field', 'trash', 'exile', 'deck', 'tapped']) {
         const arr = z[zn]; if (!arr) continue;
         for (const c of arr) if (String(c.i) === String(i)) return c.c;
       }

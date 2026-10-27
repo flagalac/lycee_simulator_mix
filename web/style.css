@@ -47,17 +47,26 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 .creator .col{flex:1;display:flex;flex-direction:column;min-width:0}
 .searchbar{display:flex;gap:6px;margin-bottom:6px;flex-wrap:wrap}
 .cardlist{flex:1;overflow:auto;background:var(--panel2);border:1px solid var(--line);border-radius:8px}
-.crow{display:flex;gap:8px;align-items:center;padding:4px 8px;border-bottom:1px solid #2c313c;cursor:pointer;font-size:13px}
+/* 列表行改 CSS Grid 固定列：整表上下对齐，卡名再长也不挤后面的数值列（根因 4） */
+.crow{position:relative;display:grid;
+  grid-template-columns:30px 84px minmax(0,1fr) 44px 96px 44px 88px;
+  align-items:center;gap:8px;
+  padding:4px 8px;border-bottom:1px solid #2c313c;cursor:pointer;font-size:13px}
 .crow:hover{background:#2f3542}
 .crow img{width:30px;height:42px;object-fit:cover;border-radius:3px;flex:none}
 .crow .cid{color:var(--acc2);font-family:monospace;font-size:12px;width:84px;flex:none}
-.crow .attrs{margin-left:auto;display:flex;gap:3px;align-items:center}
+/* 卡名格：min-width:0 + 截断点号，否则超长卡名会顶开 1fr 轨道，后面的列起点跟着漂 */
+.crow .cname{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* 属性图标格定宽：不再 margin-left:auto 与 .vcount 抢空间（根因 1）；多属性时截断而非撑破 */
+.crow .attrs{margin-left:0;display:flex;gap:3px;align-items:center;overflow:hidden}
 .attr{width:16px;height:16px;border-radius:50%;display:inline-block;border:1px solid #0008}
 .a-Star{background:#8f8f9c}.a-Snow{background:#5aa7e8}.a-Moon{background:#e8c84e}.a-Flower{background:#e86a9a}.a-Sky{background:#7ecbe0}.a-Sun{background:#e8793f}
 /* 官方属性图标 (雪月花宙日) 优先于色块 */
 .crow .ai{width:17px;height:17px;object-fit:contain;flex:none;background:#0000;border-radius:0}
 .pvp{font-family:monospace;font-size:11px;color:var(--tx2);background:#0004;border-radius:4px;padding:0 4px;letter-spacing:-.3px}
 .pvp::before{content:'AP/DP/SP ';font-size:9px;opacity:.6}
+/* EV/IT/AR 无数值时的占位：列必须在，值可以淡（根因 2） */
+.pvp-na{opacity:.35}
 /* 卡组: 大卡图 × 数量 网格 */
 #deckList,#deckList2{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:8px;padding:8px;align-content:start}
 #deckList .dtile,#deckList2 .dtile{position:relative;line-height:0}
@@ -151,11 +160,19 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 /* 近似 / 变体 标记 */
 .neartag{display:inline-block;font-size:10px;color:#fff;background:#b06bd6;border-radius:6px;padding:0 5px;margin-left:4px;flex:none}
 .vtag{display:inline-block;font-size:10px;color:var(--tx2);background:#0006;border-radius:6px;padding:0 5px;margin-left:4px;flex:none}
-.vcount{margin-left:auto;font-size:11px;color:var(--acc2)}
-.crow.vrow{padding-left:28px;background:#222834}
+/* 行尾操作区：展开按钮 / 变体计数 / 近似·变体标签统一进最后一格，定宽右对齐（根因 5） */
+.crow .cextra{display:flex;justify-content:flex-end;align-items:center;gap:4px;min-width:0;overflow:hidden}
+.crow .vcount{margin-left:0;width:88px;text-align:right;font-size:11px;color:var(--acc2)}
+/* 与展开按钮同格时允许让位收缩：88px 是「独占整格」的上限，不是硬宽（否则尾部会溢出到行外） */
+.crow .cextra .vcount{flex:0 1 88px;min-width:0;white-space:nowrap;overflow:hidden}
+.crow.vrow{padding-left:8px;background:#222834}   /* 与主键行同 padding，缩进只体现在首列标记上（根因 3） */
 .crow.vrow:hover{background:#2f3542}
+/* 变体行的层级标记：占首列前沿的 padding 带。做成 grid 项目会占掉 30px 首列把缩略图顶走，
+   主行与变体行首列必须同 x，故绝对定位、不参与 grid 排列 */
+.crow .vindent{position:absolute;left:1px;top:50%;transform:translateY(-50%);
+  width:4px;height:24px;border-radius:2px;background:var(--acc2);opacity:.55}
 .addbtn{margin-left:8px;font-size:11px;padding:1px 8px;flex:none}
-.expbtn{margin-left:auto;font-size:12px;line-height:1;padding:1px 7px;flex:none}
+.expbtn{margin-left:0;font-size:12px;line-height:1;padding:1px 7px;flex:none}
 /* 导入导出弹窗 */
 .decko{width:100%;min-height:140px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;color:var(--tx);font-family:monospace;font-size:13px;padding:8px;resize:vertical}
 .impmsg{margin-top:8px;font-size:12px;min-height:18px}
@@ -221,3 +238,86 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 @media (max-width:900px){
   .cardlist.gmv{grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:6px;padding:6px}
 }
+
+/* ═══════════ §13 对战日志面板：默认展开 + 右侧竖栏 ═══════════
+   持久化约定：localStorage['lycee_log_open']，缺省即展开（= 'true'）。
+   键的读写在 app.js 侧（本文件只约定默认态为展开，故 index.html 上去掉了 hidden）。
+   原规则是 left:10px;bottom:10px;width:360px;max-height:34vh —— 正好压住 1P 手牌区。
+   改为右侧通栏后必须显式复位三处，否则旧值会与新值打架：
+     · left:auto    —— 否则 left+right 同时成立时左值参与定位，面板贴左
+     · max-height:none —— 否则 top/bottom 拉伸出的高度被 34vh 截断，通栏失效
+     · overflow:hidden —— 滚动交给 #logContent，面板自身不滚（标题行才不会被滚走） */
+#logPanel{position:fixed;left:auto;right:8px;top:52px;bottom:8px;width:280px;max-height:none;
+  display:flex;flex-direction:column;overflow:hidden;padding:8px;z-index:50;font-size:12px;
+  background:rgba(12,15,20,.88);border:1px solid var(--line);border-radius:10px;
+  box-shadow:0 6px 24px #000a}
+/* flex:1 + min-height:0 是「父级定高、子级滚动」的必备组合：
+   少了 min-height:0，flex 子项会以内容高度撑破父容器，overflow:auto 永远不触发 */
+#logContent{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+/* 日志行由 app.js 直接吐 <div>；只补间距与换行，不动 .tg 的既有配色 */
+#logContent>div{margin:0 0 5px;line-height:1.55;word-break:break-word}
+
+/* 桌面让位：#table 是 position:absolute，其包含块是 #tableWrap 的「padding box」，
+   也就是说 padding-right 对绝对定位的 #table 完全无效 —— 只写 padding 的话，
+   app.js 的 fit() 读 clientWidth（=padding box，含 padding）算出的缩放与 50% 居中
+   依旧按整宽计算，桌面右段仍会滑到日志面板底下。
+   故两件套：padding-right 满足契约并给后来可能新增的流式内容留位，
+   width:calc(100% - 296px) 才是真正让 clientWidth 变小、使 fit() 算出正确 s 的那一条。
+   （296 = 日志 280 + 右边距 8 + 间隙 8；border-box 下 padding 吃进 width，不会二次扣减） */
+#tableWrap{width:calc(100% - 296px);padding-right:296px}
+/* 收起日志时把整宽还给桌面。用 :has() 做到「不动 JS」也能跟随 #btnLog 切换：
+   不支持 :has() 的旧浏览器会整条丢弃，退化成「始终留白」——安全方向，不会遮挡 */
+#tableScreen:has(#logPanel[hidden]) #tableWrap{width:100%;padding-right:0}
+
+/* 顶栏是 flex-wrap:wrap，窄屏会折成两行越过 52px，而 #logPanel 是 fixed 定位、感知不到顶栏实际高度。
+   把顶栏抬到 52（>日志 50，<#peekPanel 55 / #modal 60）：万一重叠，也保证按钮优先可点 */
+#topbar{position:relative;z-index:52}
+
+/* ═══════════ 卡组 / 墓地区快捷条（.pile-actions / .pile-btn）═══════════
+   容器横排在区标签（.zlabel top:2px，约占到 17px）下方，故 top:18px；
+   父级（.zone / .slot-cell 等）可能整体关了指针事件，容器自己保持 none 只让按钮恢复 auto，
+   避免整条透明底挡住底下的叠堆拖拽与右键 */
+.pile-actions{position:absolute;left:6px;right:6px;top:18px;z-index:40;
+  display:flex;flex-direction:row;flex-wrap:nowrap;align-items:center;gap:4px;
+  pointer-events:none;overflow:visible}
+/* 按钮 ~28×20：比顶栏按钮小一号，弱边框不抢桌布视觉；pointer-events:auto 是必须的
+   （父容器关了指针事件），cursor:pointer 让「可点」这件事一眼可见 */
+.pile-btn{min-width:28px;height:20px;padding:0 5px;margin:0;
+  display:inline-flex;align-items:center;justify-content:center;
+  font-size:11px;line-height:1;white-space:nowrap;
+  color:var(--tx2);background:rgba(27,34,43,.92);
+  border:1px solid var(--line);border-radius:5px;
+  pointer-events:auto;cursor:pointer;user-select:none}
+.pile-btn:hover{color:var(--tx);background:var(--panel2);border-color:var(--acc2)}
+.pile-btn:active{transform:translateY(1px)}
+/* 空堆（如 0 张墓地的「洗」）给禁用态而非隐藏，保持按钮位置稳定、不跳版 */
+.pile-btn:disabled{opacity:.4;color:var(--tx2);border-color:var(--line);cursor:not-allowed}
+.pile-btn:disabled:hover{background:rgba(27,34,43,.92);border-color:var(--line)}
+
+/* ═══════════ 角标：行動済み / 横向き（两者必须一眼可分）═══════════
+   定位与既有 .marker-badge 同族：absolute + pointer-events:none（不挡拖拽）。
+   right/top 只是缺省落点（右上角标），app.js 若内联 left/top，ltr 下 right 会被忽略。 */
+/* 行動済み＝规则状态（支付 [T] / 攻击，官方 499-506）：实心强调色 + 描边，最醒目 */
+.badge-done{position:absolute;right:2px;top:2px;z-index:31;pointer-events:none;
+  padding:0 5px;border-radius:4px;border:1px solid #0009;
+  background:var(--acc);color:#fff;font-size:11px;font-weight:700;line-height:1.5;
+  white-space:nowrap;box-shadow:0 0 0 1px rgba(232,84,63,.45),0 2px 6px #000a}
+/* 横向き＝纯摆放方式（官方 144-145：横着放不代表行動済み，角度不精确也不违规）。
+   故刻意做成「描边虚线 + 灰字 + 半透明」：无填充、不加粗，比 .badge-done 明显更弱 */
+.badge-sideways{position:absolute;right:2px;top:2px;z-index:31;pointer-events:none;
+  padding:0 3px;border-radius:4px;border:1px dashed var(--line);background:transparent;
+  color:var(--tx2);opacity:.55;font-size:10px;font-weight:400;line-height:1.45;
+  white-space:nowrap;box-shadow:none}
+
+/* 窄屏（≈900px 以下）日志占比过大，等比收窄并同步放宽桌面让位 */
+@media (max-width:900px){
+  #logPanel{width:216px}
+  #tableWrap{width:calc(100% - 232px);padding-right:232px}
+  #tableScreen:has(#logPanel[hidden]) #tableWrap{width:100%;padding-right:0}
+}
+
+/* ── 日志面板展开时，看牌浮窗让位 ──────────────────────────────
+   日志默认展开且占右侧 280+16px，#peekPanel 原本贴 right:16px 会压住它右下角
+   （peek z55 > 日志 z50，表现为 peek 盖住日志而非相反）。
+   用 :has() 而非 JS 控制，避免收起日志后留下永久空白。 */
+#tableScreen:has(#logPanel:not([hidden])) #peekPanel { right: 304px; }

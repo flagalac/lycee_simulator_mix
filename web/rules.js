@@ -97,7 +97,7 @@
       parts.push('h' + p + ':' + hand.length + ':' + hand.map(c => c.i).join(','));
       parts.push('f' + p + ':' + field.length + ':' +
         field.map(c => `${c.i},${c.x || 0},${c.y || 0},${c.f ? 1 : 0}${c.r ? 1 : 0}`).join(','));
-      for (const zn of ['trash', 'exile', 'deck', 'side']) parts.push(zn[0] + p + ((z[zn] || []).length));
+      for (const zn of ['trash', 'exile', 'deck', 'tapped']) parts.push(zn[0] + p + ((z[zn] || []).length));
     }
     return parts.join('|');
   }
@@ -185,7 +185,7 @@
     for (const p of ['1', '2']) {
       const z = S.zones && S.zones[p]; if (!z) continue;
       // 'tapped' 必须显式列出：它不在服务端的 ZONES 常量里，漏掉会导致横置卡查不到本体
-      for (const zn of ['hand', 'field', 'trash', 'exile', 'deck', 'side', 'tapped']) {
+      for (const zn of ['hand', 'field', 'trash', 'exile', 'deck', 'tapped']) {
         const arr = z[zn]; if (!arr) continue;
         for (const c of arr) if (String(c.i) === String(cardid)) return { seat: p, zone: zn, c };
       }
@@ -260,7 +260,7 @@
     });
   }
 
-  // 一键整理：把场地卡按属性序排进官方 6 格位（G/H/I 前卫优先），排不下的移入侧边区
+  // 一键整理：把场地卡按属性序排进官方 6 格位（G/H/I 前卫优先），排不下的**退回手牌**
   // 为什么必须发 slot 而不能再发 x/y：服务端 migrateZones 已把旧的自由坐标丢掉，field 的唯一排布
   // 依据是 slot；只带 x/y 的 move 会落到 slotFromXY 兜底分支，等于随机上岗。
   function doSort() {
@@ -295,9 +295,10 @@
       if (layer === 'char') slot = SLOTS6.find(s => !takenChar.has(s));
       else if (layer === 'area') slot = SLOTS6.find(s => !takenArea.has(s));
       else slot = SLOTS6[otherIdx++ % SLOTS6.length];     // 事件卡不占层，轮流贴到各格
-      if (!slot) {                                        // 该层 6 格排满 → 侧边区
+      if (!slot) {                                        // 该层 6 格排满 → 退回手牌
+        // D1：side 区已彻底删除。溢出绝不能破棄（会平白损失一张卡），回手牌是最不破坏局面的选择
         overflow++; slotOf[c.i] = null;
-        ops.push({ op: 'move', ids: [c.i], zone: 'side' });
+        ops.push({ op: 'move', ids: [c.i], zone: 'hand' });
         continue;
       }
       if (layer === 'char') takenChar.add(slot); else if (layer === 'area') takenArea.add(slot);
@@ -308,7 +309,7 @@
     if (!ops.length) { alert('你的场地上没有需要整理的卡'); return; }
     const tip = overflow
       ? `按 6 格整理（属性序 Star→Snow→Moon→Flower→Sky→Sun，前卫 G/H/I 优先）：\n` +
-        `${ops.length - overflow} 张移入对应格位，超出的 ${overflow} 张将移入侧边区` +
+        `${ops.length - overflow} 张移入对应格位，超出的 ${overflow} 张将退回手牌` +
         `（角色离开场地时，它装备的道具按规则一并破棄）。是否执行？`
       : `按 6 格整理（属性序 Star→Snow→Moon→Flower→Sky→Sun，前卫 G/H/I 优先），将发送 ${ops.length} 个移动操作。是否执行？`;
     if (!confirm(tip)) return;

@@ -9,18 +9,23 @@ const SLOTS = ['G','H','I','J','K','L'];
 // col: 0=左 1=中 2=右；row: 0=AF(前卫) 1=DF(后卫)。镜像只在 slotRect 里翻转一次，别处不再处理
 const SLOT_POS   = { G:[0,0], H:[1,0], I:[2,0], J:[0,1], K:[1,1], L:[2,1] };
 const SLOT_LABEL = { G:'前·左', H:'前·中', I:'前·右', J:'后·左', K:'后·中', L:'后·右' };
-const CELL_W = 200, CELL_H = 172, CELL_GAP = 24;
+const CELL_W = 224, CELL_H = 170, CELL_GAP = 24;   // 3*224+2*24=720 填满 field；2*170+24=364 在 420 内居中
 
 // ── zone layout (2P top / 1P bottom) ──────────────────────────
-// 横置区插在右侧竖栏的空白带：2P 312–444 / 1P 456–588，与手牌、四堆纵向均不重叠（总高 900）
-const PILES = ['deck','trash','exile','side'];
+// 严格点对称：ZR['2'] 的每个矩形都是 ZR['1'] 的点对称（x' = 1600-x-w, y' = 900-y-h）。
+// 于是 1P 的卡组/墓地在格子右边、2P 的在格子左边 —— 各自视角下都在「自己的右手边」。
+const PILES = ['deck','trash','exile'];   // D1：side 已彻底删除（新几何下桌面放不下第 4 个堆）
 const ZR = {
-  '2': { deck:[1120,30,100,140], trash:[1240,30,100,140], exile:[1360,30,100,140], side:[1480,30,100,140],
-         hand:[1120,190,460,110], tapped:[1120,312,460,132], field:[20,10,1080,420] },
-  '1': { deck:[1120,730,100,140], trash:[1240,730,100,140], exile:[1360,730,100,140], side:[1480,730,100,140],
-         hand:[1120,600,460,110], tapped:[1120,456,460,132], field:[20,470,1080,420] },
+  '2': { tapped:[20,28,400,132],   hand:[20,170,400,110],
+         deck:[296,290,124,140],   trash:[160,290,124,140],  exile:[24,290,124,140],
+         field:[440,10,720,420] },
+  '1': { deck:[1180,470,124,140],  trash:[1316,470,124,140], exile:[1452,470,124,140],
+         hand:[1180,620,400,110],  tapped:[1180,740,400,132],
+         field:[440,470,720,420] },
 };
-const ZNAME = {deck:'卡组',trash:'墓地',exile:'除外',side:'侧边',hand:'手牌',field:'场地',tapped:'横置'};
+// tapped 的显示名改「行動済み」：规则上它是「行動済み状態」（规则 499-506），
+// 与「横向き」（规则 144-145，纯物理摆放）是两件事，混用会让玩家以为横放就等于已行动
+const ZNAME = {deck:'卡组',trash:'墓地',exile:'除外',hand:'手牌',field:'场地',tapped:'行動済み'};
 // 卡号前缀 → 层级（与服务端 cardLayer 同规则）；前端只用于渲染与菜单分流，不用于裁决放置
 const layerOf = cid => ({CH:'char', AR:'area', IT:'item'}[String(cid||'').slice(0,2).toUpperCase()] || 'other');
 
@@ -54,7 +59,13 @@ let S = null;                         // latest state
 let polling = null;
 let netFail = 0, netFlagged = false;   // 轮询连续失败次数 / 是否已显示中断标记
 let needFullSync = true;               // 置位时下一次 state 请求强制 rev=0 全量
-let deck = [];                        // builder current deck (array of cid)
+// 双份「当前卡组」按座位隔离（§14.3）：此前只有一份 deck，双人演练时两边看到同一份，
+// 且它从不从房间回填 —— 于是「牌堆有卡但构筑器卡组是空的」。localStorage 模板库仍共享（合理）。
+const deckBySeat = { '1': [], '2': [] };
+const myDeck = () => deckBySeat[mySeat()];
+const setDeck = list => { deckBySeat[mySeat()] = Array.isArray(list) ? list : []; };
+// 已回填过的「房间+座位」：避免用户刻意清空卡组后又被每次渲染填回来
+let deckBackfillKey = '';
 let qPage = 0, qPage2 = 0;
 let drag = null;                      // {ids, ox, oy, ghost}
 let selected = new Set();
@@ -204,7 +215,7 @@ function errReason(j) {
 }
 // 空桌面 state：用于「房间自创建后无任何 op（rev=0）」的重连场景
 function emptyZones() {
-  return { deck: [], hand: [], trash: [], exile: [], side: [], field: [], tapped: [] };
+  return { deck: [], hand: [], trash: [], exile: [], field: [], tapped: [] };
 }
 // 大厅顶部提示条：上次没打完的对局可一键回到桌面
 function showSessionBar(s) {
@@ -333,11 +344,11 @@ function deckStats(list) {
   return st;
 }
 function renderStats(el) {
-  const s = deckStats(deck);
+  const s = deckStats(myDeck());
   const maxa = Math.max(1,...ATTRS.map(a=>s.attr[a]));
   // cost 曲线: 1..5, 6+（费用 = 卡 cost 数组长度）
   const cb=[0,0,0,0,0,0];
-  for (const cid of deck){ const c=CARDS[cid]; const L=c&&c.cost?c.cost.length:0; if(L) cb[Math.min(L,6)-1]++; }
+  for (const cid of myDeck()){ const c=CARDS[cid]; const L=c&&c.cost?c.cost.length:0; if(L) cb[Math.min(L,6)-1]++; }
   const maxb=Math.max(1,...cb);
   const curve=`<div class="costcurve">`+
     cb.map((v,i)=>`<div class="ccol"><span class="cval">${v}</span><span class="cbar" style="height:${Math.round(v/maxb*56)}px;background:var(--acc2)"></span><span class="clab">${i<5?i+1:'6+'}</span></div>`).join('')+
@@ -432,17 +443,24 @@ function foldVariants(list, on){
   });
 }
 
-function cardRow([cid,c], onclick, extra='') {
+// 行结构 = 7 个 grid 单元：缩略图 | 卡号 | 卡名 | 属性 | AP/DP/SP | EX | 行尾操作
+// extra 只能给最后一格（.cextra），不能拼在行尾任意位置，否则尾部宽度逐行不同（根因 5）
+function cardRow([cid,c], onclick, extra='', variant=false) {
   const d = document.createElement('div'); d.className='crow';
   // CDN 失败 -> 本地导出图 -> 占位卡背, 三级降级
   const local = `cards/${encodeURIComponent(cid)}.jpg`;
-  const pvp = (c.t==='CH' && c.ap!=null) ? `<span class="pvp">${c.ap}/${c.dp}/${c.sp}</span>` : '';
+  // EV/IT/AR 没有数值也要占位：少一列会让 EX/操作区整行左移（根因 2）
+  const pvp = (c.t==='CH' && c.ap!=null)
+    ? `<span class="pvp">${c.ap}/${c.dp}/${c.sp}</span>`
+    : `<span class="pvp pvp-na">—/—/—</span>`;
+  // 变体行的缩进改由首列前沿的 .vindent 标记表示（CSS 里绝对定位），不再用 padding-left 整体偏移（根因 3）
   d.innerHTML =
-    `<img loading="lazy" src="${img(cid)}" data-local="${local}" onerror="if(!this.dataset.fb){this.dataset.fb=1;this.src=this.dataset.local;}else{this.src='${back}';}">
+    `${variant?'<span class="vindent"></span>':''}
+    <img loading="lazy" src="${img(cid)}" data-local="${local}" onerror="if(!this.dataset.fb){this.dataset.fb=1;this.src=this.dataset.local;}else{this.src='${back}';}">
     <span class="cid">${cid}${c.k?'✦':''}</span><span class="cname">${esc(c.n)}</span>
-    <span class="attrs">${(c.a||[]).map(a=>`<img class="ai" src="${attrIcon(a)}" title="${a}">`).join('')}${pvp}<span class="tg">EX${c.ex}</span></span>${extra}`;
+    <span class="attrs">${(c.a||[]).map(a=>`<img class="ai" src="${attrIcon(a)}" title="${a}">`).join('')}</span>${pvp}<span class="tg">EX${c.ex}</span><span class="cextra">${extra}</span>`;
   d.onclick = onclick;                              // 点击行 = 加入卡组（hover 不干扰）
-  d.onmouseenter = e => showCardTip(cid, e);         // hover 出详情 tip（与 deckTile 一致）
+  d.onmouseenter = e => showCardTip(cid, e);         // 左侧列表行 hover 出详情 tip（D4 只删了卡组网格的）
   d.onmousemove  = e => moveCardTip(e);
   d.onmouseleave = hideCardTip;
   return d;
@@ -466,7 +484,7 @@ function renderCardList(el, page, groups, add, opts) {
       };
       el.appendChild(row);
       if (expanded) for (const ve of g.variants) {
-        const vrow = cardRow(ve, ()=>add(ve[0]), `<span class="vtag">变体</span>`+nearTag(opts, ve[0]));
+        const vrow = cardRow(ve, ()=>add(ve[0]), `<span class="vtag">变体</span>`+nearTag(opts, ve[0]), true);
         vrow.classList.add('vrow'); el.appendChild(vrow);
       }
     }
@@ -474,27 +492,27 @@ function renderCardList(el, page, groups, add, opts) {
   return p; // 实际生效的页码（已 clamp），供调用方回写
 }
 function nearTag(opts, cid){ return (opts&&opts.nearSet&&opts.nearSet.has(cid))?' <span class="neartag">近似</span>':''; }
-function addToDeck(cid) { if (deck.length>=99) return; deck.push(cid); deckChanged(); }
-function removeFromDeck(idx) { deck.splice(idx,1); deckChanged(); }
+function addToDeck(cid) { const d = myDeck(); if (d.length>=99) return; d.push(cid); deckChanged(); }
+function removeFromDeck(idx) { myDeck().splice(idx,1); deckChanged(); }
 /* ── 卡组以「大卡图 × 数量」网格呈现; 悬停出卡名/编号/大图/效果 ── */
 function deckTile(cid, cnt) {
   const d = document.createElement('div'); d.className='dtile';
   d.innerHTML =
     `<img loading="lazy" src="${img(cid)}" data-local="cards/${encodeURIComponent(cid)}.jpg" onerror="if(!this.dataset.fb){this.dataset.fb=1;this.src=this.dataset.local;}else{this.src='${back}';}">
      <span class="dcnt">×${cnt}</span>`;
-  d.onmouseenter = e => showCardTip(cid, e);
-  d.onmousemove  = e => moveCardTip(e);
-  d.onmouseleave = hideCardTip;
+  // D4：卡组网格不再弹大图浮窗 —— 原来 hover 就弹出 #cardTip 并一直杵在右半屏挡视线
+  // （DOM 结构 / .dcnt 计数一律不动：gallery.js 的 deckCounts() 与 extras.js 的右键菜单都反读它）
   d.oncontextmenu = ev => { ev.preventDefault();
-    const idxs = deck.map((x,j)=>x===cid?j:-1).filter(j=>j>=0);
+    const idxs = myDeck().map((x,j)=>x===cid?j:-1).filter(j=>j>=0);
     removeFromDeck(idxs[idxs.length-1]); hideCardTip(); };
   return d;
 }
 function deckChanged() {
   renderStats($('#stats')); renderStats($('#stats2'));
-  const cnt={}; deck.forEach(c=>cnt[c]=(cnt[c]||0)+1);
+  const d = myDeck();
+  const cnt={}; d.forEach(c=>cnt[c]=(cnt[c]||0)+1);
   const seen=new Set(); const uniq=[];
-  deck.forEach(cid=>{ if(!seen.has(cid)){seen.add(cid); uniq.push(cid);} });
+  d.forEach(cid=>{ if(!seen.has(cid)){seen.add(cid); uniq.push(cid);} });
   for (const elId of ['#deckList','#deckList2']) {   // 大厅与对局内构筑器两处同步渲染
     const el = $(elId); if (!el) continue;
     el.innerHTML='';
@@ -549,7 +567,7 @@ function refreshDeckSel() {
 }
 function loadDeckByName(n) {
   const d = decks()[n]; if (!d) return;
-  deck = [...d.cards]; deckChanged();
+  setDeck([...d.cards]); deckChanged();
 }
 
 /* ── 卡组导入 / 导出 (文本格式 CH-0003x3) ── */
@@ -579,7 +597,7 @@ function doImport(){
         msg.innerHTML=`<span class="err">未解析到任何合法卡。${r.errors.map(e=>'第'+e.line+'行：'+esc(e.raw)).join('；')}</span>`;
         return;
       }
-      deck=[...r.cards]; deckChanged();   // 有合法卡即导入(含截断), 非法行仅作警告
+      setDeck([...r.cards]); deckChanged();   // 有合法卡即导入(含截断), 非法行仅作警告
       const warn=r.notes.concat(r.errors.map(e=>'第'+e.line+'行无效：'+esc(e.raw)));
       msg.innerHTML=`<span class="ok">已导入 ${r.cards.length} 张${warn.length?' ｜ '+warn.join('；'):''}</span>`;
       toast(`已导入 ${r.cards.length} 张${warn.length?'（'+warn.length+' 行无效）':''}`);
@@ -587,7 +605,7 @@ function doImport(){
   });
 }
 function doExport(){
-  const cnt={}; deck.forEach(c=>cnt[c]=(cnt[c]||0)+1);
+  const cnt={}; myDeck().forEach(c=>cnt[c]=(cnt[c]||0)+1);
   const txt=Object.keys(cnt).sort().map(cid=>`${cid}x${cnt[cid]}`).join('\n');
   if(navigator.clipboard) navigator.clipboard.writeText(txt).catch(()=>{});
   modal(`<h3>导出卡组（已尝试复制到剪贴板）</h3><textarea class="decko" readonly>${esc(txt)}</textarea>
@@ -610,6 +628,9 @@ function enterTable(j, passOverride) {
   $('#roomLabel').textContent = `房间 ${j.room}`;
   $('#seatLabel').textContent = j.seat==='s' ? '（观战）' : `（${j.seat==='1'?'1P':'2P'}）`;
   applySeatGating();                        // 观战门禁：进桌即生效，不等到点了才拦
+  deckBackfillKey = '';                     // 换了房间/座位 → 允许重新回填一次
+  applyLogPanel();
+  refreshLoadDeckButtons();
   startPolling();
 }
 /* ── 观战门禁 ──
@@ -700,6 +721,67 @@ function pollFailed(err) {
   if (netFail >= 3) showNetFlag(netFail);    // 连续 3 次（约 2.1s）才提示，避免单次抖动误报
   console.warn(err ? `轮询失败（服务端错误）：${err}` : '轮询失败（请求异常）');
 }
+/* ── 房间 → 构筑器回填（§14.3）──
+ * 之前的 bug：牌堆里明明有卡，构筑器却是空的 —— 本地 deck 只由 localStorage 填充，从不读房间。
+ * ⚠️ 只能回填**自己**座位：服务端 hideCard 已把对手 deck 的 c 脱敏成 null，照抄会得到一串 null。
+ */
+function backfillDeckFromRoom() {
+  if (!isSeatPlayer()) return;
+  const key = `${me.room}:${mySeat()}`;
+  if (key === deckBackfillKey) return;                 // 每个「房间+座位」只回填一次
+  if (myDeck().length) { deckBackfillKey = key; return; }
+  const zs = S && S.zones ? S.zones[mySeat()] : null;
+  const ids = ((zs && zs.deck) || []).map(c => c.c).filter(Boolean);
+  if (!ids.length) return;                             // 房间还没装卡组，下次 poll 再试
+  deckBackfillKey = key;
+  setDeck(ids); deckChanged();
+  toast(`已从房间回填卡组 ${ids.length} 张（${seatText(mySeat())}）`);
+}
+/* ── 装入卡组：目标座位显式化（§14.3 / §14.4）──
+ * 服务端 init 支持 dstSeat；双人房里目标座位已被他人占用时服务端会拒绝并写日志。
+ * 单人演练（对侧空着）时额外给一个「装载到对侧」的入口，方便自己两边都摆上牌。
+ */
+function loadDeckTo(target) {
+  if (!isSeatPlayer()) return alert('观战者不能操作');
+  const cards = myDeck();
+  if (!cards.length) return alert('卡组为空');
+  op({op:'init', cards, dstSeat: target});
+  const ov = $('#creatorOverlay'); if (ov) ov.hidden = true;
+}
+function refreshLoadDeckButtons() {
+  const host = $('#btnLoadDeck'); if (!host) return;
+  document.getElementById('btnLoadDeck2')?.remove();
+  host.textContent = `装载到 ${seatText(mySeat())}`;
+  if (!isSeatPlayer()) return;
+  const other = mySeat() === '1' ? '2' : '1';
+  if ((S && S.players && S.players[other])) return;     // 对侧有人 → 不提供「替对手装卡组」
+  const b = document.createElement('button');
+  b.id = 'btnLoadDeck2'; b.textContent = `装载到 ${seatText(other)}`;
+  b.title = '单人演练：给空着的对手座位也装一套卡组';
+  b.onclick = () => loadDeckTo(other);
+  host.insertAdjacentElement('afterend', b);
+}
+/* ── 日志面板显隐（DOM/CSS 由 hy4-log 负责，这里只管状态与滚动）── */
+const LOG_OPEN_KEY = 'lycee_log_open';                  // 默认 'true'（未写过即展开）
+function logPanelOpen() {
+  try { return localStorage.getItem(LOG_OPEN_KEY) !== 'false'; } catch (e) { return true; }
+}
+function applyLogPanel() {
+  const open = logPanelOpen();
+  const lp = document.getElementById('logPanel');
+  if (lp) lp.hidden = !open;
+  // 两个挂点都加上：hy4-log 的 CSS 无论挂在 body 还是 #tableWrap 上都能命中
+  document.body.classList.toggle('log-open', open);
+  document.getElementById('tableWrap')?.classList.toggle('log-open', open);
+  const btn = document.getElementById('btnLog');
+  if (btn) btn.textContent = open ? '日志 ▸' : '日志 ◂';
+  const lc = document.getElementById('logContent');
+  if (lc && open) lc.scrollTop = lc.scrollHeight;
+}
+function toggleLogPanel() {
+  try { localStorage.setItem(LOG_OPEN_KEY, logPanelOpen() ? 'false' : 'true'); } catch (e) { /* 隐私模式忽略 */ }
+  applyLogPanel();
+}
 async function pollState() {
   if (!me.room || !me.token) return;
   let j;
@@ -711,6 +793,7 @@ async function pollState() {
   if (netFail) { netFail = 0; if (netFlagged) { clearNetFlag(); toast('已重新连接'); } }
   if (j.same) { needFullSync = false; return; }   // same = 我们 rev 已与服务端最新一致，无需再全量
   S = j; needFullSync = false;
+  backfillDeckFromRoom(); refreshLoadDeckButtons();
   renderTable();
   window.LyceeRules?.onState?.(S, me);   // 跨 agent 钩子（规则辅助层，可选）
 }
@@ -720,6 +803,12 @@ function op(...ops) {
   // 调用方（doUndo / janken / showPeek 链）均已按 null=失败 处理，语义兼容
   return api({act:'op'}, {room:me.room, pass:me.pass, token:me.token, ops}).then(j=>{
     if (!j || j.err) { alert((j && j.err) || '操作失败'); return null; }
+    // 批次 1 起服务端会把「被拒的操作」放进 secret.warn（如行動済み区禁止 rotate）。
+    // 它不入 log / 不改 rev，前端必须用 toast 明示，否则玩家只会觉得「点了没反应」。
+    for (const w of (j.secret && j.secret.warn) || []) {
+      console.info('[op warn]', w);                     // 不用 error：这不是前端故障
+      toast(w.msg || `操作 ${w.op || ''} 被忽略`);
+    }
     S = j; renderTable(); return j;
   }).catch(()=>{
     toast('网络异常，请重试');
@@ -757,17 +846,51 @@ function renderTable() {
     renderTapped(t, p, zs.tapped || []);   // || []：服务端改造上线前没有这个字段
   }
   for (const tk of S.tokensUi||[]) renderToken(t, tk);
-  // labels
+  // labels：放在两个场地区之间那条 430–470 的空白横带里，避免压住新布局下左/右两侧的个人竖栏
   const pl = S.players||{};
-  addLabel(t, 30, TH/2-330, `${pl['2']??'空位'} （2P）`);
-  addLabel(t, 30, TH/2+180, `${pl['1']??'空位'} （1P）`);
-  $('#logContent').innerHTML = (S.log||[]).map(l=>
-    `<div><span class="tg">${l.p==='sys'?'系统':esc(pl[l.p]||l.p)}</span>：${esc(l.m)}</div>`).join('');
+  addLabel(t, 30, TH/2-20, `${pl['2']??'空位'} （2P）`);
+  addLabel(t, 1180, TH/2-20, `${pl['1']??'空位'} （1P）`);
+  const lc = $('#logContent');
+  if (lc) {
+    lc.innerHTML = (S.log||[]).map(l=>
+      `<div><span class="tg">${l.p==='sys'?'系统':esc(pl[l.p]||l.p)}</span>：${esc(l.m)}</div>`).join('');
+    if (!lc.hidden && lc.offsetParent) lc.scrollTop = lc.scrollHeight;   // 每次重写 innerHTML，需显式滚到底
+  }
   window.LyceeRules?.onState?.(S, me);   // 跨 agent 钩子（规则辅助层，可选）
 }
 function addLabel(t,x,y,txt){
   const d=document.createElement('div'); d.style.cssText=`position:absolute;left:${x}px;top:${y}px;font-size:20px;font-weight:700;color:#ffffff22;pointer-events:none;letter-spacing:3px`;
   d.textContent=txt; t.appendChild(d);
+}
+// 区上快捷条（§3.2 / D3）：抽牌、洗牌等功能早就实现了，只是藏在右键菜单里，玩家根本发现不了。
+// 尺寸与配色由 style.css 的 .pile-actions / .pile-btn 定义，这里只负责产出 DOM。
+const PILE_ACTIONS = {
+  deck: [['抽1', () => op({op:'draw',n:1})],
+         ['抽5', () => op({op:'draw',n:5})],
+         ['洗',  () => op({op:'shuffle',zone:'deck'})],
+         ['看顶', () => op({op:'see',n:5,from:'top'}).then(j=>j&&showPeek('卡组顶 5 张', j.secret?.see, 'deck','top'))]],
+  trash:[['回手', c => op({op:'move', ids:[c[0].i], zone:'hand'})],
+         ['回顶', c => op({op:'move', ids:[c[0].i], zone:'deck', where:'top'})],
+         ['列表', c => showList(c)]],
+};
+function renderPileActions(d, p, zn, cards) {
+  const defs = PILE_ACTIONS[zn];
+  if (!defs || !isMine(p)) return;
+  const box = document.createElement('div');
+  box.className = 'pile-actions';
+  for (const [label, fn] of defs) {
+    // 墓地为空时三个按钮都没有意义；卡组即使为空也保留（玩家正需要看到「这里能装/能抽」）
+    if (zn !== 'deck' && !cards.length) continue;
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'pile-btn'; b.textContent = label;
+    b.dataset.pileBtn = zn;
+    // 必须用 click + stopPropagation：区容器的 onpointerdown 会开右键菜单，按钮不能触发它
+    b.onclick = e => { e.stopPropagation(); e.preventDefault(); fn(cards); };
+    b.onpointerdown = e => e.stopPropagation();
+    b.oncontextmenu = e => { e.stopPropagation(); e.preventDefault(); };
+    box.appendChild(b);
+  }
+  d.appendChild(box);
 }
 function renderPile(t, p, zn, cards) {
   const [x,y,w,h] = ZR[p][zn];
@@ -782,7 +905,9 @@ function renderPile(t, p, zn, cards) {
     im.src = showFace ? img(top.c) : back;
     im.draggable=false; d.appendChild(im);
   }
-  d.onpointerdown = e => { if (e.button===0 && !drag) pileMenu(p,zn,cards); };
+  renderPileActions(d, p, zn, cards);
+  // 命中快捷条按钮时不拉开区菜单（按钮自己会 stopPropagation，这里再挡一次防冒泡顺序差异）
+  d.onpointerdown = e => { if (e.button===0 && !drag && !e.target.closest('.pile-btn')) pileMenu(p,zn,cards); };
   t.appendChild(d);
 }
 function renderHand(t, p, cards) {
@@ -884,12 +1009,13 @@ function renderField(t, p, cards) {
                             Math.round(CW*0.86), Math.round(CH*0.86), 1, 'slot-area');
     if (char) drawFieldCard(d, p, char, charLeft, charTop, CW, CH, 3, '');
     others.forEach((c,k) => drawFieldCard(d, p, c, cx + sw - 48 - 2 - k*3, cy + sh - 66 - 2, 48, 66, 5, 'slot-other'));
-    // 道具贴所属角色右下角。宿主角色可能因「横置」不在这个格里 —— 服务端允许横置中装备道具
+    // 道具贴所属角色右下角。偏移按卡图尺寸比例算，不写死像素 —— 格子尺寸一改（200×172 → 224×170）
+    // 写死的偏移就会把道具顶到格外，而 CELL_W/CELL_H 派生的部分自动跟着变。
     // （道具落在格内、host 指向横置区的角色），此时必须仍按角色的名义位置把道具画出来，
     // 否则玩家会拿到一张在桌面上完全隐形、看不见也右键不到的卡（QA 复现的 BUG-1）。
     items.forEach((c,k) => {
       if (char && c.host != null && c.host !== char.i) return;
-      drawFieldCard(d, p, c, charLeft + CW - 40 + k*3, charTop + CH - 50, 44, 62, 7, 'slot-item');
+      drawFieldCard(d, p, c, charLeft + Math.round(CW*0.52) + k*3, charTop + Math.round(CH*0.58), 44, 62, 7, 'slot-item');
     });
   }
   // 旧格式兜底：只有 x/y 的卡按原自由坐标摆（改造前的房间），迁移完成后这条自动失效
@@ -904,7 +1030,7 @@ function renderTapped(t, p, cards) {
   d.innerHTML = `<span class="zlabel">${ZNAME.tapped}${p==='2'?' ↑':' ↓'}</span><span class="zcount">${cards.length}</span>`;
   if (!cards.length) {
     const e = document.createElement('span');
-    e.className = 'slot-empty'; e.textContent = '拖角色到这里横置';
+    e.className = 'slot-empty'; e.textContent = '拖角色到这里标记行動済み';
     d.appendChild(e);
   }
   const n = cards.length, cw = 58, chh = 80;        // 横置区用小图，一行能放下 5 张以上
@@ -923,13 +1049,14 @@ function renderTapped(t, p, cards) {
     if (isMine(p)) attachDrag(im, [c.i], c);        // 可拖回场地 / 拖去墓地
     im.oncontextmenu = e => { e.preventDefault(); tappedCardMenu(p, c); };
     d.appendChild(im);
-    // 来源格徽标：一眼看出这张横置卡原本站在哪一格（旋转后视觉左上角 = left-11 / top+11）
-    if (c.fromSlot) {
-      const b = document.createElement('span');
-      b.className = 'fromslot-badge'; b.textContent = c.fromSlot;
-      b.style.cssText = `left:${left - (chh-cw)/2}px;top:${top + (chh-cw)/2 - 14}px`;
-      d.appendChild(b);
-    }
+    // 行動済み角标「済 + 来源格字母」：与「横向き」（只是把卡转 90° 的标记手段，规则 144-145）
+    // 区分开 —— 两者视觉都是躺着的卡，没有角标就完全分不清哪张是真的行動済み（规则 499-506）
+    const b = document.createElement('span');
+    b.className = 'fromslot-badge badge-done';
+    b.textContent = '済' + (c.fromSlot || '?');
+    b.title = '行動済み状態（规则 499-506）：支付 [T] 或攻击后，离场即丢失';
+    b.style.cssText = `left:${left - (chh-cw)/2}px;top:${top + (chh-cw)/2 - 14}px`;
+    d.appendChild(b);
     if (c.m && typeof c.m === 'object') addMarkerBadges(d, left, top, c.m, cw);
   });
   t.appendChild(d);
@@ -1030,8 +1157,6 @@ function pileMenu(p, zn, cards) {
     });
   } else if (zn==='exile') {
     if (cards.length) showList(cards);
-  } else if (zn==='side') {
-    if (cards.length) showList(cards);
   }
 }
 function showList(cards) {
@@ -1114,11 +1239,11 @@ function fieldCardMenu(p, c) {
     const mk=(l,f)=>{const x=document.createElement('button');x.className='mitem';x.textContent=l;x.onclick=()=>{closeModal();f();};b.appendChild(x);};
     if (isMine(p)) {
       mk(c.f?'翻到背面':'翻到正面', ()=>op({op:'flip', ids:[c.i]}));
-      // 只有角色能进横置区（服务端对非角色卡一律破棄）；layer 缺失按旧数据放行
+      // 只有角色能进行動済み区（服务端对非角色卡一律破棄）；layer 缺失按旧数据放行
       if (c.layer === 'char' || c.layer == null) {
-        // r=1 留在场地里只可能是改造前的旧数据，用 rotate 转回纵向，避免 move 到别的格
-        if (c.r) mk('取消横置', ()=>op({op:'rotate', ids:[c.i]}));
-        else mk('横置', ()=>op({op:'move', ids:[c.i], zone:'tapped', dstSeat:p}));
+        // 文案用规则原词：把「横向き」和「行動済み状態」分开，玩家才不会以为把卡横过来就等于已行动
+        if (c.r) mk('取消横向き', ()=>op({op:'rotate', ids:[c.i]}));
+        else mk('支付 [T]（行動済みにする）', ()=>op({op:'move', ids:[c.i], zone:'tapped', dstSeat:p}));
       }
       mk('→ 手牌', ()=>op({op:'move', ids:[c.i], zone:'hand'}));
       mk('→ 我方卡组顶', ()=>op({op:'move', ids:[c.i], zone:'deck', where:'top'}));
@@ -1140,11 +1265,12 @@ function fieldCardMenu(p, c) {
 // 横置区卡片菜单：解除横置只带 zone:'field'，归位格由服务端读 fromSlot 决定（契约 §7.0）
 function tappedCardMenu(p, c) {
   const back2 = c.fromSlot || '?';
-  modal(`<h3>${c.c?cname(c.c):'??'}（${p==='2'?'2P':'1P'} 横置 · 来自 ${back2}）</h3>`, b=>{
+  modal(`<h3>${c.c?cname(c.c):'??'}（${p==='2'?'2P':'1P'} 行動済み · 来自 ${back2}）</h3>`, b=>{
     const mk=(l,f)=>{const x=document.createElement('button');x.className='mitem';x.textContent=l;x.onclick=()=>{closeModal();f();};b.appendChild(x);};
     if (isMine(p)) {
-      // 道具不能单独解除横置：它跟着宿主角色走，单独归位会因格内无角色而被服务端破棄
-      if (c.layer !== 'item') mk(`解除横置（归位到 ${back2}）`, ()=>op({op:'move', ids:[c.i], zone:'field', dstSeat:p}));
+      // 规则 997：ウォームアップ = 把行動済み的角色恢复为未行動，归位格由服务端读 fromSlot 决定
+      // 道具不能单独解除：它跟着宿主角色走，单独归位会因格内无角色而被服务端破棄
+      if (c.layer !== 'item') mk(`ウォームアップ（未行動に戻す · 归位到 ${back2}）`, ()=>op({op:'move', ids:[c.i], zone:'field', dstSeat:p}));
       mk('→ 墓地', ()=>op({op:'move', ids:[c.i], zone:'trash'}));
       mk('加标记…', ()=>markerMenu(p, c));
       mk('公开给对手…', ()=>revealMenu(p, c));
@@ -1159,7 +1285,7 @@ function stackMenu(p, onto) {
   const my = S.zones[p];
   const opts = [];
   // 'tapped' 必须显式列出（它不在服务端 ZONES 常量里）：漏了横置中的角色就无法作为叠放源/目标被列出
-  for (const zn of ['field','hand','deck','trash','exile','side','tapped'])
+  for (const zn of ['field','hand','deck','trash','exile','tapped'])
     (my[zn]||[]).forEach(card => { if (card.i !== onto.i) opts.push({zn, card}); });
   modal(`<h3>叠放到：${onto.c?cname(onto.c):'??'}（共 ${opts.length} 张可选，点选要叠上的卡）</h3>
     <div class="rowwrap" style="max-height:50vh;overflow:auto"></div>
@@ -1208,8 +1334,11 @@ function addMarkerBadges(d, relx, rely, m, cw) {
   }
 }
 // h 默认 CH：场地卡各层尺寸不同（道具 44×62 等），角标要按实际高度贴底
+// 横向き角标「横」：r=1 但不在行動済み区 = 玩家手动把卡转了 90°，这只是**标记**（规则 144-145），
+// 不代表行動済み状態，所以角标不给来源格字母，避免与 .badge-done 混淆
 function addRotateBadge(d, relx, rely, h) {
-  const b = document.createElement('div'); b.className='rotate-badge'; b.textContent='⟳';
+  const b = document.createElement('div'); b.className='rotate-badge badge-sideways'; b.textContent='横';
+  b.title = '横向き（仅摆放方向，不代表行動済み）';
   b.style.left = (relx + 2) + 'px'; b.style.top = (rely + (h || CH) - 20) + 'px';
   d.appendChild(b);
 }
@@ -1262,8 +1391,8 @@ function init() {
     $('#btnCreate').onclick = ()=>{ $('#createBox').hidden = !$('#createBox').hidden; };
     $('#btnDoCreate').onclick = createRoom;
     $('#btnJoin').onclick = joinRoom;
-    $('#btnDeckNew').onclick = ()=>{ const n=prompt('新卡组名'); if(!n) return; const d=decks(); d[n]={name:n,cards:[]}; saveDecks(d); refreshDeckSel(); $('#deckSel').value=n; $('#deckName').value=n; deck=[]; deckChanged(); toast(`已新建「${n}」（空卡组）`); };
-    $('#btnDeckDel').onclick = ()=>{ const n=$('#deckSel').value; if(!n||!confirm('删除 '+n+'?')) return; const d=decks(); delete d[n]; saveDecks(d); refreshDeckSel(); deck=[]; deckChanged(); toast(`已删除「${n}」`); };
+    $('#btnDeckNew').onclick = ()=>{ const n=prompt('新卡组名'); if(!n) return; const d=decks(); d[n]={name:n,cards:[]}; saveDecks(d); refreshDeckSel(); $('#deckSel').value=n; $('#deckName').value=n; setDeck([]); deckChanged(); toast(`已新建「${n}」（空卡组）`); };
+    $('#btnDeckDel').onclick = ()=>{ const n=$('#deckSel').value; if(!n||!confirm('删除 '+n+'?')) return; const d=decks(); delete d[n]; saveDecks(d); refreshDeckSel(); setDeck([]); deckChanged(); toast(`已删除「${n}」`); };
     $('#btnExport').onclick = doExport; $('#btnImport').onclick = doImport;
     $('#btnExport2').onclick = doExport; $('#btnImport2').onclick = doImport;
     // 保存语义：名称框留空 = 覆盖当前选中卡组；无选中卡组时才回退「我的卡组」
@@ -1271,9 +1400,9 @@ function init() {
       let n = nameEl.value.trim() || $('#deckSel').value;
       if (!n) n = '我的卡组';
       const existed = !!decks()[n];
-      const d = decks(); d[n] = {name:n, cards:[...deck]}; saveDecks(d); refreshDeckSel(); $('#deckSel').value=n; $('#deckSel2').value=n;
+      const d = decks(); d[n] = {name:n, cards:[...myDeck()]}; saveDecks(d); refreshDeckSel(); $('#deckSel').value=n; $('#deckSel2').value=n;
       if (nameEl) nameEl.value = n;
-      toast(`${existed?'已覆盖':'已保存'}「${n}」· ${deck.length} 张${deck.length?'':'（空卡组）'}`);
+      toast(`${existed?'已覆盖':'已保存'}「${n}」· ${myDeck().length} 张${myDeck().length?'':'（空卡组）'}`);
     };
     $('#btnDeckSave').onclick = ()=>saveCur($('#deckName'));
     $('#btnDeckSave2').onclick = ()=>saveCur($('#deckName2'));
@@ -1294,18 +1423,13 @@ function init() {
       });
     };
     $('#btnRestart').onclick = ()=>{ if (confirm('清空全场并重新开局？')) op({op:'restart'}); };
-    $('#btnLog').onclick = ()=>$('#logPanel').hidden = !$('#logPanel').hidden;
+    $('#btnLog').onclick = toggleLogPanel;
     $('#peekClose').onclick = ()=>$('#peekPanel').hidden = true;
     // 第二道防线：观战时按钮已被 applySeatGating() 禁用；此处再拦一次，
     // 防程序化派发（dispatchEvent）或极端情况绕过 disabled 直接触发 handler。
     $('#btnCreator').onclick = ()=>{ if (!isSeatPlayer()) return; $('#creatorOverlay').hidden = false; };
     $('#btnCreatorClose').onclick = ()=>$('#creatorOverlay').hidden = true;
-    $('#btnLoadDeck').onclick = ()=>{
-      // 第二道防线：观战时按钮已被 applySeatGating() 禁用，此处仅防程序化/极端情况
-      if (me.seat!=='1'&&me.seat!=='2') return alert('观战者不能操作');
-      if (!deck.length) return alert('卡组为空');
-      op({op:'init', cards:deck}); $('#creatorOverlay').hidden = true;
-    };
+    $('#btnLoadDeck').onclick = ()=>loadDeckTo(mySeat());
     $('#btnToken').onclick = ()=>{
       const txt = prompt('标记内容'); if (!txt) return;
       modal('<h3>点击桌面位置放置标记</h3>', b=>{
@@ -1339,6 +1463,7 @@ function init() {
     });
     arrBtn.textContent = '手牌:' + (localStorage.getItem('lycee_hand_arrange') === 'overlap' ? '重叠' : '扇形');
     $('#table').onclick = null;
+    applyLogPanel();                      // 恢复上次的日志展开状态（默认展开）
     // M7：URL 观战链接自动进桌 / 上次会话重连提示
     resumeSession();
     // table scale fit

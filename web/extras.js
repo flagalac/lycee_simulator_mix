@@ -77,7 +77,7 @@
       const z = S.zones[p]; if (!z) continue;
       // ⚠️ 'tapped' 必须显式列出：它不在服务端的 ZONES 常量里，按 6 区遍历会漏掉整个横置区，
       // 结果是横置卡 hover 无预览（不报错，只当陌生卡给卡背，极难定位）
-      for (const zn of ['hand', 'field', 'trash', 'exile', 'deck', 'side', 'tapped']) {
+      for (const zn of ['hand', 'field', 'trash', 'exile', 'deck', 'tapped']) {
         const arr = z[zn]; if (!arr) continue;
         for (const c of arr) if (String(c.i) === String(i)) return c.c || null;
       }

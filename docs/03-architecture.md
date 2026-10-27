@@ -37,7 +37,7 @@
       // 独立横置区（Master 拍板的主动偏离：官方横置是卡片状态而非区域）
       // fromSlot 保证解除横置时能回到原格；道具跟着角色走，场地卡留在原格不动
       "tapped":[ {"i":3,"c":"CH-0001","f":true,"r":1,"slot":"tapped","layer":"char","fromSlot":"G"} ],
-      "trash": [], "exile": [], "side": []
+      "trash": [], "exile": []          // v1.0 起 side 区已彻底删除（含服务端）
     },
     "2": {...}
   },
@@ -117,7 +117,8 @@ rev 相同返回 `{same:true}` 空荷，省流量。
 ## 5. 前端渲染要点
 
 - 桌面 1600×900 逻辑坐标，CSS transform scale 适配窗口
-- 区域布局常量 `ZR`（P2 上半 / P1 下半，deck/trash/exile/side 右列，hand 右下）
+- 区域布局常量 `ZR`（v1.0 起严格点对称：1P 的 deck/trash/exile 在**格子右边**，
+  2P 的是它们关于桌心 (800,450) 的点对称，即在**格子左边** —— 各自视角下都在右手边）
 - 拖拽：pointerdown 捕获 → ghost 跟随 → pointerup 计算落点区域 → 发 op
 - 右键菜单：完全复刻原版动作集 + 扩展项
 - 轮询节流：桌面视图 **700ms**（早期文档写 1.6s 已过时）；构筑器无轮询
@@ -133,9 +134,9 @@ rev 相同返回 `{same:true}` 空荷，省流量。
    `act=op` 与 `act=state` 的成功响应是**裸 state，没有 `ok` 字段**（只有 `create/join/list` 返回 `ok:true`）。
    用 `!j.ok` 会让每个 op 弹 `undefined`、pollState 永不赋值 → **桌面永不渲染**。
    → 正确：`if (j.err) { 报错 } else { 成功 }`；`same:true` 分支优先返回。
-3. **私密区 vs 公开区**（`server/api.php` `PRIVATE_ZONES = ['deck','hand','side']`）
-   - 私密（对手/观战者 `c=null`）：`deck` `hand` `side`
-   - 公开（`c` 可见，符合 Lycee 规则）：`field`（盖伏除外）、`trash`、`exile`
+3. **私密区 vs 公开区**（`server/api.php` `PRIVATE_ZONES = ['deck','hand']`，v1.0 起已移除 `side`）
+   - 私密（对手/观战者 `c=null`）：`deck` `hand`
+   - 公开（`c` 可见，符合 Lycee 规则）：`field`（盖伏除外）、`trash`、`exile`、`tapped`
    - 例外：盖伏卡（`f=false`）即便在公开区也置 `c=null`，其 `m`/`stack` 一并 strip
    - `reveal` 有效期内目标卡对所有人可见，`expiresRev` 过后自动重新隐藏
    - 观战者（第三人加入即观战）能看到场上正面卡，这是**正确的**，不要误当缺陷

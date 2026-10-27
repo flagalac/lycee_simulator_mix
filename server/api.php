@@ -12,9 +12,13 @@ header('Cache-Control: no-store');
 $ROOMS = __DIR__ . '/rooms';
 if (!is_dir($ROOMS)) { mkdir($ROOMS, 0777, true); }
 
-const ZONES = ['deck', 'hand', 'trash', 'exile', 'side', 'field'];
+// D1：side（侧边区）是自制区，官方规则里不存在，本次彻底删除。
+// ⚠️ 反向操作（从常量里删元素）比加元素更危险：加漏一处只是静默失效，删漏一处会让老前端仍在发的
+// zone:'side' 走进「判非法直接 break」的分支 —— 卡既不移动也不报错，玩家只看到 UI 卡住。
+// 所以 move / shuffle 都留了显式兜底（收编为 trash + 写日志），保证卡永远有明确去向。
+const ZONES = ['deck', 'hand', 'trash', 'exile', 'field'];
 // 私密区：对非本人一律隐藏卡号，与 f 无关（draw 后手牌 f=true，但对手仍不可见）
-const PRIVATE_ZONES = ['deck', 'hand', 'side'];
+const PRIVATE_ZONES = ['deck', 'hand'];
 // 第 7 区「横置区」：故意不入 ZONES —— 一旦进 ZONES，任何卡的 move 都能绕开横置语义钻进去，
 // 且没人会想到还有第 7 区（遍历点必漏）。改为显式接入：move 白名单 / sanitize / newZones + 各 op 遍历列表。
 const TAPPED = 'tapped';
@@ -73,6 +77,13 @@ function loadRoom(string $id): ?array {
 function saveRoom(array &$r): void {
     $id = $r['id'];
     $r['lastActive'] = time(); // M7：每次落盘刷新活动时间戳
+    // §12.3-③：落盘前把明文 token 换成 sha256，明文只活在这次请求的内存里。
+    // 只在「当前值仍是那份明文」时才换 —— leave 已经把座位置 null，这里不能把它复活。
+    foreach (['1', '2'] as $p) {
+        $pt = sstr($r['_tok'][$p] ?? '');
+        if ($pt !== '' && ($r['tokens'][$p] ?? null) === $pt) $r['tokens'][$p] = tokenHash($pt);
+    }
+    unset($r['_tok']);   // 纯内存标记，绝不落盘（sanitize 也一并 unset，双保险）
     if (isset($r['_fp']) && is_resource($r['_fp'])) {
         $fp = $r['_fp'];
         unset($r['_fp']);
@@ -92,7 +103,8 @@ function unlockRoom(array $r): void {
 }
 function newRoom(string $name, string $pass): array {
     return [
-        'id' => rid(), 'name' => $name, 'pass' => $pass, 'rev' => 1,
+        // v 直接写 3：新房间按当前 schema 建，不必再走一遍懒迁移（migrateZones 早退）
+        'id' => rid(), 'name' => $name, 'pass' => $pass, 'rev' => 1, 'v' => 3,
         'players' => ['1' => null, '2' => null],   // name per seat
         'tokens' => ['1' => null, '2' => null],    // auth token per seat
         'first' => 0, 'janken' => ['1' => null, '2' => null],
@@ -125,7 +137,7 @@ function hideCard(array $card, bool $mine, bool $revealed = false, string $zone 
 function sanitize(array $r, string $seat): array {
     $out = $r;
     // 以下字段绝不回传给前端
-    unset($out['pass'], $out['tokens'], $out['_fp'], $out['nextId'], $out['hist'], $out['revealed'], $out['opSeq'], $out['lastActive']);
+    unset($out['pass'], $out['tokens'], $out['_tok'], $out['_fp'], $out['nextId'], $out['hist'], $out['revealed'], $out['opSeq'], $out['lastActive']);
     $rev = (int)($r['rev'] ?? 0);
     $revIds = []; // 当前仍处于公开期内的卡实例 id 集合（hideCard 用，双方视角均生效）
     $ownIds = []; // M2：其中「由请求者本人发起公开」的 id —— 仅回传本人，用于前端 👁 徽标
@@ -192,6 +204,24 @@ function insertCard(array &$r, string $seat, string $zone, array $card, $where):
     else array_unshift($z, $card); // top
 }
 function canSee(string $seat, string $opSeat): bool { return $seat === $opSeat; }
+
+// §4.3-3：行動済み（tapped）区内的卡禁止改变摆放方向。r 表示的是「横向き」这一**物理摆放**，
+// 翻成 0 就会出现「slot=tapped 却竖着放」的自相矛盾状态 —— 视觉上和未行動的角色完全无法区分。
+// 归位必须走 move（ウォームアップ），因为要重算 slot / fromSlot 并连带搬运道具。
+// 返回 [可旋转的 id, 被拦下的 id]：混选时只拦行動済み那部分，其余照常旋转。
+function rotateSplit(array $r, string $seat, array $op): array {
+    $ids = $op['ids'] ?? [];
+    $ok = []; $blocked = [];
+    if (!is_array($ids)) return [$ok, $blocked];
+    foreach ($ids as $cid) {
+        if (!is_scalar($cid)) continue;
+        $cid = (int)$cid;
+        $inTapped = false;
+        foreach (($r['zones'][$seat][TAPPED] ?? []) as $c) if ((int)$c['i'] === $cid) { $inTapped = true; break; }
+        if ($inTapped) $blocked[] = $cid; else $ok[] = $cid;
+    }
+    return [$ok, $blocked];
+}
 
 /* ---------- 场地格位 helpers（官方 6 格位 + 三层共存，见 docs/09）---------- */
 // x/y → 格位：仅供懒迁移与「老前端只发 x/y」兜底。画布坐标见 app.js ZR[p].field（1080×420，3 列 ×2 行）。
@@ -283,7 +313,8 @@ function relayItems(array &$r, string $seat, string $dstSeat, int $hostId, strin
     if ($carry) $r['zones'][$dstSeat][$dstZn] = array_merge($r['zones'][$dstSeat][$dstZn] ?? [], $carry);
     if ($trashed) $r['zones'][$dstSeat]['trash'] = array_merge($r['zones'][$dstSeat]['trash'] ?? [], $trashed);
 }
-// schema v2：旧房间的 field 卡只有自由 x/y → 就近吸附到 6 格位并补 layer；tapped 键补齐。
+// schema v3：v2 = 旧房间的 field 卡只有自由 x/y → 就近吸附到 6 格位并补 layer；tapped 键补齐。
+//           v3 = D1 删除 side 区（连撤销快照里的残留一起清，理由见下）。
 // 懒迁移而不是清档：房间有 6h 归档期，中途清档会打断进行中的对局。
 function migrateZones(array &$r): void {
     foreach (['1', '2'] as $p) {
@@ -291,35 +322,63 @@ function migrateZones(array &$r): void {
         foreach (array_merge(ZONES, [TAPPED]) as $zn)
             if (!isset($r['zones'][$p][$zn]) || !is_array($r['zones'][$p][$zn])) $r['zones'][$p][$zn] = [];
     }
-    if ((int)($r['v'] ?? 0) >= 2) return;
-    foreach (['1', '2'] as $p) {
-        // 一轮：把缺格位的卡先吸附上岗（缺 x/y 时默认 0,0 → G）
-        foreach ($r['zones'][$p]['field'] as $k => $c) {
-            if (!is_array($c)) { unset($r['zones'][$p]['field'][$k]); continue; }
-            $slot = sstr($c['slot'] ?? '');
-            if (!in_array($slot, SLOTS, true)) $slot = slotFromXY($p, (int)($c['x'] ?? 0), (int)($c['y'] ?? 0));
-            $r['zones'][$p]['field'][$k]['slot'] = $slot;
-            if (!isset($c['layer'])) $r['zones'][$p]['field'][$k]['layer'] = cardLayer(sstr($c['c'] ?? ''));
-            unset($r['zones'][$p]['field'][$k]['x'], $r['zones'][$p]['field'][$k]['y']);
-        }
-        $r['zones'][$p]['field'] = array_values($r['zones'][$p]['field']);
-        // 二轮：旧数据没有 host，按「同格角色」回填，让道具仍认得宿主（判不出来的就留着当无主道具）
-        foreach ($r['zones'][$p]['field'] as $k => $c) {
-            if (($c['layer'] ?? '') !== 'item' || isset($c['host'])) continue;
-            $h = slotChar($r['zones'][$p]['field'], (string)$c['slot']);
-            if ($h) $r['zones'][$p]['field'][$k]['host'] = (int)$h['i'];
+    $v = (int)($r['v'] ?? 0);
+    if ($v < 2) {
+        foreach (['1', '2'] as $p) {
+            // 一轮：把缺格位的卡先吸附上岗（缺 x/y 时默认 0,0 → G）
+            foreach ($r['zones'][$p]['field'] as $k => $c) {
+                if (!is_array($c)) { unset($r['zones'][$p]['field'][$k]); continue; }
+                $slot = sstr($c['slot'] ?? '');
+                if (!in_array($slot, SLOTS, true)) $slot = slotFromXY($p, (int)($c['x'] ?? 0), (int)($c['y'] ?? 0));
+                $r['zones'][$p]['field'][$k]['slot'] = $slot;
+                if (!isset($c['layer'])) $r['zones'][$p]['field'][$k]['layer'] = cardLayer(sstr($c['c'] ?? ''));
+                unset($r['zones'][$p]['field'][$k]['x'], $r['zones'][$p]['field'][$k]['y']);
+            }
+            $r['zones'][$p]['field'] = array_values($r['zones'][$p]['field']);
+            // 二轮：旧数据没有 host，按「同格角色」回填，让道具仍认得宿主（判不出来的就留着当无主道具）
+            foreach ($r['zones'][$p]['field'] as $k => $c) {
+                if (($c['layer'] ?? '') !== 'item' || isset($c['host'])) continue;
+                $h = slotChar($r['zones'][$p]['field'], (string)$c['slot']);
+                if ($h) $r['zones'][$p]['field'][$k]['host'] = (int)$h['i'];
+            }
         }
     }
-    $r['v'] = 2;
-    $r['rev'] = (int)($r['rev'] ?? 0) + 1;   // 强制双方刷新：否则对端 rev 相同会一直 same:true 看不到新结构
+    if ($v < 3) {
+        foreach (['1', '2'] as $p) {
+            unset($r['zones'][$p]['side']);
+            // ⚠️ 撤销快照里同样藏着 side：旧房间的 hist 是 v3 之前压的，undo 会把整个 zones 覆盖回去，
+            // 幽灵区就原地复活 —— 里面的卡前端看不见、move 也扫不到，比直接丢卡更难排查。
+            foreach (($r['hist'][$p] ?? []) as $k => $snap)
+                foreach (['1', '2'] as $q) unset($r['hist'][$p][$k]['z'][$q]['side']);
+            // 旧房间落盘的 token 是明文：登记进 _tok，本次请求内任意一次落盘（op / leave）都会把它升级成 hash
+            if (!empty($r['tokens'][$p])) $r['_tok'][$p] = sstr($r['tokens'][$p]);
+        }
+        $r['v'] = 3;
+        $r['rev'] = (int)($r['rev'] ?? 0) + 1;   // 强制双方刷新：否则对端 rev 相同会一直 same:true 看不到新结构
+    }
 }
 
 function applyOps(array &$r, string $seat, array $ops): array {
     $secret = []; // per-op private results for requester
+    // 本请求是否真的改了状态：被拒的 rotate 不该把 rev 顶上去 —— reveal 的 expiresRev 是按 rev 计的，
+    // 白涨一次就等于白消耗公开倒计时，还会让对端多刷一次毫无变化的全量。
+    $touched = false;
     if (!isset($r['opSeq'])) $r['opSeq'] = ['1' => 0, '2' => 0]; // 每座位操作序号，用于 undo 跨座位防护
     foreach ($ops as $op) {
         if (!is_array($op)) continue;   // 脏元素（字符串/数字/null）静默跳过，避免 offset 警告混入响应
         $t = $op['op'] ?? '';
+        // §4.3-3：rotate 打在行動済み区的卡上属无效操作。必须在**压快照 / 递增 opSeq 之前**就分流掉，
+        // 否则撤销栈里会多一帧「什么都没变」的空快照，玩家按 undo 只看到画面不动 —— 比直接报错更难排查。
+        if ($t === 'rotate') {
+            [$rotIds, $rotBlocked] = rotateSplit($r, $seat, $op);
+            if ($rotBlocked) {
+                // 只回传给请求者（不入 log、不写 hist、不改 rev）：这是一次被拒的操作，房间状态没变过
+                $secret['warn'][] = ['op' => 'rotate', 'ids' => $rotBlocked,
+                                     'msg' => '行動済み区的卡不能 rotate（r 未改变），归位请走「ウォームアップ」'];
+                if (!$rotIds) continue;             // 全部落在行動済み区 → 整条 op 跳过
+                $op['ids'] = $rotIds;               // 混选 → 只旋转没被拦的那些
+            }
+        }
         // 每个非 undo op 执行前：操作序号 +1，并压入快照（深拷贝，≤20）
         if ($t !== 'undo') {
             if (!isset($r['hist'])) $r['hist'] = ['1' => [], '2' => []];
@@ -334,9 +393,20 @@ function applyOps(array &$r, string $seat, array $ops): array {
             ]), true);
             if (count($r['hist'][$seat]) > 20) array_shift($r['hist'][$seat]);
         }
+        $touched = true;   // 走到这里说明这条 op 被受理了（被拒的已在上方 continue）
         switch ($t) {
             case 'init': {
-                $r['zones'][$seat] = newZones();
+                // §14.4：默认装**自己**的座位（老前端不传 dstSeat，这个默认行为不能破坏）；
+                // 显式传 dstSeat:'1'/'2' 时可给指定座位装载 —— 单人演练时给对手也装一套就要靠它。
+                // 只认 '1'/'2' 两个字面量，其它值（含数字 2、脏字符串）一律退回自己座位。
+                $ds = trim(sstr($op['dstSeat'] ?? ''));
+                $target = ($ds === '1' || $ds === '2') ? $ds : $seat;
+                // 目标座位已被**他人**占用 → 拒绝。否则等于替对手清空牌桌（连他的手牌一起没了）。
+                if (!empty($r['players'][$target]) && $target !== $seat) {
+                    addLog($r, $seat, "座位 $target 已被占用，无法装载");
+                    break;
+                }
+                $r['zones'][$target] = newZones();
                 $n = 0;
                 $raw = $op['cards'] ?? [];
                 if (!is_array($raw)) $raw = [];
@@ -345,11 +415,11 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     if (!is_string($cid) && !is_int($cid) && !is_float($cid)) continue;
                     $cid = trim((string)$cid);
                     if ($cid === '') continue;
-                    $r['zones'][$seat]['deck'][] = mkcard($r, $cid);
+                    $r['zones'][$target]['deck'][] = mkcard($r, $cid);
                     $n++;
                 }
-                addLog($r, $seat, "装载卡组（$n 张）并洗牌");
-                shuffle($r['zones'][$seat]['deck']);
+                addLog($r, $seat, ($target === $seat ? '' : "P$target ") . "装载卡组（$n 张）并洗牌");
+                shuffle($r['zones'][$target]['deck']);
                 break;
             }
             case 'draw': {
@@ -358,13 +428,21 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $taken = array_splice($r['zones'][$seat]['deck'], 0, $n);
                 foreach ($taken as $k => $c) $taken[$k]['f'] = true;   // 按写回：抽到手牌即正面
                 $r['zones'][$seat]['hand'] = array_merge($r['zones'][$seat]['hand'], $taken);
-                addLog($r, $seat, "抽 $n 张");
+                // 如实记录抽到的数量：$n 是请求张数，卡组不足时实际抽到的更少，
+                // 若一律写「抽 n 张」玩家会误以为真的抽到了 n 张（卡组空时尤其误导）
+                $got = count($taken);
+                addLog($r, $seat, $got === 0 ? '卡组已空，抽不到牌'
+                    : ($got === $n ? "抽 $n 张" : "抽 $n 张（卡组不足，实际 $got 张）"));
                 break;
             }
             case 'move': {
                 $ids = $op['ids'] ?? [];
                 if (!is_array($ids)) break;
                 $dst = $op['zone'] ?? ''; $where = $op['where'] ?? 'top';
+                // D1 兜底：老前端仍在发 zone:'side'。side 已从 ZONES 里摘掉，若跟着一起判非法 break，
+                // 卡就会「既不移动也不报错」地留在原区 —— 正是 v0.9 静默失效的翻版，玩家只会以为 UI 卡了。
+                // 显式收编为 trash（沿用本文件「规则不满足 → 破棄而非拒绝」的既有约定）并写日志，卡一定有明确去向。
+                if ($dst === 'side') { $dst = 'trash'; addLog($r, $seat, '侧边区已移除，目标改为墓地'); }
                 // dstSeat 允许选对手区（合法玩法：把自己的卡交给对手），但必须先规整为字符串再严格校验，
                 // 否则数字 1 传进 insertCard(string $seat) 会触发 TypeError Fatal
                 $dstSeat = sstr($op['dstSeat'] ?? '');
@@ -389,15 +467,25 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     $from  = '';     // 进横置区时的来源格
 
                     if ($dstZn === TAPPED) {
-                        // (a) 只有角色卡能横置；道具由角色连带搬运，其余卡一律破棄
+                        // (a) 行動済み是**场上角色**的游戏状态（规则 499-506），所以入区要同时满足两个条件：
+                        //     layer==='char' 且 **当前就在 field**。道具由角色连带搬运，其余卡一律破棄。
                         if ($layer !== 'char') {
                             $dstZn = 'trash';
-                            addLog($r, $seat, '只有角色卡可以横置，其他卡被破坏');
+                            addLog($r, $seat, '只有角色卡可以变为行動済み，其他卡被破坏');
+                        } elseif ($srcZn !== 'field') {
+                            // 已经在行動済み区 → 重复支付无意义，按「无操作」跳过（不能送墓，那等于白丢一张角色）；
+                            // 其余区（手牌/卡组/墓地/除外）里的角色不在场上，按官方「破棄」处理。
+                            if ($srcZn === TAPPED) {
+                                addLog($r, $seat, '该角色已是行動済み，忽略');
+                                continue;
+                            }
+                            $dstZn = 'trash';
+                            addLog($r, $seat, '只有场上的角色能变为行動済み，该卡被破坏');
                         } else {
                             $from = sstr($found['fromSlot'] ?? ($found['slot'] ?? ''));
                             if (!in_array($from, SLOTS, true)) {
                                 $dstZn = 'trash'; $from = '';
-                                addLog($r, $seat, '该角色不在格位上，无法横置');
+                                addLog($r, $seat, '该角色不在格位上，无法变为行動済み');
                             }
                         }
                     } elseif ($dstZn === 'field') {
@@ -473,6 +561,8 @@ function applyOps(array &$r, string $seat, array $ops): array {
             }
             case 'shuffle': {
                 $zn = $op['zone'] ?? 'deck';
+                // D1：side 已删除。洗牌不丢卡，但仍不留静默空操作 —— 写一条日志方便排查老前端残留调用
+                if ($zn === 'side') { addLog($r, $seat, '侧边区已移除，洗牌无效'); break; }
                 if (in_array($zn, ZONES)) { shuffle($r['zones'][$seat][$zn]); addLog($r, $seat, "洗牌：$zn"); }
                 break;
             }
@@ -494,8 +584,10 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 if (!is_array($ids)) break;
                 foreach ($ids as $cid) {
                     if (!is_scalar($cid)) continue;
-                    // rotate 在 field 上只是视觉旋转；在横置区上等价于「归位」，归位须走 move（要重算 slot/fromSlot）。
-                    // 这里遇到横置区的卡直接跳过，避免 r 被翻成 0 后出现「slot=tapped 却是纵向」的自相矛盾状态。
+                    // rotate 在 field 上只是视觉旋转（横向き，规则 144-145）；落在行動済み区上等价于「归位」，
+                    // 归位必须走 move（ウォームアップ）来重算 slot / fromSlot 并搬运道具。
+                    // 行動済み区的卡已在上方 rotateSplit 分流掉，这里再 continue 一次是双保险，
+                    // 防止以后新增调用入口绕过分流直接进 switch。
                     foreach (array_merge(ZONES, [TAPPED]) as $zn) {
                         if ($zn === TAPPED) continue;
                         foreach ($r['zones'][$seat][$zn] as $k => $c)
@@ -545,10 +637,12 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 foreach ($ids as $cid) {
                     $cid = (int)$cid;
                     if ($cid === $onto) continue; // 不能把自己叠到自己上
-                    // 只在自己座位内查找，禁止拖对手 hand/deck
+                    // 只在自己座位内查找，禁止拖对手 hand/deck。
+                    // D1：这里原本有 removeCard(...,'side',...) 的回退分支 —— side 区已删除，
+                    // 该分支永远取不到卡，留着只会让人误以为侧边区还在，直接去掉。
                     $card = removeCard($r, $seat, 'deck', $cid) ?? removeCard($r, $seat, 'hand', $cid)
                           ?? removeCard($r, $seat, 'trash', $cid) ?? removeCard($r, $seat, 'exile', $cid)
-                          ?? removeCard($r, $seat, 'side', $cid) ?? removeCard($r, $seat, 'field', $cid)
+                          ?? removeCard($r, $seat, 'field', $cid)
                           ?? removeCard($r, $seat, TAPPED, $cid);   // 横置区的卡也要能被拿去叠
                     if (!$card) continue; // 越界/不存在/属对手：静默跳过
                     if (!isset($r['zones'][$seat][$tloc['zn']][$tloc['k']]['stack']))
@@ -645,13 +739,33 @@ function applyOps(array &$r, string $seat, array $ops): array {
             }
         }
     }
-    $r['rev']++;
+    if ($touched) $r['rev']++;
     return $secret;
 }
 
 /* ---------- auth ---------- */
+// §12.3-③ 纵深防御：房间 JSON 里只存 token 的 sha256，明文不落盘。
+// 静态目录暴露（§12 P0）由 hy4-sec 用 router.php 堵，这里负责**即使文件被下载也不可用**那层。
+function tokenHash(string $t): string { return hash('sha256', $t); }
+
+// 发/收 token 的统一入口。之所以要额外记一份 _tok，是因为从文件读进来的可能**已经是 hash**（新房间），
+// 再 hash 一次就成了 hash(hash(明文))，永远对不上号 —— 必须有个「这个还是明文」的标记，旧房间才能无感自动升级。
+// _tok 纯内存：saveRoom 落盘前会消费掉并 unset，sanitize 也绝不会回传。
+function setToken(array &$r, string $seat, ?string $plain): void {
+    $r['tokens'][$seat] = $plain;
+    $r['_tok'][$seat] = $plain;
+}
+
 function seatByToken(array $r, ?string $token): string {
-    foreach (['1', '2'] as $p) if ($token && $r['tokens'][$p] && hash_equals($r['tokens'][$p], $token)) return $p;
+    if (!is_string($token) || $token === '') return 's';
+    $h = tokenHash($token);
+    foreach (['1', '2'] as $p) {
+        $st = sstr($r['tokens'][$p] ?? '');
+        if ($st === '') continue;
+        // 双轨：明文（v3 之前落的旧房间）与 sha256（新房间）都接受。
+        // 比较一律走 hash_equals，不能退化成 == —— 否则 token 校验会重新暴露计时侧信道。
+        if (hash_equals($st, $token) || hash_equals($st, $h)) return $p;
+    }
     return 's'; // spectator
 }
 
@@ -679,7 +793,7 @@ if ($act === 'create') {
     $id = $r['id'];
     $tok = bin2hex(random_bytes(8));
     $r['players']['1'] = mb_substr(trim(sstr($in['player'] ?? 'P1')), 0, 12) ?: 'P1';
-    $r['tokens']['1'] = $tok;
+    setToken($r, '1', $tok);   // 明文只在内存；saveRoom 落盘时自动降级为 hash
     saveRoom($r);
     echo json_encode(['ok' => true, 'room' => $id, 'seat' => '1', 'token' => $tok]); exit;
 }
@@ -690,9 +804,9 @@ if ($act === 'join') {
     if (($r['pass'] ?? '') !== '' && $r['pass'] !== sstr($in['pass'] ?? '')) { unlockRoom($r); fail('密码错误'); }
     $seat = 's'; $tok = bin2hex(random_bytes(8));
     $nm = mb_substr(trim(sstr($in['player'] ?? 'P')), 0, 12) ?: 'P';
-    if (!$r['tokens']['1'] || !$r['players']['1']) { $seat = '1'; $r['players']['1'] = $nm; $r['tokens']['1'] = $tok; }
-    elseif (!$r['tokens']['2'] || !$r['players']['2']) { $seat = '2'; $r['players']['2'] = $nm; $r['tokens']['2'] = $tok; }
-    else $tok = 'spectator-' . $tok;
+    if (!$r['tokens']['1'] || !$r['players']['1']) { $seat = '1'; $r['players']['1'] = $nm; setToken($r, '1', $tok); }
+    elseif (!$r['tokens']['2'] || !$r['players']['2']) { $seat = '2'; $r['players']['2'] = $nm; setToken($r, '2', $tok); }
+    else $tok = 'spectator-' . $tok;   // 观战者不占座，自然也不落任何 token
     saveRoom($r);
     echo json_encode(['ok' => true, 'room' => $r['id'], 'seat' => $seat, 'token' => $tok]); exit;
 }
@@ -712,7 +826,7 @@ if ($act === 'leave') {
         echo json_encode(['ok' => true, 'seat' => 's']); exit;
     }
     // 仅清身份绑定；zones/tokensUi/log 等房间状态保留（上一局的牌仍在，座位可被新人接续）
-    $r['tokens'][$seat] = null;
+    setToken($r, $seat, null);   // 走统一入口，确保 _tok 同步清空（否则 saveRoom 可能把旧明文 hash 回去）
     $r['players'][$seat] = null;
     $r['rev']++;                 // 与其他玩家的 rev 比对挂钩，否则对方轮询一直 same:true，看不到座位已空
     saveRoom($r);

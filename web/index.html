@@ -86,7 +86,8 @@
     <span id="logToggleWrap"><button id="btnLog">日志</button></span>
   </div>
   <div id="tableWrap"><div id="table"></div></div>
-  <div id="logPanel" hidden><div id="logContent"></div></div>
+  <!-- 日志默认展开（§13）：进入房间即可见；收起状态由 app.js 读 localStorage['lycee_log_open'] 维护，#btnLog 仍可切换 -->
+  <div id="logPanel"><div id="logContent"></div></div>
   <div id="peekPanel" hidden><h3 id="peekTitle"></h3><div id="peekList" class="rowwrap"></div>
     <div class="row"><button id="peekClose">关闭</button></div></div>
 </div>

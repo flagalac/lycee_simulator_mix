@@ -4,10 +4,16 @@
 
 ```bash
 cd C:/Users/Flagalac/WorkBuddy/lycee_simulator_mix
-php -S 127.0.0.1:8642 -t .          # docroot=项目根, /web/ 与 /server/ 同源
+php -S 127.0.0.1:8642 server/router.php   # 必须带 router.php; /web/ 与 /server/ 同源
 # 入口 http://127.0.0.1:8642/web/
 # 双开浏览器(一个普通窗口+一个无痕窗)即可自测双人联机
 ```
+
+> ⚠️ **铁律：禁止 `php -S 127.0.0.1:8642 -t .`**。`-t .` 会把整个仓库当 web root，
+> `server/rooms/*.json`（双方手牌 + 座位 token）、`.git/config`、`plan.md`、`tools/`
+> 全部可被直接下载 —— `sanitize()` 是业务层的事，这种静态请求根本不走业务逻辑。
+> `server/router.php` 是唯一门禁：前缀白名单，只放行 `/web/` 与 `/server/api.php`，其余 403。
+> Windows 下双击 `tools/serve.bat` 等价。
 
 语法检查（改完必跑）：
 ```bash
@@ -93,3 +99,14 @@ node --input-type=module -e "..."   # vm.Script 包裹 app.js 查语法, 见 06 
 3. **先摆好前置状态**：`<select>` 要同时派发 `input`+`change`（真实浏览器两者都发）；
    「打开类」按钮面对已关闭面板、「关闭类」按钮面对已打开面板，否则点击只是把它设成它已经是的值。
    破坏性按钮（删除/重开/建房/加入/离开）移出死按钮扫描，单独用真实流程验证。
+
+### 5.2 v1.0 新增踩坑档案
+
+| 坑 | 现象 / 误判 | 正确做法 |
+|---|---|---|
+| **跨域删：服务端先删、前端后删会产生「静默失效」** | 批次 1 删了服务端 `side`，批次 2 才删前端 `ZR.side` → `renderTable()` 在 `op()` 的 `.then()` 里抛 `TypeError`，被 `.catch()` 吞掉后 `op()` 返回 **null**，`doUndo()` 因 `if (!j) return;` 静默返回 →表现为「点了完全没反应」，而 HTTP 全是 200、`php -l` 也通过 | 拆批次删东西时，**中间态必须 validated 一次**；「无告警 + HTTP 200」不等于没坏。快速判据：直接调用一次 `renderTable()` 看是否抛错 |
+| **`clientWidth` 含 padding，光加 `padding-right` 不会缩小宽度** | 给 `#tableWrap` 加 `padding-right:296px` 想给侧栏让位，`fit()` 读 `clientWidth` 拿到的是 padding box → `scale()` 算出来没变，桌面照样滑到侧栏底下 | padding 与 `width:calc(100% - N)` **必须同时给**；前者是契约、后者才是真正改 `clientWidth` 的那个 |
+| **`.gitignore` 整目录规则会吞掉目录里的白名单文件** | `server/rooms/` 一行把新加的 `.htaccess` / `web.config`（P0 部署兜底）一起忽略，导致这两个文件**根本交付不出去**，`git add -f` 硬加后人照样踩 | 改成 `server/rooms/*` + `!server/rooms/.htaccess` + `!server/rooms/web.config`。**验收要看 `git status` 干不干净，不能只看 「文件在磁盘上」** |
+| **测试脚本里的 `__dirname` 在本环境会解析错** | node 报 `ENOENT: ...\WorkBuddy\web\index.html`（少了一层项目目录） | 探针脚本里直接写绝对路径 `C:/Users/Flagalac/WorkBuddy/lycee_simulator_mix`，不要用 `__dirname` |
+| **区菜单用 `pointerdown` 时，`click + stopPropagation()` 拦不住** | 子按钮点一下仍触发父容器的区菜单 —— `pointerdown` 比 `click` 早 | 子按钮要同时挂 `onpointerdown` 拦截，且父容器侧用 `e.target.closest('.btn')` 二次判断（双保险） |
+| **`.dtile` 单击仍弹详情：捕获阶段委托 app.js 挡不住** | 删了元素自身的 `mouseenter` 监听没用——`detail.js` 在 `document` **捕获阶段**委托，早于目标元素 handler | 找弹窗来源要一路查到 `document` 级的委托，不能只看元素本身绑了什么 |

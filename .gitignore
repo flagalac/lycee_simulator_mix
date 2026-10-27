@@ -2,8 +2,13 @@
 # 命名规则: {ch|ev|it|ar}_{编号数字}{变体后缀大写}_l.jpg
 web/cards/
 
-# 运行时房间数据 (JSON 快照, 无价值且含 token)
-server/rooms/
+# 运行时房间数据 (JSON 快照, 无价值且含 token) —— 整目录忽略
+# ⚠️ 但 .htaccess / web.config 是 P0 安全修复的「部署兜底」层，必须入库：
+#    整目录规则 `server/rooms/` 会连它们一起吞掉，新克隆的仓库就没有这层防线了，
+#    所以改成逐条忽略 + 显式白名单，不要用 `git add -f` 硬加（后人照样踩坑）
+server/rooms/*
+!server/rooms/.htaccess
+!server/rooms/web.config
 
 # 中间产物
 tools/tmp/

@@ -1,0 +1,24 @@
+# 拒止对 server/rooms/ 的直接 HTTP 访问。
+# 这里存的是房间原始状态（双方手牌、座位 token、密码），业务层只在 api.php 里读写，
+# 静态层一律不该碰 —— 一旦被下载，token 到手即可冒充该座位。
+#
+# 注意：php -S（内置开发服务器）完全不读 .htaccess —— 本地开发时的唯一防线是
+# server/router.php。本文件是给将来部署到 Apache 用的兜底：那时没有 router.php，
+# 如果 web root 又是仓库根，这层就是唯一能挡住的东西。
+#
+# 语法兼容 Apache 2.4（Require）与 2.2（Order/Deny）。
+
+<IfModule mod_authz_core.c>
+    Require all denied
+</IfModule>
+<IfModule !mod_authz_core.c>
+    Order deny,allow
+    Deny from all
+</IfModule>
+
+# 保险丝：某些面板只在主配置里开了 AllowOverride，子目录继承回来的 allow 会盖掉上面的规则
+<IfModule mod_authz_core.c>
+    <FilesMatch "\.json$">
+        Require all denied
+    </FilesMatch>
+</IfModule>

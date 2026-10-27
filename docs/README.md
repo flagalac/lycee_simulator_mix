@@ -1,12 +1,13 @@
 # Lycee Simulator Mix — 研发文档中心
 
 > 目标：复刻并超越已停运的《Lycee Overture Simulator》（riki Games, 2021, Unity+Photon）。
-> 当前状态：**v0.9**（Web 单页 + PHP 后端 + 9728 卡全量数据 + **18 个 op + act=leave 退出接口** + 规则辅助层；
-> **场地改为官方 6 格位存储（字段 / 场地卡 / 道具三层共存）+ 独立横置区**；
-> 协议层 **163** 条 + 点击级 UI **74** 条验收全绿）
+> 当前状态：**v1.0**（官方 6 格位场地 + **严格点对称桌面布局** + 行動済み/横向き/`[T]` 语义分离 +
+> 构筑器 Grid 对齐 + **P0 安全封堵（静态目录不再暴露）** + 卡组按座位隔离；
+> 协议层 **178** 条 + 点击级 UI **83** 条验收全绿）
 > 质量流程：双模型交叉审计 → 并行开发代理（文件域隔离）→ 独立测试验收 → 推送；
-> 已完成 6 轮：v0.4 协议层 / v0.5 点击级 UI / v0.6 M7+公开徽标 / v0.7 安全审计 /
-> v0.8 主流程与详情层交互重构 / **v0.9 官方 6 格位 + 格内三层 + 独立横置区**（见 docs/06-conventions.md §5、docs/09-field-slot-refactor-plan.md）
+> 已完成 7 轮：v0.4 协议层 / v0.5 点击级 UI / v0.6 M7+公开徽标 / v0.7 安全审计 /
+> v0.8 主流程与详情层交互重构 / v0.9 官方 6 格位 + 格内三层 + 独立横置区 /
+> **v1.0 点对称布局 + 横置语义分离 + P0 封堵**（见 docs/06-conventions.md §5、docs/09、docs/10）
 
 ## 文档地图（按职责入口）
 
@@ -21,6 +22,7 @@
 | [07-老Lycee-FAQ结构化笔记.md](07-老Lycee-FAQ结构化笔记.md) | 老版官方 FAQ 全量 2226 条裁定中文结构化笔记（91 章 / 119 处待确认） | 规则引擎 agent 必读 |
 | [08-新旧规则差异与旧版专属能力.md](08-新旧规则差异与旧版专属能力.md) | 旧→OVERTURE 变更点 12 条核验、老版 17 种基本能力全表、新旧对照、コンバージョン | 规则引擎 agent 必读 |
 | [09-field-slot-refactor-plan.md](09-field-slot-refactor-plan.md) | **场地 6 格位 + 格内三层 + 独立横置区**改造的规格书：规则考古原文引用、字段契约、依赖编排 | 改场地/做规则引擎前必读 |
+| [10-table-layout-and-builder-plan.md](10-table-layout-and-builder-plan.md) | **v1.0** 点对称桌面布局 + 抽牌可见化 + 行動済み/横向き/`[T]` 语义分离 + 构筑器 Grid 对齐 + **P0 静态目录暴露修复**的规格书 | 改桌面/构筑器/部署前必读 |
 | [../rule/lycee_verture_rule_text_all.txt](../rule/lycee_verture_rule_text_all.txt) | 官方 LYCEE OVERTURE ジャッジ用詳細ルール全文（编号 0001–1600） | 裁定基准 |
 
 ## 模块进度速览（2026-10-26 · v0.7）
@@ -103,9 +105,16 @@ v0.5 的 3 个缺陷（保存无回执 / 建房密码失效 / 带密码建房后
 
 ```bash
 cd C:/Users/Flagalac/WorkBuddy/lycee_simulator_mix
-php -S 127.0.0.1:8642 -t .        # docroot 必须是项目根
+php -S 127.0.0.1:8642 server/router.php   # 必须走 router.php
 # 打开 http://127.0.0.1:8642/web/
 ```
+
+> ⚠️ **不要用 `php -S 127.0.0.1:8642 -t .`**（本文件早期版本的写法，已废弃）。
+> `-t .` 会把整个仓库当 web root，`server/rooms/*.json`（双方手牌 + 座位 token）、
+> `.git/config`、`plan.md`、`tools/` 全都能被直接下载 —— 业务层的 `sanitize()` 拦不住，
+> 因为这种请求根本走不到业务逻辑。`server/router.php` 是**前缀白名单**门禁，
+> 只放行 `/web/` 与 `/server/api.php`，其余一律 403。
+> Windows 下也可直接双击 `tools/serve.bat`（等价命令）。
 
 ## 仓库结构
 
