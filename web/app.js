@@ -13,15 +13,19 @@ const CELL_W = 224, CELL_H = 170, CELL_GAP = 24;   // 3*224+2*24=720 填满 fiel
 
 // ── zone layout (2P top / 1P bottom) ──────────────────────────
 // 严格点对称：ZR['2'] 的每个矩形都是 ZR['1'] 的点对称（x' = 1600-x-w, y' = 900-y-h）。
-// 于是 1P 的卡组/墓地在格子右边、2P 的在格子左边 —— 各自视角下都在「自己的右手边」。
+// 于是 1P 的竖栏在格子右边、2P 的在格子左边 —— 各自视角下都在「自己的右手边」。
+// 竖栏（v1.1 起）= 卡组 / 墓地 上下两格 + 行動済み，只留这三个；
+// 手牌 与 除外 搬到原本留空的对称位：1P→左下空角，2P→右上空角，两者互为点对称。
+// 行動済み（横置区）**留在竖栏**：它不是场地的一部分，只是「已行动/被卡效横出去的卡」的暂存区，
+// 卡效里大量「把卡横出去」的效果都落在这里，所以必须独立存在且紧邻自己的竖栏。
 const PILES = ['deck','trash','exile'];   // D1：side 已彻底删除（新几何下桌面放不下第 4 个堆）
 const ZR = {
-  '2': { tapped:[20,28,400,132],   hand:[20,170,400,110],
-         deck:[296,290,124,140],   trash:[160,290,124,140],  exile:[24,290,124,140],
-         field:[440,10,720,420] },
-  '1': { deck:[1180,470,124,140],  trash:[1316,470,124,140], exile:[1452,470,124,140],
-         hand:[1180,620,400,110],  tapped:[1180,740,400,132],
-         field:[440,470,720,420] },
+  '2': { tapped:[20,22,400,132],    trash:[20,162,400,130],   deck:[20,300,400,130],
+         field:[440,10,720,420],
+         hand:[1190,50,400,110],    exile:[1190,170,400,140] },   // 右上空角 = 1P 手牌/除外的对称位
+  '1': { deck:[1180,470,400,130],   trash:[1180,608,400,130],  tapped:[1180,746,400,132],
+         field:[440,470,720,420],
+         exile:[10,590,400,140],    hand:[10,740,400,110] },      // 左下空角 = 2P 手牌/除外的对称位
 };
 // tapped 的显示名改「行動済み」：规则上它是「行動済み状態」（规则 499-506），
 // 与「横向き」（规则 144-145，纯物理摆放）是两件事，混用会让玩家以为横放就等于已行动
@@ -457,7 +461,7 @@ function cardRow([cid,c], onclick, extra='', variant=false) {
   d.innerHTML =
     `${variant?'<span class="vindent"></span>':''}
     <img loading="lazy" src="${img(cid)}" data-local="${local}" onerror="if(!this.dataset.fb){this.dataset.fb=1;this.src=this.dataset.local;}else{this.src='${back}';}">
-    <span class="cid">${cid}${c.k?'✦':''}</span><span class="cname">${esc(c.n)}</span>
+    <span class="cid">${esc(cid)}${c.k?'✦':''}</span><span class="cname">${esc(c.n)}</span>
     <span class="attrs">${(c.a||[]).map(a=>`<img class="ai" src="${attrIcon(a)}" title="${a}">`).join('')}</span>${pvp}<span class="tg">EX${c.ex}</span><span class="cextra">${extra}</span>`;
   d.onclick = onclick;                              // 点击行 = 加入卡组（hover 不干扰）
   d.onmouseenter = e => showCardTip(cid, e);         // 左侧列表行 hover 出详情 tip（D4 只删了卡组网格的）
@@ -536,7 +540,7 @@ function tipHTML(cid, c) {
     ? `<div class="tip-line">cost ${c.cost.map(ai).join('')}</div>` : '';
   return `<img class="tip-img" src="${img(cid)}" data-local="cards/${encodeURIComponent(cid)}.jpg" onerror="if(!this.dataset.fb){this.dataset.fb=1;this.src=this.dataset.local;}else{this.src='${back}';}">
     <div class="tip-body">
-      <div class="tip-title">${esc(c.n)} <span class="tip-cid">${cid}${c.k?' ✦':''}</span></div>
+      <div class="tip-title">${esc(c.n)} <span class="tip-cid">${esc(cid)}${c.k?' ✦':''}</span></div>
       <div class="tip-line">${c.t} · EX${c.ex} · ${(c.a||[]).map(ai).join('')}</div>
       ${pvp}${cost}
       ${c.eff ? `<div class="tip-eff">${esc(c.eff)}</div>` : '<div class="tip-eff dim">（无效果文本）</div>'}
@@ -1182,7 +1186,9 @@ function showPeek(title, list, zone, from) {
   $('#peekPanel').hidden = false;
 }
 function peekCardMenu(c, zone, from) {
-  modal(`<h3>${cname(c.c)}</h3>`, b=>{
+  // SEC-1：cname() 在卡号不在卡库时会原样返回卡号，卡号又来自对局状态（对手也能写），
+  // 直接拼进 modal 的 innerHTML 就是存储型 XSS —— 所有 innerHTML 里的卡名一律走 esc()
+  modal(`<h3>${esc(cname(c.c))}</h3>`, b=>{
     const mk=(l,f)=>{const x=document.createElement('button');x.className='mitem';x.textContent=l;x.onclick=()=>{closeModal();f();};b.appendChild(x);};
     mk('→ 手牌', ()=>op({op:'move', ids:[c.i], zone:'hand'}));
     mk('→ 放回'+(from==='top'?'顶':'底'), ()=>op({op:'move', ids:[c.i], zone:'deck', where:from}));
@@ -1235,7 +1241,7 @@ function firstEmptySlotForMySeat(layer) {
   return null;   // 6 格全满 / 无可用格 → 调用方不带 slot，交由服务端 firstEmptySlot 兜底
 }
 function fieldCardMenu(p, c) {
-  modal(`<h3>${c.c?cname(c.c):'??'}（${p==='2'?'2P':'1P'} 场地${c.slot?' · '+c.slot:''}${c.f?'':' · 背面'}）</h3>`, b=>{
+  modal(`<h3>${c.c?esc(cname(c.c)):'??'}（${p==='2'?'2P':'1P'} 场地${c.slot?' · '+esc(c.slot):''}${c.f?'':' · 背面'}）</h3>`, b=>{
     const mk=(l,f)=>{const x=document.createElement('button');x.className='mitem';x.textContent=l;x.onclick=()=>{closeModal();f();};b.appendChild(x);};
     if (isMine(p)) {
       mk(c.f?'翻到背面':'翻到正面', ()=>op({op:'flip', ids:[c.i]}));
@@ -1265,7 +1271,7 @@ function fieldCardMenu(p, c) {
 // 横置区卡片菜单：解除横置只带 zone:'field'，归位格由服务端读 fromSlot 决定（契约 §7.0）
 function tappedCardMenu(p, c) {
   const back2 = c.fromSlot || '?';
-  modal(`<h3>${c.c?cname(c.c):'??'}（${p==='2'?'2P':'1P'} 行動済み · 来自 ${back2}）</h3>`, b=>{
+  modal(`<h3>${c.c?esc(cname(c.c)):'??'}（${p==='2'?'2P':'1P'} 行動済み · 来自 ${esc(back2)}）</h3>`, b=>{
     const mk=(l,f)=>{const x=document.createElement('button');x.className='mitem';x.textContent=l;x.onclick=()=>{closeModal();f();};b.appendChild(x);};
     if (isMine(p)) {
       // 规则 997：ウォームアップ = 把行動済み的角色恢复为未行動，归位格由服务端读 fromSlot 决定
@@ -1287,7 +1293,7 @@ function stackMenu(p, onto) {
   // 'tapped' 必须显式列出（它不在服务端 ZONES 常量里）：漏了横置中的角色就无法作为叠放源/目标被列出
   for (const zn of ['field','hand','deck','trash','exile','tapped'])
     (my[zn]||[]).forEach(card => { if (card.i !== onto.i) opts.push({zn, card}); });
-  modal(`<h3>叠放到：${onto.c?cname(onto.c):'??'}（共 ${opts.length} 张可选，点选要叠上的卡）</h3>
+  modal(`<h3>叠放到：${onto.c?esc(cname(onto.c)):'??'}（共 ${opts.length} 张可选，点选要叠上的卡）</h3>
     <div class="rowwrap" style="max-height:50vh;overflow:auto"></div>
     <div class="row"><button class="primary" id="stackGo">确认叠放</button><button id="stackCancel">取消</button></div>`, b=>{
     const w = b.querySelector('.rowwrap'); const pick = new Set();
@@ -1304,7 +1310,7 @@ function stackMenu(p, onto) {
 // 加标记：文字 + 预设 + delta ±1
 function markerMenu(p, c) {
   const presets = ['伤害','+1/+1','指示物','充能'];
-  modal(`<h3>加标记：${c.c?cname(c.c):'??'}</h3>
+  modal(`<h3>加标记：${c.c?esc(cname(c.c)):'??'}</h3>
     <div>快捷：<span id="mkPresets" class="rowwrap"></span></div>
     <div class="row">文字：<input id="mkText" class="decko" style="min-height:0;flex:1" placeholder="标记文字（≤16字）"></div>
     <div class="row"><button id="mkPlus">+1</button><button id="mkMinus">-1</button><span class="hint">计数标记 ±1（减到 0 自动移除）</span></div>`, b=>{
@@ -1316,7 +1322,7 @@ function markerMenu(p, c) {
 }
 // 公开给对手：选持续时间（默认 5s，服务端 clamp[1,1000]）
 function revealMenu(p, c) {
-  modal(`<h3>公开给对手：${c.c?cname(c.c):'??'}</h3>
+  modal(`<h3>公开给对手：${c.c?esc(cname(c.c)):'??'}</h3>
     <div class="row">持续秒数：<input id="rvDur" type="number" min="1" max="1000" value="5" style="width:90px"></div>
     <div class="row"><button class="primary" id="rvGo">公开</button><button id="rvCancel">取消</button></div>`, b=>{
     b.querySelector('#rvCancel').onclick = closeModal;

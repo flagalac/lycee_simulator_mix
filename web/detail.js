@@ -175,7 +175,7 @@
       '<div class="cardinfo">' +
       `<img class="dp-img" src="${lyceeImg(cid)}" onerror="this.src='${back}'">` +
       '<div class="ci-body">' +
-      `<div class="tip-title">${nameHTML} <span class="tip-cid">${cid}${c.k ? ' ✦' : ''}</span></div>` +
+      `<div class="tip-title">${nameHTML} <span class="tip-cid">${esc(cid)}${c.k ? ' ✦' : ''}</span></div>` +
       `<div class="tip-line">${c.t} · EX${c.ex} · ${(c.a || []).map(ai).join('')}</div>` +
       `${pvp}${cost}` +
       (c.eff ? `<div class="tip-eff">${effIcons(c.eff)}</div>` : '<div class="tip-eff dim">（无效果文本）</div>') +

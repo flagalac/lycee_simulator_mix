@@ -118,7 +118,8 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 .zone .zlabel{position:absolute;top:2px;left:8px;font-size:11px;color:#8fa0b5;pointer-events:none}
 .zone .zcount{position:absolute;top:2px;right:8px;font-size:12px;color:var(--acc2);font-weight:700;pointer-events:none}
 .pile{position:relative}
-.pile img{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:72px;height:100px;object-fit:cover;border-radius:5px;box-shadow:0 0 0 1px #000,0 2px 6px #0009}
+/* v1.1：卡组/墓地/除外改成竖栏里的宽格子（400×130/140），卡图挪到右下角 —— 居中会压住快捷条与计数 */
+.pile img{position:absolute;right:10px;bottom:8px;width:72px;height:100px;object-fit:cover;border-radius:5px;box-shadow:0 0 0 1px #000,0 2px 6px #0009}
 .cardimg{position:absolute;width:84px;height:118px;border-radius:6px;box-shadow:0 2px 8px #000a;cursor:grab;user-select:none;touch-action:none}
 .cardimg.sel{outline:3px solid var(--acc)}
 .cardimg.facedown{background:#26303d}
@@ -277,7 +278,8 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
    容器横排在区标签（.zlabel top:2px，约占到 17px）下方，故 top:18px；
    父级（.zone / .slot-cell 等）可能整体关了指针事件，容器自己保持 none 只让按钮恢复 auto，
    避免整条透明底挡住底下的叠堆拖拽与右键 */
-.pile-actions{position:absolute;left:6px;right:6px;top:18px;z-index:40;
+/* v1.1：宽格子里快捷条改贴左下（原来 top:18px 会压在居中卡图上），右侧留给卡图 */
+.pile-actions{position:absolute;left:6px;right:auto;top:auto;bottom:6px;z-index:40;
   display:flex;flex-direction:row;flex-wrap:nowrap;align-items:center;gap:4px;
   pointer-events:none;overflow:visible}
 /* 按钮 ~28×20：比顶栏按钮小一号，弱边框不抢桌布视觉；pointer-events:auto 是必须的

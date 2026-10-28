@@ -25,6 +25,13 @@ const TAPPED = 'tapped';
 // 官方 6 格位（持有者视角）：G/H/I = AF 前卫左中右，J/K/L = DF 后卫左中右（docs/09 §2.1）
 const SLOTS = ['G', 'H', 'I', 'J', 'K', 'L'];
 const ITEM_LIMIT = 1;   // 0240 519 行：一个角色同时只能装备 1 张道具
+// 卡号格式白名单（SEC-1）：init 是全桌唯一造卡入口，卡号会被前端拼进 innerHTML（各种右键菜单标题），
+// 不在这里卡死就是**存储型 XSS** —— A 装一套卡号含 <img onerror=...> 的卡组，B 右键那张卡即中招。
+// 白名单只放行「字母数字-字母数字」：HTML 元字符（< > " ' & 空格 / =）天然全部出局。
+// 放宽到允许 T1-A / N-1 这类占位号（e2e 与自定义代理卡在用），但不接受任何标点。
+function validCardId(string $cid): bool {
+    return (bool)preg_match('/^[A-Za-z0-9]{1,4}-[0-9A-Za-z]{1,7}$/', $cid);
+}
 // 卡号前缀 → 层：服务端不加载卡库，卡号自带类型。CH=角色 AR=场地 IT=道具，其余（EV 等）归 other
 function cardLayer(string $cid): string {
     $p = strtoupper(substr($cid, 0, 2));
@@ -407,7 +414,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     break;
                 }
                 $r['zones'][$target] = newZones();
-                $n = 0;
+                $n = 0; $bad = 0;
                 $raw = $op['cards'] ?? [];
                 if (!is_array($raw)) $raw = [];
                 foreach ($raw as $cid) {
@@ -415,10 +422,15 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     if (!is_string($cid) && !is_int($cid) && !is_float($cid)) continue;
                     $cid = trim((string)$cid);
                     if ($cid === '') continue;
+                    // SEC-1：卡号不合格式一律丢弃（见 validCardId 注释）。不能「照单全收再靠前端转义兜底」——
+                    // 卡号会落盘进房间 JSON，是存储型数据，入口就该干净。
+                    if (!validCardId($cid)) { $bad++; continue; }
                     $r['zones'][$target]['deck'][] = mkcard($r, $cid);
                     $n++;
                 }
-                addLog($r, $seat, ($target === $seat ? '' : "P$target ") . "装载卡组（$n 张）并洗牌");
+                addLog($r, $seat, ($target === $seat ? '' : "P$target ")
+                    . "装载卡组（$n 张）并洗牌"
+                    . ($bad ? "，忽略 $bad 张非法卡号" : ''));
                 shuffle($r['zones'][$target]['deck']);
                 break;
             }

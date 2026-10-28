@@ -600,11 +600,13 @@ function tapOps(w) {
     const clash = [];
     for (const p of ['2', '1']) for (const zn of ['hand', 'deck', 'trash', 'exile', 'field'])
       if (overlaps(ZR[p].tapped, ZR[p][zn])) clash.push(`${p}.tapped↔${p}.${zn}`);
-    chk('T-U01', '行動済み区与其余五区矩形不重叠（新点对称坐标）',
-      '2P tapped=[20,28,400,132]；1P tapped=[1180,740,400,132]，与 hand/deck/trash/exile/field 无交叠',
+    // 坐标是写死的：v1.1 把行動済み留在竖栏并整体上移/下移 6px（2P y 28→22、1P y 740→746），
+    // 写死的好处是「谁挪了坐标」会立刻变红，而不是被一个恒真的重叠检查悄悄放过。
+    chk('T-U01', '行動済み区与其余五区矩形不重叠（v1.1 点对称坐标）',
+      '2P tapped=[20,22,400,132]；1P tapped=[1180,746,400,132]，与 hand/deck/trash/exile/field 无交叠',
       `2P tapped=${JSON.stringify(ZR['2'].tapped)}；1P tapped=${JSON.stringify(ZR['1'].tapped)}；冲突=${clash.join(',') || '无'}`,
-      clash.length === 0 && JSON.stringify(ZR['2'].tapped) === JSON.stringify([20, 28, 400, 132])
-      && JSON.stringify(ZR['1'].tapped) === JSON.stringify([1180, 740, 400, 132]));
+      clash.length === 0 && JSON.stringify(ZR['2'].tapped) === JSON.stringify([20, 22, 400, 132])
+      && JSON.stringify(ZR['1'].tapped) === JSON.stringify([1180, 746, 400, 132]));
 
     // init 会重置本座位全部区域，用作干净的行動済み用例前置
     await u.w.LyceeApp.op({ op: 'init', cards: ['CH-0001', 'CH-0002'] });
@@ -783,6 +785,45 @@ function tapOps(w) {
       `mode=${grid.w.LyceeGallery && grid.w.LyceeGallery.getMode()}；gcard=${!!gcard}；deck ${beforeGallery}→${afterGallery}`,
       !!grid.w.LyceeGallery && grid.w.LyceeGallery.getMode() === 'gallery' && !!gcard && afterGallery === beforeGallery + 1);
     grid.dom.window.close();
+
+    // L-U10 真实 DOM 里的竖栏构成：不读 ZR 常量，而是读 jsdom 渲染出来的 .zone 内联样式
+    // （jsdom 不做布局，getBoundingClientRect 全是 0，只有 style.left/top/width/height 可信），
+    // 这样「常量改了但渲染没跟上」也会立刻变红。
+    const px = v => parseFloat(String(v || '').replace('px', ''));
+    const domRect = (seat, zn) => {
+      const el = u.w.document.querySelector(`#table .zone[data-zone="${zn}"][data-seat="${seat}"]`);
+      if (!el) return null;
+      return { x: px(el.style.left), y: px(el.style.top), w: px(el.style.width), h: px(el.style.height) };
+    };
+    const domZones = seat => Array.from(u.w.document.querySelectorAll(`#table .zone[data-seat="${seat}"]`))
+      .map(el => ({ zn: el.dataset.zone, x: px(el.style.left), y: px(el.style.top), w: px(el.style.width), h: px(el.style.height) }));
+    const f1d = domRect('1', 'field'), f2d = domRect('2', 'field');
+    const rightEdge1 = f1d ? f1d.x + f1d.w : NaN, leftEdge1 = f1d ? f1d.x : NaN;
+    // 1P：竖栏三区在 field 右边界以右；手牌/除外在 field 左边界以左（field 自己是基准，不参与）
+    const colDom1 = domZones('1').filter(o => o.x >= rightEdge1).map(o => o.zn).sort();
+    const sideDom1 = domZones('1').filter(o => o.x + o.w <= leftEdge1).map(o => o.zn).sort();
+    // 2P 是点对称镜像：竖栏三区在 field 左边界以左，手牌/除外在右边界以右
+    const colDom2 = domZones('2').filter(o => o.x + o.w <= f2d.x).map(o => o.zn).sort();
+    const sideDom2 = domZones('2').filter(o => o.x >= f2d.x + f2d.w).map(o => o.zn).sort();
+    const wantCol = ['deck', 'trash', 'tapped'].sort(), wantSide = ['exile', 'hand'].sort();
+    const colOK = JSON.stringify(colDom1) === JSON.stringify(wantCol) && JSON.stringify(colDom2) === JSON.stringify(wantCol);
+    const sideOK = JSON.stringify(sideDom1) === JSON.stringify(wantSide) && JSON.stringify(sideDom2) === JSON.stringify(wantSide);
+    // 上下相邻 = 同 x 同宽，且一格的 bottom ≤ 另一格的 top（两座位上下顺序相反，允许任一方向）
+    const stackOK = ['1', '2'].every(p => {
+      const d = domRect(p, 'deck'), t = domRect(p, 'trash');
+      return !!d && !!t && d.x === t.x && d.w === t.w
+        && (d.y + d.h <= t.y || t.y + t.h <= d.y);
+    });
+    const stackTxt = ['1', '2'].map(p => {
+      const d = domRect(p, 'deck'), t = domRect(p, 'trash');
+      return `${p}: deck[${d && d.x},${d && d.y},${d && d.w},${d && d.h}] trash[${t && t.x},${t && t.y},${t && t.w},${t && t.h}]`;
+    }).join('；');
+    chk('L-U10', '渲染出的 DOM：1P 竖栏只有 deck/trash/tapped，hand/exile 在场地左侧，deck/trash 上下相邻',
+      `1P 场地右边界 ${rightEdge1} 以右恰为 deck/trash/tapped；场地左边界 ${leftEdge1} 以左恰为 hand/exile；`
+      + 'deck 与 trash 同 x 同宽且上下相邻（竖排而非横排）',
+      `1P竖栏=${JSON.stringify(colDom1)}；1P空角=${JSON.stringify(sideDom1)}；2P竖栏=${JSON.stringify(colDom2)}；2P空角=${JSON.stringify(sideDom2)}；${stackTxt}`,
+      colOK && sideOK && stackOK,
+      '行動済み必须留在竖栏（规则 499-506 的独立暂存区）；deck/trash 竖排两格才放得下第三个区');
   }
 
   /* ─────── L. 汇总 ─────── */

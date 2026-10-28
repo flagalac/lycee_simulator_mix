@@ -994,6 +994,38 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       `status=${num.status} ok=${num.json && num.json.ok} rev=${num.json && num.json.rev} body 片段=${num.txt.slice(0, 70)}`,
       cleanOK(num) && !!num.json.rev, 'dstSeat 先 sstr() 规整为字符串，再 in_array(..., [\'1\',\'2\'], true) 严格校验');
 
+    // G-10 SEC-1 存储型 XSS：卡号会落盘进房间 JSON、又会被前端拼进 innerHTML（右键菜单标题等），
+    // 所以入口（init）必须挡住含 HTML 元字符的卡号 —— 不能只靠前端转义兜底
+    const xss = await srvPostText('op', { room: RIDC, token: TC1, pass: '', ops: [{ op: 'init', cards: ['<img src=x onerror=alert(1)>', 'CH-4426', 'CH-4426B'] }] });
+    const xDeck = (xss.json && xss.json.zones) ? xss.json.zones['1'].deck : [];
+    const xLog = (xss.json && xss.json.log ? xss.json.log.slice(-1)[0] : {}) || {};
+    chk('G-10', 'SEC-1：init 恶意卡号（含 < > = 空格）被服务端丢弃 ★P0',
+      'deck 只剩 2 张合法卡，日志标「忽略 1 张非法卡号」',
+      'deck=' + xDeck.length + ' cids=' + JSON.stringify(xDeck.map(c => c.c)) + ' log=' + xLog.m,
+      cleanOK(xss) && xDeck.length === 2
+        && xDeck.every(c => /^[A-Za-z0-9]{1,4}-[0-9A-Za-z]{1,7}$/.test(String(c.c || '')))
+        && /忽略 1 张非法卡号/.test(String(xLog.m || '')),
+      'validCardId() 白名单 ^[A-Za-z0-9]{1,4}-[0-9A-Za-z]{1,7}$：HTML 元字符天然全部出局');
+
+    // G-11 SEC-1 前端第二道闸：卡号/卡名拼进 innerHTML 前必须 esc()（老房间已落盘的脏卡号也能挡住）
+    const JS_FILES = ['app.js', 'detail.js', 'extras.js', 'gallery.js', 'rules.js'];
+    let bareCid = 0, bareName = 0;
+    for (const f of JS_FILES) {
+      let s = ''; try { s = fs.readFileSync(path.join(ROOT, 'web', f), 'utf8'); } catch (e) { s = ''; }
+      for (const line of s.split(/\r?\n/)) {
+        // 只看「会被拼进 HTML 片段」的那些行：纯日志/导出文本（下游另有 esc）不算违规
+        const intoHTML = /innerHTML|modal\(|<span|<div|tip-|class="/.test(line);
+        if (!intoHTML) continue;
+        if (/\$\{cid\}/.test(line) && !/\$\{esc\(cid\)\}/.test(line)) bareCid++;
+        if (/\$\{cname\(/.test(line)) bareName++;
+      }
+    }
+    chk('G-11', 'SEC-1：前端 innerHTML 中的卡号/卡名一律 esc()（无裸插值）',
+      'web/*.js 拼 HTML 的行里不存在未转义的 ${cid} 或 ${cname(...)}',
+      '裸 ${cid} 行数=' + bareCid + '，裸 ${cname(...)} 行数=' + bareName,
+      bareCid === 0 && bareName === 0,
+      '服务端白名单挡入口，前端 esc() 兜存量；两道闸缺一不可');
+
     await op(RIDC, TC1, '', [{ op: 'restart' }]);
   }
 
@@ -1374,6 +1406,53 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const zoneKeysOK = ['1', '2'].every(p => JSON.stringify(Object.keys(zr[p]).sort()) === JSON.stringify([...legal].sort()));
     chk('L-04', '双方六区矩形两两不重叠（含 hand/tapped）', '12 个矩形无正面积交叠，且每座位恰好只有六个合法区',
       `区键正确=${zoneKeysOK}；冲突=${clashes.join(',') || '无'}`, zoneKeysOK && clashes.length === 0);
+
+    // L-09 竖栏只剩「卡组 + 墓地 + 行動済み」：v1.1 起手牌/除外搬走，竖栏必须只剩这三个，
+    // 且 deck 与 trash 是「同 x 同宽的上下两格」——竖排两格才叫竖栏，横排会让竖栏变成两列、挤掉行動済み。
+    const colZones = ['deck', 'trash', 'tapped'];
+    const colOut = {};
+    for (const p of ['1', '2']) {
+      const f = zr[p].field;
+      colOut[p] = colZones.filter(zn => p === '1' ? zr[p][zn][0] > f[0] + f[2] : zr[p][zn][0] + zr[p][zn][2] < f[0]);
+    }
+    const colOutOK = colOut['1'].length === 3 && colOut['2'].length === 3;
+    const sameCol = ['1', '2'].every(p => zr[p].deck[0] === zr[p].trash[0] && zr[p].deck[2] === zr[p].trash[2]);
+    const sameH = ['1', '2'].every(p => zr[p].deck[3] === zr[p].trash[3]);
+    // 纵向分离 = 一格的 bottom ≤ 另一格的 top（两座位上下顺序恰好相反，故允许任一方向）
+    const vertSep = ['1', '2'].every(p => zr[p].deck[1] + zr[p].deck[3] <= zr[p].trash[1]
+      || zr[p].trash[1] + zr[p].trash[3] <= zr[p].deck[1]);
+    chk('L-09', '竖栏只剩「卡组 + 墓地 + 行動済み」，deck/trash 为同宽上下两格',
+      '1P 三区 x > field 右边界；2P 三区 x+w < field.x；deck 与 trash 同 x 同宽、deck.h === trash.h 且纵向分离',
+      `1P竖栏=${colOut['1'].join(',') || '无'}（field右界=${f1[0] + f1[2]}）；2P竖栏=${colOut['2'].join(',') || '无'}（field.x=${f2[0]}）；`
+      + `同x同宽=${sameCol}；等高=${sameH}（1P ${zr['1'].deck[3]}/${zr['1'].trash[3]}，2P ${zr['2'].deck[3]}/${zr['2'].trash[3]}）；纵向分离=${vertSep}`,
+      colOutOK && sameCol && sameH && vertSep,
+      '行動済み是「已行动/被卡效横出去的卡」的独立暂存区（规则 499-506），不是场地的一部分，必须留在竖栏里');
+
+    // L-10 手牌/除外搬到原本留空的对称空角：1P→左下空角，2P→右上空角
+    const cornerOK = p => ['hand', 'exile'].every(zn => {
+      const r = zr[p][zn];
+      return p === '1' ? (r[0] + r[2] < f1[0] && r[1] > 430) : (r[0] > f2[0] + f2[2] && r[1] + r[3] < 430);
+    });
+    const cornerTxt = p => ['hand', 'exile'].map(zn => `${zn}=${JSON.stringify(zr[p][zn])}`).join('；');
+    chk('L-10', '手牌与除外搬到对称空角（1P 左下 / 2P 右上）',
+      '1P hand/exile 完全在 field 左侧（x+w < 440）且 y > 430；2P 完全在 field 右侧（x > 1160）且 y+h < 430',
+      `1P ${cornerTxt('1')}（field.x=${f1[0]}）；2P ${cornerTxt('2')}（field右界=${f2[0] + f2[2]}）`,
+      cornerOK('1') && cornerOK('2'),
+      '空角是 v1.0 点对称布局留下的唯一空白，手牌/除外放这里才不会与竖栏或场地抢位');
+
+    // L-11 六区逐区严格点对称 + 12 矩形两两不重叠 + 全部落在桌面内
+    const asym = [];
+    for (const zn of legal) {
+      const a = zr['1'][zn], b = zr['2'][zn];
+      const mirrored = [1600 - a[0] - a[2], 900 - a[1] - a[3], a[2], a[3]];
+      if (JSON.stringify(b) !== JSON.stringify(mirrored)) asym.push(`${zn}: 2P=${JSON.stringify(b)} 应为 ${JSON.stringify(mirrored)}`);
+    }
+    const oob = rects.filter(o => o.r[0] < 0 || o.r[1] < 0 || o.r[0] + o.r[2] > 1600 || o.r[1] + o.r[3] > 900)
+      .map(o => `${o.p}.${o.zn}=${JSON.stringify(o.r)}`);
+    chk('L-11', '六区逐区严格点对称 + 12 矩形两两不重叠 + 全在桌面内',
+      '每区 ZR[2][zn] 恰等于 ZR[1][zn] 的 (1600-x-w, 900-y-h)；12 矩形无正面积交叠；全部落在 0..1600 / 0..900',
+      `不对称=${asym.join('；') || '无'}；冲突=${clashes.join(',') || '无'}；越界=${oob.join('；') || '无'}`,
+      asym.length === 0 && clashes.length === 0 && oob.length === 0);
   }
   {
     const rmL = await mkRoom('QA-v1行动済房', '');
