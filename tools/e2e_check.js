@@ -688,7 +688,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     st2.zones['1'].hand.length === 3 && st2.zones['1'].hand.every(c => c.c === null));
 
   // move 到场上
-  const hid = st1.zones['1'].hand[0].i;
+  // ⚠️ 不能固定取 hand[0]：init 会洗牌，首张可能是道具（IT），而道具落到**没有角色的空格**
+  //    会被规则判定破棄（S-07 覆盖的正是这条正确行为）—— 拿它测「手牌→场上」会隔几轮假红一次，
+  //    并在下一行 `field[0].i` 直接 FATAL 掉整轮。取手牌里第一张能独立落格的卡（CH/AR/EV），
+  //    断言本身一字未改（仍然校验 slot/layer/无 x/y）。
+  const hid = (st1.zones['1'].hand.find(c => !/^IT-/i.test(String(c.c))) || st1.zones['1'].hand[0]).i;
   // 场地已格位化（docs/09）：落点用官方 6 格位字母，不再回填自由 x/y，层级由卡号前缀推导
   st1 = await op(RID, T1, '', [{ op: 'move', ids: [hid], zone: 'field', slot: 'G' }]);
   chk('B-11', 'op:move 手牌→场上（格位化）', 'field 长度 1，slot=G，layer 由卡号前缀推导，不再有 x/y',
@@ -1329,10 +1333,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       !!tc && tc.slot === 'tapped' && tc.fromSlot === 'G' && tc.r === 1 && tc.f === true && tc.layer === 'char'
       && !fl(t).find(c => c.c === TCH[0]));
     const ti = tp(t).find(c => c.c === TIT[0]);
-    chk('T-02', '道具跟着角色一起进行動済み区（§6.3①：行動済み不是离场，等价原地转 90°）',
-      `tapped 里有 ${TIT[0]}，host 仍是 ${TID[TCH[0]]}，fromSlot 与宿主一致，r=1`,
+    // v1.2（S1）：道具跟着宿主一起横过来，但它在横置区**只是横向き**，不再继承宿主的 fromSlot ——
+    // fromSlot 是「ウォームアップ归位坐标」，只属于角色；道具若也带上，就会被误判成可归位的角色。
+    chk('T-02', '道具跟着角色一起进行動済み区（§6.3①；v1.2：道具只带横向き，不带 fromSlot）',
+      `tapped 里有 ${TIT[0]}，host 仍是 ${TID[TCH[0]]}，r=1、layer=item、无 fromSlot`,
       JSON.stringify(ti),
-      !!ti && ti.host === TID[TCH[0]] && ti.fromSlot === 'G' && ti.r === 1 && ti.layer === 'item'
+      !!ti && ti.host === TID[TCH[0]] && ti.r === 1 && ti.layer === 'item' && ti.fromSlot === undefined
       && !fl(t).find(c => c.c === TIT[0]));
     const ta = fl(t).find(c => c.c === TAR[0]);
     chk('T-03', '场地卡不跟着走：tapped 里没有 area，原格 field 里 area 仍在（§6.3②）',
@@ -1359,26 +1365,176 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       && !!b2 && b2.slot === 'G' && b2.host === TID[TCH[0]] && b2.r === 0 && b2.fromSlot === undefined
       && tp(t).length === 0);
 
-    /* T-06 非角色卡进行動済み区 → 破棄 */
+    /* T-06 v1.2（S1）：非角色卡进横置区 = 卡效造成的「横向き」，不再破棄
+       规则 144-145 横向き 的主语是「カード」（任意卡）；2228 更是把墓地里的角色横着放。
+       旧实现「只有角色才能进横置区、其它一律破棄」会白白吃掉被卡效横出去的道具/场地/事件卡。 */
     t = await O1([{ op: 'move', ids: [TID[TAR[0]]], zone: 'tapped' }]);
-    chk('T-06', '非角色卡进 tapped → 被拒并进 trash（只有角色能变为行動済み）',
-      `${TAR[0]} 进墓地、不在 tapped，日志含「只有角色卡可以变为行動済み，其他卡被破坏」`,
-      `trash=${JSON.stringify(tr(t).map(c => c.c))}；tapped=${JSON.stringify(tp(t).map(c => c.c))}；日志=${logs(t)}`,
-      !!tr(t).find(c => c.c === TAR[0]) && !tp(t).find(c => c.c === TAR[0])
-      && /只有角色卡可以变为行動済み，其他卡被破坏/.test(logs(t)));
+    const tar6 = tp(t).find(c => c.c === TAR[0]);
+    chk('T-06', '非角色卡进横置区 → 保留为「横向き」（不再破棄，规则 144-145 / 2228）',
+      `${TAR[0]} 留在 tapped（layer=area、r=1、无 fromSlot）、不进墓地，日志含「横向き」且不含「行動済み」`,
+      `tapped=${JSON.stringify(tar6)}；trash=${JSON.stringify(tr(t).map(c => c.c))}；日志=${logs(t)}`,
+      !!tar6 && tar6.layer === 'area' && tar6.r === 1 && tar6.fromSlot === undefined
+      && !tr(t).find(c => c.c === TAR[0]) && /横向き/.test(logs(t)) && !/行动済み|行動済み/.test(logs(t).split('横向き')[1] || ''),
+      '行動済み 只属于场上的角色（0229 499-506）；横向き 是任意卡的通用摆放状态，两者不能混为一谈');
 
     /* T-07 sanitize 覆盖 tapped + undo 还原行動済み状态 */
     t = await O1([{ op: 'move', ids: [TID[TCH[0]]], zone: 'tapped' }]);
     const v2 = await V2();
     const seenT = (v2.zones['1'].tapped || []).find(c => c.c === TCH[0]);
     const snapT = JSON.stringify(tp(t).map(c => ({ i: c.i, c: c.c, slot: c.slot, layer: c.layer, host: c.host, fromSlot: c.fromSlot, r: c.r })));
+    const nTappedBefore = tp(t).length;      // v1.2 起横置区还可能留着横向き的场地卡，别写死 2
     t = await O1([{ op: 'move', ids: [TID[TCH[0]]], zone: 'trash' }]);   // 从行動済み区破坏掉
     t = await O1([{ op: 'undo' }]);
     const backT = JSON.stringify(tp(t).map(c => ({ i: c.i, c: c.c, slot: c.slot, layer: c.layer, host: c.host, fromSlot: c.fromSlot, r: c.r })));
     chk('T-07', 'sanitize 覆盖 tapped（对端可见）+ undo 后行動済み状态完全还原',
       `P2 视角能读到 tapped 里的卡号与 fromSlot；撤销「破坏」后 tapped 逐字段还原`,
       `P2 见=${JSON.stringify(seenT)}；还原一致=${backT === snapT}（${backT}）`,
-      !!seenT && seenT.c === TCH[0] && seenT.fromSlot === 'G' && backT === snapT && tp(t).length === 2);
+      !!seenT && seenT.c === TCH[0] && seenT.fromSlot === 'G' && backT === snapT && tp(t).length === nTappedBefore);
+
+    /* ── T-08 / T-09：v1.2 S1 语义分离 + S4 ウォームアップ「同一角色不能两次」（规则 997）── */
+    // 先把这一格清空，避免前面的残留状态干扰（warmup 名单是本回合累计的）
+    t = await O1([{ op: 'turnEnd' }]);
+    const nonChar = tp(t).find(c => c.layer === 'area') || tp(t).find(c => c.layer !== 'char');
+    chk('T-08', '横置区两类卡语义分离：角色有 fromSlot（行動済み），其它层只有横向き',
+      '角色 fromSlot 落在 G..L；非角色卡的 fromSlot 必须是 undefined（前端据此只给「横」角标、不给归位菜单）',
+      `角色=${JSON.stringify(tp(t).find(c => c.layer === 'char'))}；非角色=${JSON.stringify(nonChar)}`,
+      /^[G-L]$/.test(String((tp(t).find(c => c.layer === 'char') || {}).fromSlot || ''))
+      && !!nonChar && nonChar.fromSlot === undefined && nonChar.r === 1,
+      '反推「卡横着就是行動済み」是错的：卡效横出去的卡（2228）不产生行動済み');
+
+    // 第一次归位（记录进 warmup）→ 再横置 → 第二次归位必须被拒
+    const revPre = t.rev;
+    t = await O1([{ op: 'move', ids: [TID[TCH[0]]], zone: 'tapped' }]);
+    t = await O1([{ op: 'move', ids: [TID[TCH[0]]], zone: 'field' }]);          // 第 1 次ウォームアップ
+    const warm1 = !!fl(t).find(c => c.c === TCH[0] && c.slot === 'G');
+    t = await O1([{ op: 'move', ids: [TID[TCH[0]]], zone: 'tapped' }]);
+    const revB = t.rev;
+    const blocked = await O1([{ op: 'move', ids: [TID[TCH[0]]], zone: 'field' }]);   // 第 2 次 → 应被拒
+    const warns = (blocked.secret && blocked.secret.warn) || [];
+    chk('T-09', '同一角色在一次ウォームアップ中不能归位两次（规则 997）',
+      '第 2 次归位被拒：rev 不变、卡仍在横置区、返回 secret.warn 指明 997',
+      `第1次归位=${warm1}；rev ${revB}→${blocked.rev}；卡仍在 tapped=${!!tp(blocked).find(c => c.c === TCH[0])}；warn=${JSON.stringify(warns)}`,
+      warm1 && blocked.rev === revB && !!tp(blocked).find(c => c.c === TCH[0])
+      && warns.some(v => v.op === 'move' && Array.isArray(v.ids) && v.ids.includes(TID[TCH[0]]) && /997/.test(v.msg || '')),
+      '997：「１回のウォームアップで同じキャラを２回指定することはできません」');
+
+    const afterEnd = await O1([{ op: 'turnEnd' }]);
+    const okEnd = await O1([{ op: 'move', ids: [TID[TCH[0]]], zone: 'field' }]);
+    chk('T-10', 'turnEnd 重置ウォームアップ计数后，同一角色可再次归位',
+      'turnEnd 写日志；之后同一张卡归位成功（回到 G、r=0）',
+      `turnEnd 日志=${logs(afterEnd, 1)}；归位后=${JSON.stringify(fl(okEnd).find(c => c.c === TCH[0]))}`,
+      /ウォームアップ/.test(logs(afterEnd, 1))
+      && !!fl(okEnd).find(c => c.c === TCH[0] && c.slot === 'G' && c.r === 0),
+      '只清自己座位：替对手清等于帮他违规多摇一次');
+    void revPre;
+  }
+
+  /* ---------- V. v1.2 横置区通用化（S1）+ turnEnd 座位隔离（S4） ----------
+     编号另起 V 段而不是续在 T 段后面：T-01~T-10 是 v1.1 的「独立行動済み区」整体验收，
+     V 段是 v1.2 才落地的语义分离与回合隔离，分开编号才能一眼看出是哪一轮的需求在红。 */
+  section('V · v1.2 横置区通用化与 turnEnd 座位隔离（真实 HTTP 双座位）');
+  {
+    const rmV = await mkRoom('QA-v12房', '');
+    const jV = await srvPost('join', { player: 'P2v', room: rmV.room, pass: '' });
+    const RV = rmV.room, TV2 = jV.json.token;
+    const O1 = ops => op(RV, rmV.token, '', ops);
+    const O2 = ops => op(RV, TV2, '', ops);
+    const VCH = 'CH-2001', VIT = 'IT-2001', VEV = 'EV-2001';
+    const tp = (st, seat) => st.zones[seat || '1'].tapped || [];
+    const fl = (st, seat) => st.zones[seat || '1'].field || [];
+    const tr = (st, seat) => st.zones[seat || '1'].trash || [];
+    const logs = (st, n) => (st.log || []).slice(-(n || 3)).map(l => l.m).join(' | ');
+
+    const VID = {};
+    let v = await O1([{ op: 'init', cards: [VCH, VIT, VEV] }]);
+    v = await O1([{ op: 'draw', n: 3 }]);
+    for (const c of v.zones['1'].hand) VID[c.c] = c.i;
+    // 角色先占 G 格，道具才挂得上去（道具落在无角色的格会被破棄，那是 S-07 的正确行为）
+    v = await O1([{ op: 'move', ids: [VID[VCH]], zone: 'field', slot: 'G' }]);
+    v = await O1([{ op: 'move', ids: [VID[VIT]], zone: 'field', slot: 'G' }]);
+
+    /* V-01 非角色卡进横置区 = 仅横向き（T-06 已覆盖 area，这里补 item 与 other） */
+    v = await O1([{ op: 'move', ids: [VID[VIT]], zone: 'tapped' }]);
+    const vIt = tp(v).find(c => c.c === VIT);
+    const lgIt = logs(v, 2);                       // 日志要当场取：下一次 move 会把它挤出尾部
+    v = await O1([{ op: 'move', ids: [VID[VEV]], zone: 'tapped' }]);
+    const vEv = tp(v).find(c => c.c === VEV);
+    const lgEv = logs(v, 2);
+    chk('V-01', '非角色卡进横置区（item / other）→ 保留为「横向き」，不破棄、无 fromSlot',
+      `道具 ${VIT} 与事件 ${VEV} 都留在 tapped（layer 分别为 item/other、r=1、fromSlot=undefined）`
+      + '、都不进墓地；两条日志都含「横向き」且都不含「行動済み」',
+      `道具=${JSON.stringify(vIt)}；事件=${JSON.stringify(vEv)}；`
+      + `trash=${JSON.stringify(tr(v).map(c => c.c))}；日志(道具)=${lgIt}；日志(事件)=${lgEv}`,
+      !!vIt && vIt.layer === 'item' && vIt.r === 1 && vIt.fromSlot === undefined
+      && !!vEv && vEv.layer === 'other' && vEv.r === 1 && vEv.fromSlot === undefined
+      && !tr(v).find(c => c.c === VIT) && !tr(v).find(c => c.c === VEV)
+      && /横向き/.test(lgIt) && !/行动済み|行動済み/.test(lgIt)
+      && /横向き/.test(lgEv) && !/行动済み|行動済み/.test(lgEv),
+      'T-06 只测了 area；三类非角色层（area/item/other）都必须只是横向き —— 旧实现「非角色一律破棄」会吃掉卡效横出去的道具与事件卡（规则 144-145 / 2228）');
+
+    /* V-02 横置区里的非角色卡（拿不出 fromSlot）仍能回到场上，不被当成非法卡破棄 */
+    const trBeforeV2 = tr(v).length;
+    v = await O1([{ op: 'move', ids: [VID[VIT]], zone: 'field' }]);
+    const itBack = fl(v).find(c => c.c === VIT);
+    v = await O1([{ op: 'move', ids: [VID[VEV]], zone: 'field' }]);
+    const evBack = fl(v).find(c => c.c === VEV);
+    chk('V-02', '横置区里的非角色卡（无 fromSlot）→ 能正常回到场上，不被破棄',
+      `道具回到宿主所在格（slot 非空、host 不变、r=0、无 fromSlot），事件卡自动补一个空格；两张都不进墓地`,
+      `道具=${JSON.stringify(itBack)}；事件=${JSON.stringify(evBack)}；trash ${trBeforeV2}→${tr(v).length}=${JSON.stringify(tr(v).map(c => c.c))}；tapped=${JSON.stringify(tp(v).map(c => c.c))}`,
+      !!itBack && itBack.layer === 'item' && !!itBack.slot && itBack.r === 0 && itBack.fromSlot === undefined
+      && !!evBack && evBack.layer === 'other' && !!evBack.slot
+      && tr(v).length === trBeforeV2 && !tp(v).some(c => c.c === VIT || c.c === VEV),
+      '「解除横向き」与「ウォームアップ归位」共用同一条 move → field；服务端若拿 fromSlot 当必填，'
+      + '没有来源格的卡就会被破棄 —— 卡效横出去的卡将再也回不了场');
+
+    /* V-03 turnEnd 只清自己座位：P1 结束后，P2 的ウォームアップ计数必须原封不动 */
+    const P2CH = 'CH-2002';
+    let v2 = await O2([{ op: 'init', cards: [P2CH] }]);
+    v2 = await O2([{ op: 'draw', n: 1 }]);
+    const p2id = v2.zones['2'].hand[0].i;
+    const p2Up = () => O2([{ op: 'move', ids: [p2id], zone: 'tapped' }]);
+    const p2Back = () => O2([{ op: 'move', ids: [p2id], zone: 'field' }]);
+    await O2([{ op: 'move', ids: [p2id], zone: 'field', slot: 'G' }]);
+    await p2Up();
+    const p2First = await p2Back();                                   // P2 第 1 次归位 → 成功
+    const okP2First = !!fl(p2First, '2').find(c => c.c === P2CH && c.slot === 'G');
+    await p2Up();
+    const p2Blocked1 = await p2Back();                                // P2 第 2 次 → 应被拒
+    const okP2Blocked1 = !!tp(p2Blocked1, '2').find(c => c.c === P2CH);
+
+    // P1 自己同样走一遍「横置 → 归位(成功) → 再横置 → 归位(被拒)」
+    await O1([{ op: 'move', ids: [VID[VCH]], zone: 'tapped' }]);
+    const p1First = await O1([{ op: 'move', ids: [VID[VCH]], zone: 'field' }]);
+    const okP1First = !!fl(p1First).find(c => c.c === VCH && c.slot === 'G');
+    await O1([{ op: 'move', ids: [VID[VCH]], zone: 'tapped' }]);
+    const p1Blocked = await O1([{ op: 'move', ids: [VID[VCH]], zone: 'field' }]);
+    const okP1Blocked = !!tp(p1Blocked).find(c => c.c === VCH);
+
+    // 关键一步：P1 结束回合 —— 只该清 P1
+    await O1([{ op: 'turnEnd' }]);
+    const p1After = await O1([{ op: 'move', ids: [VID[VCH]], zone: 'field' }]);
+    const okP1After = !!fl(p1After).find(c => c.c === VCH && c.slot === 'G' && c.r === 0);
+
+    const revP2Before = (await state(RV, TV2, '')).rev;
+    const p2Still = await p2Back();                                   // P2 未结束回合 → 必须仍被拒
+    const p2Warn = ((p2Still.secret || {}).warn) || [];
+    const okP2Still = p2Still.rev === revP2Before
+      && !!tp(p2Still, '2').find(c => c.c === P2CH)
+      && p2Warn.some(x => x.op === 'move' && Array.isArray(x.ids) && x.ids.includes(p2id) && /997/.test(x.msg || ''));
+
+    await O2([{ op: 'turnEnd' }]);                                    // P2 自己结束回合后应解锁
+    const p2Ok = await p2Back();
+    const okP2Ok = !!fl(p2Ok, '2').find(c => c.c === P2CH && c.slot === 'G' && c.r === 0);
+
+    chk('V-03', 'turnEnd 只清自己座位：P1 结束后 P2 的ウォームアップ计数不受影响',
+      'P1 结束回合后自己可再次归位；P2 没结束回合，其第 2 次归位仍被拒（rev 不变、卡仍在横置区、warn 含 997）；'
+      + 'P2 自己 turnEnd 后才解锁',
+      `P1：第1次归位=${okP1First} → 第2次被拒=${okP1Blocked} → turnEnd 后归位=${okP1After}；`
+      + `P2：第1次归位=${okP2First} → 第2次被拒=${okP2Blocked1} → P1 turnEnd 后仍被拒=${okP2Still}`
+      + `（rev ${revP2Before}→${p2Still.rev}，warn=${JSON.stringify(p2Warn)}）→ P2 turnEnd 后归位=${okP2Ok}`,
+      okP1First && okP1Blocked && okP1After && okP2First && okP2Blocked1 && okP2Still && okP2Ok,
+      'turnEnd 若清双方名单，等于替对手违规多摇一次ウォームアップ（规则 997 的「同一次不能两次」会被绕过）；'
+      + '反过来若连自己都不清，玩家将永远摇不醒第二张');
   }
 
   /* ---------- L. v1.0 布局 / 行動済み / 旧房间兼容 ---------- */

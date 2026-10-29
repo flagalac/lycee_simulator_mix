@@ -31,7 +31,7 @@ const { JSDOM, VirtualConsole } = loadJsdom();
 const INDEX = fs.readFileSync(path.join(WEBDIR, 'index.html'), 'utf8');
 const STYLE = fs.readFileSync(path.join(WEBDIR, 'style.css'), 'utf8');
 const SRC = {};
-for (const f of ['app.js', 'zh.js', 'detail.js', 'rules.js', 'gallery.js']) SRC[f] = fs.readFileSync(path.join(WEBDIR, f), 'utf8');
+for (const f of ['app.js', 'zh.js', 'detail.js', 'rules.js', 'gallery.js', 'extras.js']) SRC[f] = fs.readFileSync(path.join(WEBDIR, f), 'utf8');
 let CARDS_TXT = null;
 
 /* ────────── 结果收集 ────────── */
@@ -74,7 +74,12 @@ async function boot(o) {
   });
   const w = dom.window;
   const inject = src => { const s = w.document.createElement('script'); s.textContent = src; w.document.body.appendChild(s); };
-  inject(SRC['zh.js']); inject(SRC['detail.js']); inject(SRC['rules.js']); inject(SRC['app.js']); inject(SRC['gallery.js']);
+  inject(SRC['zh.js']); inject(SRC['detail.js']); inject(SRC['rules.js']);
+  // extras.js 在真实 index.html 里是 classic script，排在 module(app.js) 之前执行。
+  // 默认不注入（既有用例都是在「没有增强层」的前提下写的断言，贸然全量注入会改变它们的观测面），
+  // 只有显式 o.extras 的用例才按真实顺序插在 app.js 之前。
+  if (o.extras) inject(SRC['extras.js']);
+  inject(SRC['app.js']); inject(SRC['gallery.js']);
   const t0 = Date.now();
   while (Date.now() - t0 < 90000) {
     try { if (w.LyceeApp && Object.keys(w.LyceeApp.getCards()).length > 9000) break; } catch (e) { }
@@ -824,6 +829,211 @@ function tapOps(w) {
       `1P竖栏=${JSON.stringify(colDom1)}；1P空角=${JSON.stringify(sideDom1)}；2P竖栏=${JSON.stringify(colDom2)}；2P空角=${JSON.stringify(sideDom2)}；${stackTxt}`,
       colOK && sideOK && stackOK,
       '行動済み必须留在竖栏（规则 499-506 的独立暂存区）；deck/trash 竖排两格才放得下第三个区');
+
+    // L-U11 横置区两类卡的角标分离（v1.2 S1）：
+    //   角色 + fromSlot = 行動済み → 「済+来源格」；非角色（无 fromSlot）= 仅横向き → 「横」。
+    // 两者在桌面上外观完全一样（都转 90°），只能靠角标区分，所以必须**同屏**断言两个角标，
+    // 否则「角标写反了」和「只写了其中一个」看起来都像通过。
+    await u.w.LyceeApp.op({ op: 'init', cards: ['CH-0001', 'IT-0044'] });
+    await u.w.LyceeApp.op({ op: 'draw', n: 2 });
+    await sleep(200);
+    {
+      const st11 = u.w.LyceeApp.getState();
+      const idChar11 = (st11.zones['1'].hand.find(c => c.c === 'CH-0001') || {}).i;
+      const idItem11 = (st11.zones['1'].hand.find(c => c.c === 'IT-0044') || {}).i;
+      await u.w.LyceeApp.op({ op: 'move', ids: [idChar11], zone: 'field', slot: 'G' });
+      await u.w.LyceeApp.op({ op: 'move', ids: [idItem11], zone: 'field', slot: 'G' });   // 道具挂到 G 的角色上
+      await u.w.LyceeApp.op({ op: 'move', ids: [idChar11], zone: 'tapped' });             // 道具跟着一起进横置区
+      await sleep(250);
+      const zone11 = u.w.document.querySelector('#table .zone[data-zone="tapped"][data-seat="1"]');
+      const badges11 = Array.from((zone11 || u.w.document).querySelectorAll('.fromslot-badge'));
+      const done11 = badges11.find(x => x.classList.contains('badge-done'));
+      const side11 = badges11.find(x => x.classList.contains('badge-sideways'));
+      chk('L-U11', '横置区两类卡角标分离：行動済み=「済+来源格」，仅横向き=「横」',
+        '同屏两张卡：角色角标带 .badge-done 且文本以「済」开头（済G）；道具角标带 .badge-sideways 且文本为「横」',
+        `角标 ${badges11.length} 个；行動済み=${done11 ? JSON.stringify(done11.textContent) : '无'}；`
+        + `横向き=${side11 ? JSON.stringify(side11.textContent) : '无'}；`
+        + `tapped 实测=${JSON.stringify((u.w.LyceeApp.getState().zones['1'].tapped || []).map(c => ({ c: c.c, layer: c.layer, fromSlot: c.fromSlot })))}`,
+        badges11.length === 2 && !!done11 && /^済[G-L]$/.test(done11.textContent)
+        && !!side11 && side11.textContent === '横',
+        '反推「卡横着就是行動済み」是错的：卡效横出去的道具/场地/事件卡没有来源格、也不能ウォームアップ归位');
+    }
+
+    // L-U16 横置区右键菜单按卡类型分流（v1.2 S1）：只有行動済み角色才给「ウォームアップ」。
+    // 给仅横向き的卡也挂上这一项就是误导 —— 它没有来源格，服务端只会随便补个空格位，玩家以为「摇醒了」其实错位了。
+    // 复用 L-U11 的局面（tapped 里同屏一张角色 + 一张道具），避免再造一个状态。
+    {
+      const tapZone16 = u.w.document.querySelector('#table .zone[data-zone="tapped"][data-seat="1"]');
+      const menuOf = async (cid) => {
+        const im = Array.from((tapZone16 || u.w.document).querySelectorAll('.cardimg')).find(x => x.dataset.cid === cid);
+        im && im.dispatchEvent(new u.w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, view: u.w }));
+        await sleep(160);
+        const items = Array.from(u.w.document.querySelectorAll('#modalBox .mitem')).map(b => b.textContent);
+        const title = (u.w.document.querySelector('#modalBox h3') || {}).textContent || '';
+        u.w.eval('closeModal()');
+        await sleep(60);
+        return { items, title };
+      };
+      const mChar = await menuOf('CH-0001');
+      const mItem = await menuOf('IT-0044');
+      // 只认「ウォームアップ（…）」那一项：菜单里还有「回合结束（重置ウォームアップ计数）」，
+      // 后者两类卡都有，用宽松正则会让「非角色也有ウォームアップ项」永远检测不出来。
+      const warmupIn = m => m.items.some(t => /^ウォームアップ（/.test(t));
+      chk('L-U16', '横置区菜单按卡类型分流：只有行動済み角色给「ウォームアップ」，横向き的卡没有',
+        '角色菜单含「ウォームアップ（…归位到 G）」且标题写「行動済み」；道具菜单不含该项、标题写「横向き（非行動済み）」，'
+        + '改为「→ 场上（自动补空格位）」；两类都保留「→ 手牌」与「回合结束（重置ウォームアップ计数）」',
+        `角色标题=${JSON.stringify(mChar.title)}｜${JSON.stringify(mChar.items)}；`
+        + `道具标题=${JSON.stringify(mItem.title)}｜${JSON.stringify(mItem.items)}`,
+        warmupIn(mChar) && !warmupIn(mItem)
+        && /行動済み/.test(mChar.title) && /横向き/.test(mItem.title)
+        && mItem.items.some(t => /→ 场上（自动补空格位）/.test(t))
+        && mChar.items.some(t => /→ 手牌/.test(t)) && mItem.items.some(t => /→ 手牌/.test(t))
+        && mChar.items.some(t => /回合结束/.test(t)) && mItem.items.some(t => /回合结束/.test(t)),
+        '规则 997 的ウォームアップ只对「行動済みのキャラ」成立；菜单不区分的话，玩家会把卡效横出去的卡也当角色去摇');
+    }
+
+    // L-U12 空白格右键菜单（v1.2 S3）。`.slot-cell` 是 pointer-events:none，命中走 slotAt()，
+    // 事件挂在**场地容器**上 —— 所以必须给容器派发带 clientX/clientY 的真实 contextmenu，
+    // 直接给 .slot-cell 派发是测不到任何东西的（jsdom 也不计算 pointer-events）。
+    stubTableRect(u.w);   // renderTable 之后保险起见重新打桩（坐标失真会让 slotAt 落空）
+    await u.w.LyceeApp.op({ op: 'init', cards: ['CH-0003', 'AR-0007'] });
+    await u.w.LyceeApp.op({ op: 'draw', n: 2 });
+    await sleep(200);
+    {
+      const fieldZone = () => u.w.document.querySelector('#table .zone[data-zone="field"][data-seat="1"]');
+      // 右键某个格位：坐标取格中心（#table rect 已打桩为 1600×900 ⇒ scale=1，视口坐标即桌面坐标）
+      const ctxAt = async (slot) => {
+        const [cx, cy] = centerOf('1', slot);
+        const hit = u.w.eval(`JSON.stringify(slotAt(${cx},${cy}))`);
+        fieldZone().dispatchEvent(new u.w.MouseEvent('contextmenu',
+          { bubbles: true, cancelable: true, view: u.w, button: 2, clientX: cx, clientY: cy }));
+        await sleep(180);
+        return { box: u.w.document.querySelector('#modalBox'), hit, at: [cx, cy] };
+      };
+      // ① 空格右键 → 两个放卡按钮都在，且都可用
+      const m1 = await ctxAt('H');
+      const putChar1 = m1.box.querySelector('#slot-put-char');
+      const putArea1 = m1.box.querySelector('#slot-put-area');
+      const bothThere = !!putChar1 && !!putArea1 && !putChar1.disabled && !putArea1.disabled;
+
+      // ② 点手牌里的卡 → 发出的 wire 必须带 slot 与 dstSeat（服务端只按 slot 校验占用）
+      sent.length = 0;
+      const card1 = m1.box.querySelector('#slotCards .peekcard');
+      const cardsN1 = m1.box.querySelectorAll('#slotCards .peekcard').length;
+      card1 && card1.dispatchEvent(new u.w.MouseEvent('click', { bubbles: true, cancelable: true, view: u.w }));
+      await sleep(250);
+      const wire12 = sent.filter(o => o.op === 'move' && o.zone === 'field').pop();
+
+      // ③ 该格已有角色 → 「上角色」必须为 disabled（真实浏览器根本派发不出 click；
+      //    jsdom 的 dispatchEvent 会绕过 disabled，所以还要验 handler 自己挡了一道）
+      const m2 = await ctxAt('H');
+      const putChar2 = m2.box.querySelector('#slot-put-char');
+      const snap2 = m2.box.querySelector('#slotCards').innerHTML;
+      putChar2 && putChar2.dispatchEvent(new u.w.MouseEvent('click', { bubbles: true, cancelable: true, view: u.w }));
+      await sleep(150);
+      const slotCards2 = m2.box.querySelector('#slotCards');
+      const handlerSafe = !!putChar2 && slotCards2.innerHTML === snap2;   // 点了也不该切到「上角色」模式
+
+      // ④ 手牌里没有该层的卡 → 给文字说明而不是一个空菜单（玩家右键只见空菜单会以为功能坏了）
+      await u.w.LyceeApp.op({ op: 'init', cards: ['CH-0003'] });
+      await u.w.LyceeApp.op({ op: 'draw', n: 1 });
+      await u.w.LyceeApp.op({ op: 'move', ids: [(u.w.LyceeApp.getState().zones['1'].hand[0] || {}).i], zone: 'field', slot: 'H' });
+      await sleep(220);
+      const m3 = await ctxAt('H');
+      const hint3 = m3.box.querySelector('#slotCards .hint');
+      const emptyHand = /手牌里没有这一层的卡/.test(hint3 ? hint3.textContent : '');
+
+      chk('L-U12', '空白格右键菜单：两个放卡入口 + 占用置灰 + wire 带 slot/dstSeat',
+        '空格右键出现 #slot-put-char / #slot-put-area；点手牌卡发出 {op:move, slot, dstSeat}；'
+        + '该格已有角色时 #slot-put-char 为 disabled 且点了也不切换；手牌无该层卡时给出文字说明',
+        `落点=${m1.hit}（${m1.at}）；两个入口=${bothThere}；手牌卡 ${cardsN1} 张，wire=${JSON.stringify(wire12)}；`
+        + `已有角色时 put-char disabled=${putChar2 ? putChar2.disabled : 'n/a'}（handler 未切换=${handlerSafe}）；`
+        + `空手牌提示=${hint3 ? JSON.stringify(hint3.textContent) : '无'}`,
+        bothThere && !!wire12 && wire12.slot === 'H' && wire12.dstSeat === '1'
+        && Array.isArray(wire12.ids) && wire12.ids.length === 1
+        && !!putChar2 && putChar2.disabled === true && handlerSafe && emptyHand,
+        '落点靠 slotAt() 在场地容器上算（.slot-cell 是 pointer-events:none），命中不了就会静默不弹菜单 —— 属旧版反复踩过的静默失效');
+      u.w.eval('closeModal()');
+    }
+
+    // L-U13 S2 关系判定：直接问 window.LyceeRules.slotsRelated（纯几何，不依赖渲染）。
+    // 判据全部来自官方配置例Ｂ（rule/lycee_verture_rule_text_all.txt 636-687）：
+    //   屏幕自上而下 = ＡＢＣ相手DF / ＤＥＦ相手AF / ＧＨＩ自分AF / ＪＫＬ自分DF，ＡＤＧＪ·ＢＥＨＫ·ＣＦＩＬ 各为同列。
+    {
+      const relOf = (seat, slot) => u.w.LyceeRules.slotsRelated(u.w.LyceeApp.getState(), seat, slot);
+      const fmt = a => (a || []).map(x => x.seat + x.slot).join(',');
+      const relH = relOf('1', 'H');
+      // 隣接反验：我方 AF 中列的正前方是敌方 AF 中列（2H），且**不含任何斜对角**
+      const adjHasFoeH = relH.adj.some(x => x.seat === '2' && x.slot === 'H');
+      const Diag = ['1J', '1L', '2G', '2I'];      // 以 H 为心的四个斜对角
+      const adjNoDiag = !relH.adj.some(x => Diag.includes(x.seat + x.slot));
+      // DF 行的后方在桌外：J/K/L 的 adj 里一个敌方格都不能有
+      const dfNoFoe = ['J', 'K', 'L'].every(s => relOf('1', s).adj.every(x => x.seat === '1'));
+      // 同列 = 纵向 4 格：必须含「自己另一行的同列伙伴」（AF↔DF），只标敌方格会漏掉一半
+      const colSelf = ['G', 'H', 'I'].every((s, i) => relOf('1', s).col.some(x => x.seat === '1' && x.slot === ['J', 'K', 'L'][i]));
+      // 同オーダー：持有者视角同一行的另两格，且一定同座位
+      const orderOK = fmt(relOf('1', 'H').order) === '1G,1I'
+        && ['G', 'H', 'I', 'J', 'K', 'L'].every(s => relOf('1', s).order.every(x => x.seat === '1'));
+      // 镜像回归护栏：中列 H 的 2-c 与 c 恰好相等（2-1=1），只测 H 抓不出「忘记镜像」的回归。
+      // 必须拿**非中列**做精确集断言：我方第 c 列对的是敌方第 2-c 列（我 G↔敌 I、我 I↔敌 G）。
+      const mirrorOK = fmt(relOf('1', 'G').col) === '1J,2I,2L' && fmt(relOf('1', 'I').col) === '1L,2G,2J'
+        && fmt(relOf('1', 'J').col) === '1G,2I,2L' && fmt(relOf('1', 'L').col) === '1I,2G,2J';
+      chk('L-U13', 'S2 判定符合官方配置例Ｂ：隣接含正面对位格、不含对角；DF 无对位；同列含自己另一行',
+        'H 的 adj 含 2H 且不含 1J/1L/2G/2I；J/K/L 的 adj 全是己方格；G/H/I 的 col 分别含 1J/1K/1L；order 为同行另两格',
+        `H: adj=${fmt(relH.adj)}｜order=${fmt(relH.order)}｜col=${fmt(relH.col)}；`
+        + `J=${fmt(relOf('1', 'J').adj)}｜K=${fmt(relOf('1', 'K').adj)}｜L=${fmt(relOf('1', 'L').adj)}；`
+        + `G.col=${fmt(relOf('1', 'G').col)}｜I.col=${fmt(relOf('1', 'I').col)}｜镜像护栏=${mirrorOK}`,
+        adjHasFoeH && adjNoDiag && dfNoFoe && colSelf && orderOK && mirrorOK,
+        '隣接若漏掉正面对位格，「前后左右 1 格」的官方定义就少了一半；若把对角也算进来，'
+        + '「隣接」效果会被错误放大到 8 邻域');
+    }
+
+    // L-U14 S5：撤销入口常驻 + 观战者只读水印（extras.js 是独立增强层，必须显式注入才在 DOM 里）
+    {
+      const sp = await boot({ extras: true });
+      typeIn(sp.w, '#myName', '观众S5');
+      typeIn(sp.w, '#joinRoom', rid);
+      typeIn(sp.w, '#joinPass', roomMeta && roomMeta.hasPass ? 'pw123' : '');
+      click(sp.w, '#btnJoin');
+      await sleep(1000);
+      const undo14 = sp.w.document.getElementById('btnUndo');
+      const veil14 = sp.w.document.getElementById('specVeil');
+      const veilCSS = ((/#specVeil\{([^}]*)\}/.exec(STYLE) || [])[1] || '');
+      const veilHost = veil14 ? (veil14.parentElement || {}).id : '';
+      chk('L-U14', 'S5：#btnUndo 常驻且带 .extras-undo；观战者 #specVeil 可见且 CSS 为 pointer-events:none',
+        '顶栏 #btnUndo 存在、class 含 extras-undo（观战位仍保持 disabled，门禁没被增强层拆掉）；'
+        + '观战视角 #specVeil 取消 hidden、含 .spec-tag、挂在 #tableWrap；style.css 的 #specVeil 写 pointer-events:none',
+        `座位=${txt(sp.w, '#seatLabel').trim()}；btnUndo=${undo14 ? JSON.stringify(undo14.className) + ' disabled=' + undo14.disabled : 'missing'}；`
+        + `specVeil=${veil14 ? `hidden=${veil14.hidden} host=#${veilHost} tag=${!!veil14.querySelector('.spec-tag')}` : 'missing'}；`
+        + `CSS=${veilCSS.replace(/\s+/g, ' ').slice(0, 130)}`,
+        !!undo14 && undo14.classList.contains('extras-undo') && undo14.disabled === true
+        && !!veil14 && veil14.hidden === false && !!veil14.querySelector('.spec-tag') && veilHost === 'tableWrap'
+        && /pointer-events\s*:\s*none/.test(veilCSS),
+        '水印盖在 #table 之上，一旦能接收事件就会吃掉整片桌面的拖拽与右键 —— jsdom 不计算 pointer-events，'
+        + '所以这条只能读 CSS 文本，不能靠 getComputedStyle');
+      sp.dom.window.close();
+    }
+
+    // L-U15 CSS 三条关系通道互不覆盖：rel-order→border / rel-adj→outline / rel-col→box-shadow。
+    // jsdom 不加载外链样式表（且不做布局），因此只能解析 style.css 文本 —— getComputedStyle 在这里恒为假阳性。
+    {
+      const ruleOf = cls => ((new RegExp('\\.slot-cell\\.' + cls + '\\s*\\{([^}]*)\\}').exec(STYLE) || [])[1] || '');
+      const orderCSS = ruleOf('rel-order'), adjCSS = ruleOf('rel-adj'), colCSS = ruleOf('rel-col');
+      const okOrder = /border-style\s*:/.test(orderCSS) && /border-color\s*:/.test(orderCSS)
+        && !/\boutline/.test(orderCSS) && !/box-shadow/.test(orderCSS);
+      const okAdj = /outline-width\s*:/.test(adjCSS) && /outline-style\s*:/.test(adjCSS) && /outline-color\s*:/.test(adjCSS)
+        && !/\bborder/.test(adjCSS) && !/box-shadow/.test(adjCSS);
+      const okCol = /box-shadow\s*:/.test(colCSS) && /inset/.test(colCSS)
+        && !/\bborder/.test(colCSS) && !/\boutline/.test(colCSS);
+      const noAutoPE = [orderCSS, adjCSS, colCSS].every(s => !/pointer-events\s*:\s*auto/.test(s));
+      chk('L-U15', 'CSS 三条关系通道各占一条属性、互不覆盖，且都不写 pointer-events:auto',
+        'rel-order 只动 border-*；rel-adj 只动 outline-*；rel-col 只动 box-shadow（inset）；三条规则都存在且都不含 pointer-events:auto',
+        `order=${orderCSS.replace(/\s+/g, ' ').trim() || '（缺失）'}；adj=${adjCSS.replace(/\s+/g, ' ').trim() || '（缺失）'}；`
+        + `col=${colCSS.replace(/\s+/g, ' ').trim().slice(0, 60) || '（缺失）'}；无 auto=${noAutoPE}`,
+        !!orderCSS && !!adjCSS && !!colCSS && okOrder && okAdj && okCol && noAutoPE,
+        '一格常同时命中 2~3 种关系：三者若抢同一条 CSS 属性，后写的会盖掉先写的，叠加后只剩一种高亮；'
+        + '而 .slot-cell 一旦写 pointer-events:auto 就会吃掉格内卡片的拖拽');
+    }
   }
 
   /* ─────── L. 汇总 ─────── */

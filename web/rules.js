@@ -25,6 +25,61 @@
   // 格位字母 → 列号（0=左 1=中 2=右，各自视角）。官方 6 格：AF/DF 共用同一套列号，
   // 故 G/J 同列、H/K 同列、I/L 同列。两位玩家点对称，所以「我左列」正对「对方右列」。
   const COL_OF = { G: 0, H: 1, I: 2, J: 0, K: 1, L: 2 };
+
+  // ══ S2 · 同オーダー / 隣接 / 同列 判定 ══════════════════════════
+  // 几何依据：rule/lycee_verture_rule_text_all.txt 635-687「配置例Ｂ」的 4 行 × 3 列
+  //   ＡＢＣ 相手のＤＦ ／ ＤＥＦ 相手のＡＦ ／ ＧＨＩ 自分のＡＦ ／ ＪＫＬ 自分のＤＦ
+  // 即：屏幕自上而下 = 相手DF / 相手AF / 自分AF / 自分DF，左右 3 列共用同一组「列」。
+  // 本项目 SLOTS 是**持有者视角**标签，两位玩家屏幕左右镜像，
+  // 所以「我第 c 列」的正面是「敌第 2-c 列」—— 与既有 COL_OF 的战斗配对口径同一套。
+  //   ROW_OF：0=AF(前卫) 1=DF(后卫)；SLOT_GRID[行][列] → 持有者视角字母
+  const ROW_OF = { G: 0, H: 0, I: 0, J: 1, K: 1, L: 1 };
+  const SLOT_GRID = [['G', 'H', 'I'], ['J', 'K', 'L']];
+  const foeSeat = s => (s === '1' ? '2' : '1');
+  const knownSlot = s => typeof s === 'string' && Object.prototype.hasOwnProperty.call(ROW_OF, s);
+
+  // 「有 slot 属性的卡名义上占着哪一格」：
+  //   场上卡 → c.slot
+  //   横置区角色 → c.fromSlot 折算（规则上仍视为占有原格；app.js firstEmptySlotForMySeat
+  //   判「格是否被占」用的也是同一条判据）
+  //   横置区里非角色的卡（仅横向き、无 fromSlot）→ null，不参与格位关系判定
+  function fieldRefOf(f) {
+    const c = f.c || {};
+    if (f.zone === 'field') return knownSlot(c.slot) ? { seat: f.seat, slot: c.slot } : null;
+    if (f.zone === 'tapped') return knownSlot(c.fromSlot) ? { seat: f.seat, slot: c.fromSlot } : null;
+    return null;
+  }
+
+  /**
+   * 某座位某格位的规则关系集合（纯几何，与 state 内容无关）。
+   * @param {object} state 服务端 state（仅用于保持接口形状，判定本身是纯几何）
+   * @param {'1'|'2'} seat 「持有者视角」的座位：结果里的 order 一定同座位
+   * @param {string} slot G/H/I(AF左中右) 或 J/K/L(DF左中右)
+   * @returns {{order:Array,adj:Array,col:Array}} 每项形如 {seat, slot}
+   */
+  function slotsRelated(state, seat, slot) {
+    const res = { order: [], adj: [], col: [] };
+    if (!knownSlot(slot) || (seat !== '1' && seat !== '2')) return res;
+    const col = COL_OF[slot], row = ROW_OF[slot], foe = foeSeat(seat);
+    const mine = (r, c) => ({ seat, slot: SLOT_GRID[r][c] });
+    const theirs = (r, c) => ({ seat: foe, slot: SLOT_GRID[r][2 - c] });   // 镜像：我的第 c 列对敌第 2-c 列
+    // 同オーダー（660-673）：持有者视角同一行的另两格（ABC/DEF/GHI/JKL 各为一行）
+    for (const s of SLOT_GRID[row]) if (s !== slot) res.order.push({ seat, slot: s });
+    // 隣接（684-687「前後左右１マス」）：不含对角、不含自身。
+    //   左/右：同行相邻列（到边就没有）；AF 行的前方跨过中线到对方 AF 行，DF 行的后方是桌外。
+    if (col > 0) res.adj.push(mine(row, col - 1));
+    if (col < 2) res.adj.push(mine(row, col + 1));
+    res.adj.push(row === 0 ? theirs(0, col) : mine(0, col));   // 前：AF→敌 AF 同列 ／ DF→自己 AF 同列
+    if (row === 0) res.adj.push(mine(1, col));                 // 后：AF→自己 DF 同列 ／ DF 的后方在桌外
+    // 同列（640-647）：「縦方向に並んだ**４つ**の相手と自分のフィールドを列と呼称します」＋
+    // 「列の指定は相手の場のフィールドも含みます」＋ 配置例Ｂ「ＡＤＧＪ，ＢＥＨＫ，ＣＦＩＬはそれぞれ同列」。
+    //   即一列是**纵向 4 格**：相手DF / 相手AF / 自分AF / 自分DF —— 我方 AF 与 DF 的同列伙伴同样算同列，
+    //   只标敌方格会漏掉一半（"オーダーステップ/オーダーチェンジ" 之外的纵向效果全都靠这条）。
+    res.col.push(mine(1 - row, col));                 // 我自己另一行的同列伙伴（AF↔DF）
+    res.col.push(theirs(0, col), theirs(1, col));     // 敌方 AF / DF 的同列两格（镜像列 2-c）
+    return res;
+  }
+
   function clearInjected(root) {
     const scope = root || document;
     if (!scope || !scope.querySelectorAll) return;
@@ -56,6 +111,7 @@
       '<label class="rule-toggle"><input type="checkbox" id="ruleChk"> 规则辅助</label>' +
       '<span id="ruleTurn" class="rule-ind" hidden></span>' +
       '<span id="ruleDeck" class="rule-ind" hidden></span>' +
+      '<span id="ruleRel" class="rule-rel" hidden></span>' +
       '<button id="ruleSort" class="rule-btn" hidden>整理</button>';
     const top = $('#topbar');
     if (top) top.appendChild(bar);
@@ -77,6 +133,8 @@
   // 关闭 / 离开桌面：清掉所有辅助 DOM 与指示器（仅保留开关本身）
   function clearAll() {
     clearInjected(document);
+    clearRelations(document);          // S2：关系高亮也必须随开关一并消失，不能残留在 .slot-cell 上
+    hideRel();
     if (bar) {
       const t = $('#ruleTurn'), d = $('#ruleDeck'), s = $('#ruleSort');
       if (t) t.hidden = true;
@@ -84,6 +142,7 @@
       if (s) s.hidden = true;
     }
   }
+  function hideRel() { const r = $('#ruleRel'); if (r) { r.hidden = true; r.innerHTML = ''; } }
 
   // 状态指纹：用于同一状态的重复触发早退（BLOCKER-1 附带）
   // 含 renderSeq —— 保证 renderTable 重建 DOM 后一定会重画角标（否则会被重渲染抹掉）
@@ -99,6 +158,11 @@
         field.map(c => `${c.i},${c.x || 0},${c.y || 0},${c.f ? 1 : 0}${c.r ? 1 : 0}`).join(','));
       for (const zn of ['trash', 'exile', 'deck', 'tapped']) parts.push(zn[0] + p + ((z[zn] || []).length));
     }
+    // 选中集合：app.js 的 selected 不入 state，只有把它算进指纹，
+    // 「选中变了但服务端没变」这种最常见的情况才会触发关系高亮重算
+    const selIds = Array.from(document.querySelectorAll('#table .cardimg.sel'))
+      .map(im => (im.dataset && im.dataset.cardid) || '').sort().join(',');
+    parts.push('sel:' + selIds);
     return parts.join('|');
   }
 
@@ -166,6 +230,95 @@
     else { el.className = 'rule-ind'; el.textContent = `牌堆 ${n}`; }
   }
 
+  // ── S2 可视化：三个关系 class 施加到 .slot-cell ──
+  // 冻结类名（不可改）：rel-order / rel-adj / rel-col
+  const REL_KINDS = ['order', 'adj', 'col'];
+  const REL_CLS = { order: 'rel-order', adj: 'rel-adj', col: 'rel-col' };
+  const REL_TITLE = {
+    order: '同オーダー（规则 660-673）：效果使用者视角的同一行（AF 3 格 / DF 3 格）',
+    adj:   '隣接（规则 684-687）：前后左右各 1 格，不含对角、不含自身',
+    col:   '同列（规则 640-658）：与对面点对称对位的列（对方 AF・DF 两格）',
+  };
+  const REL_LABEL = { order: '同オーダー', adj: '隣接', col: '同列' };   // 顶栏图例的短标签
+  const REL_RULE  = { order: '规则 660-673', adj: '规则 684-687', col: '规则 640-658' };
+  const DISCLAIMER = '（辅助提示，仅供参考，不代替裁定）';
+
+  // 选中的卡来自 app.js 私有的 `selected`，只能从 DOM 上的 .cardimg.sel 反读。
+  // 注意：app.js 只在 renderTable 时把 selected 写回 class，所以本层追随的是「已渲染出来的选中态」，
+  // 与卡图自己的 .sel 描边完全同步（不会一个出来一个没出来）。
+  function selectedRefs(S) {
+    const refs = [];
+    const imgs = document.querySelectorAll('#table .cardimg.sel');
+    for (const im of imgs) {
+      const id = im.dataset && im.dataset.cardid; if (!id) continue;
+      const f = findCardObj(S, id); if (!f) continue;
+      const ref = fieldRefOf(f);
+      if (ref) refs.push(ref);
+    }
+    return refs;
+  }
+
+  // 幂等核心：每次都对全部 12 个 .slot-cell 重算期望态并写满（有则加、无则删），
+  // 不做增量累加 —— 所以 700ms 一次的全量重绘既不会残留也不会叠加。
+  function applyRelations(S, mySeat) {
+    const cells = Array.from(document.querySelectorAll('#table .slot-cell'));
+    if (!cells.length) { relIndicator(null); return; }
+    const refs = selectedRefs(S);
+    const want = new Map();                       // "seat|slot" -> {order,adj,col}
+    for (const ref of refs) {
+      const rel = slotsRelated(S, ref.seat, ref.slot);
+      for (const k of REL_KINDS) for (const t of rel[k]) {
+        const key = t.seat + '|' + t.slot;
+        const e = want.get(key) || { order: false, adj: false, col: false };
+        e[k] = true; want.set(key, e);
+      }
+    }
+    const tally = { order: 0, adj: 0, col: 0 };
+    for (const cell of cells) {
+      const key = (cell.dataset.seat || '') + '|' + (cell.dataset.slot || '');
+      const w = want.get(key);
+      const on = [];
+      for (const k of REL_KINDS) {
+        const cls = REL_CLS[k], want_ = !!(w && w[k]);
+        // 只在真的变化时切换：避免自己触发 #table 的 MutationObserver(class) 回环
+        if (cell.classList.contains(cls) !== want_) cell.classList.toggle(cls, want_);
+        if (want_) { on.push(k); tally[k]++; }
+      }
+      if (on.length) {
+        cell.dataset.rel = on.join(' ');                   // 机器可读：QA 断言 / UI 代理复合选择器用
+        cell.setAttribute('title', on.map(k => REL_TITLE[k]).join('｜') + DISCLAIMER);
+      } else {
+        if (cell.dataset.rel) delete cell.dataset.rel;
+        if (cell.hasAttribute('title')) cell.removeAttribute('title');
+      }
+    }
+    relIndicator(refs.length ? tally : null);
+  }
+
+  // 清空关系 class（关开关 / 离开桌面）：必须把三个类名与 data-rel / title 一起摘干净
+  function clearRelations(root) {
+    const scope = root || document;
+    if (!scope || !scope.querySelectorAll) return;
+    scope.querySelectorAll('.slot-cell').forEach(c => {
+      for (const k of REL_KINDS) c.classList.remove(REL_CLS[k]);
+      if (c.dataset.rel) delete c.dataset.rel;
+      if (c.hasAttribute('title')) c.removeAttribute('title');
+    });
+    relIndicator(null);
+  }
+
+  // 顶栏关系图例：写 frozen 文案 + 规则行号（表格里的 .slot-cell 是 pointer-events:none，
+  // 悬浮 tooltip 出不来，所以「看得见的依据」必须落在这里）。
+  function relIndicator(tally) {
+    const el = $('#ruleRel'); if (!el) return;
+    if (!tally || !(tally.order || tally.adj || tally.col)) { el.hidden = true; el.innerHTML = ''; return; }
+    el.hidden = false;
+    el.innerHTML = REL_KINDS
+      .filter(k => tally[k])
+      .map(k => `<span class="rule-rel-chip ${REL_CLS[k]}">${esc(REL_LABEL[k])} ${tally[k]} 格（${REL_RULE[k]}）</span>`)
+      .join('') + `<span class="rule-rel-note">${esc(DISCLAIMER)}</span>`;
+  }
+
   // 在 #table 的某张卡容器（zone）上叠加角标；坐标与卡图一致（同属 zone，绝对定位）
   function addBadge(im, cls, html, title, onClick) {
     const zone = im.parentElement;
@@ -193,7 +346,7 @@
     return null;
   }
 
-  // 登场费用校验提示（启发式，非阻断）+ 战斗 AP/DP 对比浮窗
+  // 登场费用校验提示（启发式，非阻断）+ 战斗 AP/DP 对比浮窗 + S2 格位关系高亮
   function updateAssist(S, seat) {
     // 幂等：重画前先清掉本层上一次注入的全部 DOM（角标 / 浮动提示），避免重复触发叠加
     clearInjected($('#table'));
@@ -235,6 +388,10 @@
         break;
       }
     }
+
+    // 3) S2 关系高亮：放在最后 —— 它要在本次重绘之后把 class 重新写到全新的 .slot-cell 上，
+    //    顺序颠倒也没问题（两者互不相干），但写在这里保证「重绘刚发生」时一定会重画。
+    applyRelations(S, seat);
   }
 
   // 费用可支付性启发式：我方场上“正面且未横置”的卡提供属性，逐个匹配 cost 序列
@@ -374,8 +531,15 @@
     buildBar();
     // 监听桌面重渲染（renderTable 会重置 #table 子节点）；只听直接子节点，避免自身注入的角标回环
     const table = $('#table');
-    if (table) new MutationObserver(() => { renderSeq++; scheduleUpdate(); })
-      .observe(table, { childList: true });
+    if (table) {
+      new MutationObserver(() => { renderSeq++; scheduleUpdate(); })
+        .observe(table, { childList: true });
+      // S2：选中态变化（app.js 写 .cardimg 的 class）也是刷新源。
+      // 只听 class —— 我们自己改的是 .slot-cell 的 class/data-rel/title，
+      // 且只在「变化时才写」，所以最坏多跑一轮、第二轮必然收敛，不会自激打转。
+      new MutationObserver(scheduleUpdate)
+        .observe(table, { attributes: true, subtree: true, attributeFilter: ['class'] });
+    }
     // 监听大厅/桌面切换
     const ts = $('#tableScreen');
     if (ts) new MutationObserver(scheduleUpdate).observe(ts, { attributes: true, attributeFilter: ['hidden'] });
@@ -385,5 +549,10 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 
-  window.LyceeRules = { onState, setEnabled, isEnabled };
+  // 对外只在既有对象上扩展：别用 `=` 覆盖，别的代理可能已经往 LyceeRules 上挂东西
+  window.LyceeRules = Object.assign(window.LyceeRules || {}, {
+    onState, setEnabled, isEnabled,
+    slotsRelated,          // S2 判定：({state}, seat, slot) => {order,adj,col}
+    fieldRefOf,            // 卡 → 名义占格（含横置区 fromSlot 折算）
+  });
 })();

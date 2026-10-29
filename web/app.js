@@ -32,6 +32,14 @@ const ZR = {
 const ZNAME = {deck:'卡组',trash:'墓地',exile:'除外',hand:'手牌',field:'场地',tapped:'行動済み'};
 // 卡号前缀 → 层级（与服务端 cardLayer 同规则）；前端只用于渲染与菜单分流，不用于裁决放置
 const layerOf = cid => ({CH:'char', AR:'area', IT:'item'}[String(cid||'').slice(0,2).toUpperCase()] || 'other');
+// 横置区里的卡有两种完全不同的来路（S1），必须按层分开显示与操作：
+//   行動済み = 场上角色（含无 layer 的旧数据）支付 [T] / 攻击后暂存于此，服务端写入 fromSlot —— 规则 499-506，离场即丢失
+//   仅横向き = 任意卡被卡效横着放进来（规则 144-145，横向き是任意卡的通用摆放），没有来源格、也没有行動済み语义
+// 反推「卡横着就是行動済み」是错的，所以这里只认 layer + fromSlot，不认 r（r=1 是两种卡共有的外观）
+const isDoneTapped = c => (c.layer === 'char' || c.layer == null) && !!c.fromSlot;
+// 场容器里「属于某张卡」的 DOM（卡图 + 各类角标）：右键落在这些上面一律交给卡自己的菜单，
+// 只写 .cardimg 会漏掉角标（角标是 .cardimg 的**兄弟**节点，不是子节点）
+const CARD_DOM_SEL = '.cardimg,.marker-badge,.rule-badge,.fromslot-badge,.rotate-badge';
 
 // 某座位某格位的屏幕矩形 [x,y,w,h]（点对称镜像就在下面两行）
 function slotRect(seat, slot) {
@@ -978,6 +986,19 @@ function renderField(t, p, cards) {
   d.className='zone'; d.dataset.zone='field'; d.dataset.seat=p;
   d.style.cssText=`left:${x}px;top:${y}px;width:${w}px;height:${h}px`;
   d.innerHTML = `<span class="zlabel">${ZNAME.field}${p==='2'?' ↑':' ↓'}</span>`;
+  // S3：空白格右键菜单。`.slot-cell` 是 pointer-events:none（为了不挡卡片拖拽），事件穿透不到格子上，
+  // 所以命中只能靠已有的 slotAt() 在**场地容器**上算；落在卡图上时交给卡自己的 fieldCardMenu，不重复弹。
+  d.oncontextmenu = e => {
+    e.preventDefault();
+    // 卡图**及其角标**（.marker-badge / .rule-badge / .fromslot-badge / .rotate-badge）都是场容器的子节点，
+    // 只认 .cardimg 的话，右键落在角标上会被当成空格 → 弹错菜单并把卡自己的菜单覆盖掉。
+    if (e.target && e.target.closest && e.target.closest(CARD_DOM_SEL)) return;
+    if (!isMine(p)) return;                      // 只能操作自己的格位
+    const tp = toTable(e);
+    const hit = slotAt(tp.x, tp.y);
+    if (!hit || hit.seat !== p) return;
+    emptySlotMenu(p, hit.slot);
+  };
 
   // 按格位归拢。服务端改造上线前 field 里的卡只有 x/y、没有 slot，
   // 这类卡走下面的旧坐标兜底，既不消失也不错位；连 x/y 都没有的才补进空格
@@ -1034,7 +1055,7 @@ function renderTapped(t, p, cards) {
   d.innerHTML = `<span class="zlabel">${ZNAME.tapped}${p==='2'?' ↑':' ↓'}</span><span class="zcount">${cards.length}</span>`;
   if (!cards.length) {
     const e = document.createElement('span');
-    e.className = 'slot-empty'; e.textContent = '拖角色到这里标记行動済み';
+    e.className = 'slot-empty'; e.textContent = '拖角色到这里标记行動済み／卡效横出去的卡放这里';
     d.appendChild(e);
   }
   const n = cards.length, cw = 58, chh = 80;        // 横置区用小图，一行能放下 5 张以上
@@ -1053,12 +1074,20 @@ function renderTapped(t, p, cards) {
     if (isMine(p)) attachDrag(im, [c.i], c);        // 可拖回场地 / 拖去墓地
     im.oncontextmenu = e => { e.preventDefault(); tappedCardMenu(p, c); };
     d.appendChild(im);
-    // 行動済み角标「済 + 来源格字母」：与「横向き」（只是把卡转 90° 的标记手段，规则 144-145）
-    // 区分开 —— 两者视觉都是躺着的卡，没有角标就完全分不清哪张是真的行動済み（规则 499-506）
+    // 横置区里躺着两种卡，外观完全一样（都是转 90°），必须靠角标区分：
+    //   行動済み（角色 + 有来源格）→ 「済+来源格」，规则 499-506，离场即丢失、可ウォームアップ归位
+    //   仅横向き（道具/场地/事件，或被卡效横着放的角色）→ 「横」，规则 144-145，只是摆放方向，没有归位概念
+    // 反推「卡横着就是行動済み」是错的 —— 卡效里大量「把卡横出去」的效果不产生行動済み（规则 2228）
     const b = document.createElement('span');
-    b.className = 'fromslot-badge badge-done';
-    b.textContent = '済' + (c.fromSlot || '?');
-    b.title = '行動済み状態（规则 499-506）：支付 [T] 或攻击后，离场即丢失';
+    if (isDoneTapped(c)) {
+      b.className = 'fromslot-badge badge-done';
+      b.textContent = '済' + (c.fromSlot || '?');
+      b.title = '行動済み状態（规则 499-506）：支付 [T] 或攻击后，离场即丢失；可ウォームアップ归位';
+    } else {
+      b.className = 'fromslot-badge badge-sideways';
+      b.textContent = '横';
+      b.title = '横向き（规则 144-145）：只是被横着摆放（多为卡效造成），不代表行動済み，也没有来源格可归位';
+    }
     b.style.cssText = `left:${left - (chh-cw)/2}px;top:${top + (chh-cw)/2 - 14}px`;
     d.appendChild(b);
     if (c.m && typeof c.m === 'object') addMarkerBadges(d, left, top, c.m, cw);
@@ -1240,6 +1269,59 @@ function firstEmptySlotForMySeat(layer) {
   }
   return null;   // 6 格全满 / 无可用格 → 调用方不带 slot，交由服务端 firstEmptySlot 兜底
 }
+// S3：空格位右键菜单 —— 「上角色 / 贴场地卡」，手牌里挑一张直接落格。
+// 手牌里某层没有卡时给「（手牌无）」而不是什么都不显示：否则玩家右键空格只见一个空菜单，会以为功能坏了。
+// 层归属直接用 layerOf(卡号) 现算，与服务端 cardLayer 同规则，不依赖卡是否上过场。
+function emptySlotMenu(p, slot) {
+  if (!S || !S.zones || !S.zones[p]) return;
+  const zs = S.zones[p];
+  const inSlot = (zs.field || []).filter(c => c.slot === slot);
+  // 横置区里的角色仍占原格（服务端 slotCharAnywhere 同判据）：不去重就会「已有角色」却还能再上一个
+  const hasChar = inSlot.some(c => (c.layer || 'char') === 'char')
+    || (zs.tapped || []).some(c => (c.layer || 'char') === 'char' && c.fromSlot === slot);
+  const hasArea = inSlot.some(c => c.layer === 'area');
+  const hand = (zs.hand || []).map(c => ({ c, layer: c.layer || layerOf(c.c) }));
+  const opts = [
+    { id: 'slot-put-char', label: '上角色', layer: 'char', ok: !hasChar },
+    { id: 'slot-put-area', label: '贴场地卡', layer: 'area', ok: !hasArea },
+  ];
+  modal(`<h3>空格 ${esc(slot)}（${SLOT_LABEL[slot]}）— 从手牌放卡</h3>
+    <div class="row" id="slotModes"></div>
+    <div class="rowwrap" id="slotCards" style="max-height:50vh;overflow:auto"></div>
+    <div class="row"><button id="slotCancel">取消</button></div>`, b => {
+    let mode = (opts.find(o => o.ok) || {}).layer || null;
+    const modes = b.querySelector('#slotModes'), wrap = b.querySelector('#slotCards');
+    const render = () => {
+      modes.innerHTML = '';
+      opts.forEach(o => {
+        const btn = document.createElement('button');
+        btn.className = 'mitem'; btn.id = o.id;
+        btn.textContent = o.label + (o.ok ? '' : '（该格已有）');
+        btn.disabled = !o.ok;
+        if (o.layer === mode) btn.style.outline = '2px solid var(--acc)';
+        btn.onclick = () => { if (!o.ok) return; mode = o.layer; render(); };
+        modes.appendChild(btn);
+      });
+      wrap.innerHTML = '';
+      const list = mode ? hand.filter(h => h.layer === mode) : [];
+      if (!list.length) {
+        const e = document.createElement('div');
+        e.className = 'hint'; e.textContent = '手牌里没有这一层的卡';
+        wrap.appendChild(e); return;
+      }
+      list.forEach(({ c }) => {
+        const dd = document.createElement('div');
+        dd.className = 'peekcard'; dd.style.cursor = 'pointer';
+        dd.innerHTML = `<img src="${c.c?img(c.c):back}" onerror="this.src='${back}'"><div>${c.c?esc(cname(c.c)):'??'}</div>`;
+        // 落点带 slot + dstSeat：服务端只按 slot 校验占用，不再走 x/y 吸附那套旧坐标兜底
+        dd.onclick = () => { closeModal(); op({ op: 'move', ids: [c.i], zone: 'field', slot, dstSeat: p, f: true }); };
+        wrap.appendChild(dd);
+      });
+    };
+    render();
+    b.querySelector('#slotCancel').onclick = closeModal;
+  });
+}
 function fieldCardMenu(p, c) {
   modal(`<h3>${c.c?esc(cname(c.c)):'??'}（${p==='2'?'2P':'1P'} 场地${c.slot?' · '+esc(c.slot):''}${c.f?'':' · 背面'}）</h3>`, b=>{
     const mk=(l,f)=>{const x=document.createElement('button');x.className='mitem';x.textContent=l;x.onclick=()=>{closeModal();f();};b.appendChild(x);};
@@ -1271,15 +1353,25 @@ function fieldCardMenu(p, c) {
 // 横置区卡片菜单：解除横置只带 zone:'field'，归位格由服务端读 fromSlot 决定（契约 §7.0）
 function tappedCardMenu(p, c) {
   const back2 = c.fromSlot || '?';
-  modal(`<h3>${c.c?esc(cname(c.c)):'??'}（${p==='2'?'2P':'1P'} 行動済み · 来自 ${esc(back2)}）</h3>`, b=>{
+  // 横置区里有两种卡（S1）：行動済み角色（有来源格 / 可归位）与 仅横向き的卡（无来源格 / 不可归位）。
+  // 标题必须如实区分，否则玩家会以为「横着的卡都能摇醒回原格」—— 服务端对无 fromSlot 的卡只会补空位，点了会错位。
+  const kind = isDoneTapped(c)
+    ? `${p==='2'?'2P':'1P'} 行動済み · 来自 ${esc(back2)}`
+    : `${p==='2'?'2P':'1P'} 横向き（非行動済み · 无来源格）`;
+  modal(`<h3>${c.c?esc(cname(c.c)):'??'}（${kind}）</h3>`, b=>{
     const mk=(l,f)=>{const x=document.createElement('button');x.className='mitem';x.textContent=l;x.onclick=()=>{closeModal();f();};b.appendChild(x);};
     if (isMine(p)) {
-      // 规则 997：ウォームアップ = 把行動済み的角色恢复为未行動，归位格由服务端读 fromSlot 决定
-      // 道具不能单独解除：它跟着宿主角色走，单独归位会因格内无角色而被服务端破棄
-      if (c.layer !== 'item') mk(`ウォームアップ（未行動に戻す · 归位到 ${back2}）`, ()=>op({op:'move', ids:[c.i], zone:'field', dstSeat:p}));
+      // 规则 997：ウォームアップ = 把行動済み的角色恢复为未行動，归位格由服务端读 fromSlot 决定。
+      // 只有「角色 + 有来源格」才给这一项：仅横向き的卡没有来源格，给了就是误导（服务端只会补空位）。
+      if (isDoneTapped(c)) mk(`ウォームアップ（未行動に戻す · 归位到 ${esc(back2)}）`, ()=>op({op:'move', ids:[c.i], zone:'field', dstSeat:p}));
+      else mk('→ 场上（自动补空格位）', ()=>op({op:'move', ids:[c.i], zone:'field', dstSeat:p}));
+      mk('→ 手牌', ()=>op({op:'move', ids:[c.i], zone:'hand', dstSeat:p}));
       mk('→ 墓地', ()=>op({op:'move', ids:[c.i], zone:'trash'}));
       mk('加标记…', ()=>markerMenu(p, c));
       mk('公开给对手…', ()=>revealMenu(p, c));
+      // 规则 997：同一次ウォームアップ里同一角色不能归位两次，必须结束回合才解锁 —— 入口就放在这里，
+      // 否则玩家会发现「第二张摇不醒」却找不到重置开关（服务端已拒绝且 rev 不变，界面零反馈＝像卡了）
+      mk('回合结束（重置ウォームアップ计数）', ()=>op({op:'turnEnd'}));
     } else {
       mk('→ 墓地', ()=>op({op:'move', ids:[c.i], zone:'trash'}));
     }

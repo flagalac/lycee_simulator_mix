@@ -19,8 +19,8 @@ if (!is_dir($ROOMS)) { mkdir($ROOMS, 0777, true); }
 const ZONES = ['deck', 'hand', 'trash', 'exile', 'field'];
 // 私密区：对非本人一律隐藏卡号，与 f 无关（draw 后手牌 f=true，但对手仍不可见）
 const PRIVATE_ZONES = ['deck', 'hand'];
-// 第 7 区「横置区」：故意不入 ZONES —— 一旦进 ZONES，任何卡的 move 都能绕开横置语义钻进去，
-// 且没人会想到还有第 7 区（遍历点必漏）。改为显式接入：move 白名单 / sanitize / newZones + 各 op 遍历列表。
+// 第 7 区「横置区」：故意不入 ZONES。它不是普通卡区，进入时必须按 layer 区分「角色行動済み」与
+// 「其它卡仅横向き」，所以由所有遍历点显式 array_merge 接入，避免普通 move 绕过这层语义。
 const TAPPED = 'tapped';
 // 官方 6 格位（持有者视角）：G/H/I = AF 前卫左中右，J/K/L = DF 后卫左中右（docs/09 §2.1）
 const SLOTS = ['G', 'H', 'I', 'J', 'K', 'L'];
@@ -117,6 +117,7 @@ function newRoom(string $name, string $pass): array {
         'first' => 0, 'janken' => ['1' => null, '2' => null],
         'nextId' => 1, 'log' => [],
         'zones' => ['1' => newZones(), '2' => newZones()],
+        'warmup' => ['1' => [], '2' => []],   // 本回合已ウォームアップ的角色 id；规则 997 禁止同一角色两次
         'tokensUi' => [],
         'revealed' => [], 'hist' => ['1' => [], '2' => []], 'opSeq' => ['1' => 0, '2' => 0], 'lastActive' => time(),
     ];
@@ -144,7 +145,10 @@ function hideCard(array $card, bool $mine, bool $revealed = false, string $zone 
 function sanitize(array $r, string $seat): array {
     $out = $r;
     // 以下字段绝不回传给前端
-    unset($out['pass'], $out['tokens'], $out['_tok'], $out['_fp'], $out['nextId'], $out['hist'], $out['revealed'], $out['opSeq'], $out['lastActive']);
+    // warmup 也一并 unset：它只是「本回合摇过谁」的内部计数，回传等于白送对手一条情报
+    // （虽然能从公开区推出来，但既有约定是最小化暴露面 —— 不下发就永远谈不上泄露）
+    unset($out['pass'], $out['tokens'], $out['_tok'], $out['_fp'], $out['nextId'], $out['hist'],
+          $out['revealed'], $out['opSeq'], $out['lastActive'], $out['warmup']);
     $rev = (int)($r['rev'] ?? 0);
     $revIds = []; // 当前仍处于公开期内的卡实例 id 集合（hideCard 用，双方视角均生效）
     $ownIds = []; // M2：其中「由请求者本人发起公开」的 id —— 仅回传本人，用于前端 👁 徽标
@@ -229,6 +233,33 @@ function rotateSplit(array $r, string $seat, array $op): array {
     }
     return [$ok, $blocked];
 }
+// 规则 997：ウォームアップ（スタートフェーズ）「１回のウォームアップで同じキャラを２回指定することはできません」。
+// 玩家把横置区里的角色移回场上 = 一次ウォームアップ指定，同一张卡在本回合内只能算一次；
+// 第二次必须被拒 —— 否则「把所有人都摇醒」会变成「把同一个人反复摇醒」，与官方意图相反。
+// 与 rotateSplit 同构：在压快照/递增 opSeq **之前**分流，被拒的那部分不产生空快照帧。
+function warmupSplit(array $r, string $seat, array $op): array {
+    $ids = $op['ids'] ?? [];
+    $ok = []; $blocked = [];
+    if (!is_array($ids)) return [$ok, $blocked];
+    $dst = sstr($op['zone'] ?? '');
+    if ($dst !== 'field') return [$ids, $blocked];      // 只有「回场上」才算ウォームアップ
+    $used = $r['warmup'][$seat] ?? [];                   // 旧房间没有这个键 → 空集合
+    foreach ($ids as $cid) {
+        if (!is_scalar($cid)) continue;
+        $cid = (int)$cid;
+        $isWarm = false;
+        foreach (($r['zones'][$seat][TAPPED] ?? []) as $c) {
+            if ((int)$c['i'] !== $cid) continue;
+            // 只有「带着来源格的行动済み角色」才是ウォームアップ对象；
+            // 横置区里那些只是被卡效横着放的道具/场地卡，移回场上不受此限。
+            $isWarm = (($c['layer'] ?? 'char') === 'char') && in_array(sstr($c['fromSlot'] ?? ''), SLOTS, true);
+            break;
+        }
+        if ($isWarm && in_array($cid, array_map('intval', $used), true)) $blocked[] = $cid;
+        else $ok[] = $cid;
+    }
+    return [$ok, $blocked];
+}
 
 /* ---------- 场地格位 helpers（官方 6 格位 + 三层共存，见 docs/09）---------- */
 // x/y → 格位：仅供懒迁移与「老前端只发 x/y」兜底。画布坐标见 app.js ZR[p].field（1080×420，3 列 ×2 行）。
@@ -293,6 +324,7 @@ function trashCard(array &$r, string $seat, array $card): void {
     $r['zones'][$seat]['trash'][] = $card;
 }
 // 角色位移时的道具连动（0229 513 行）：换格/横置 → 道具跟着走并保持 host；
+// 道具进入 tapped 只表示横向き，不继承角色的 fromSlot（该字段只服务于角色ウォームアップ归位）。
 // 角色真正离开棋盘（墓地/手牌/卡组/除外/侧边）→ 身上所有卡破棄。$dstZn 记的是角色**实际去**的区。
 function relayItems(array &$r, string $seat, string $dstSeat, int $hostId, string $dstZn, string $slot, string $fromSlot): void {
     $carry = []; $trashed = [];
@@ -303,7 +335,7 @@ function relayItems(array &$r, string $seat, string $dstSeat, int $hostId, strin
                 if ($dstZn === 'field' || $dstZn === TAPPED) {
                     $c['slot'] = ($dstZn === TAPPED) ? TAPPED : $slot;
                     $c['r'] = ($dstZn === TAPPED) ? 1 : 0;
-                    if ($dstZn === TAPPED) $c['fromSlot'] = $fromSlot; else unset($c['fromSlot']);
+                    unset($c['fromSlot']);   // 道具在横置区只是横向き，不能伪装成可ウォームアップ的角色
                     $carry[] = $c;
                 } else {
                     unset($c['slot'], $c['layer'], $c['host'], $c['fromSlot']);
@@ -371,6 +403,9 @@ function applyOps(array &$r, string $seat, array $ops): array {
     // 白涨一次就等于白消耗公开倒计时，还会让对端多刷一次毫无变化的全量。
     $touched = false;
     if (!isset($r['opSeq'])) $r['opSeq'] = ['1' => 0, '2' => 0]; // 每座位操作序号，用于 undo 跨座位防护
+    // 旧房间（v3 之前）没有 warmup 键：这里懒补，否则下方 `$r['warmup'][$seat]` 会 Notice 污染 JSON 响应
+    if (!isset($r['warmup']) || !is_array($r['warmup'])) $r['warmup'] = ['1' => [], '2' => []];
+    foreach (['1', '2'] as $_p) if (!isset($r['warmup'][$_p]) || !is_array($r['warmup'][$_p])) $r['warmup'][$_p] = [];
     foreach ($ops as $op) {
         if (!is_array($op)) continue;   // 脏元素（字符串/数字/null）静默跳过，避免 offset 警告混入响应
         $t = $op['op'] ?? '';
@@ -386,6 +421,17 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $op['ids'] = $rotIds;               // 混选 → 只旋转没被拦的那些
             }
         }
+        // 规则 997：同一角色在一次ウォームアップ里不能归位两次。与 rotate 同理，必须在压快照之前分流，
+        // 否则撤销栈里会多一帧「什么都没变」的空快照，玩家按 undo 只看到画面不动。
+        if ($t === 'move') {
+            [$wuOk, $wuBlocked] = warmupSplit($r, $seat, $op);
+            if ($wuBlocked) {
+                $secret['warn'][] = ['op' => 'move', 'ids' => $wuBlocked,
+                                     'msg' => '同一角色在一次ウォームアップ中不能归位两次（规则 997），请先结束回合再归位'];
+                if (!$wuOk) continue;               // 全部被拦 → 整条 op 跳过，rev 不动
+                $op['ids'] = $wuOk;
+            }
+        }
         // 每个非 undo op 执行前：操作序号 +1，并压入快照（深拷贝，≤20）
         if ($t !== 'undo') {
             if (!isset($r['hist'])) $r['hist'] = ['1' => [], '2' => []];
@@ -395,6 +441,9 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 'z'  => $r['zones'],
                 'rv' => $r['revealed'] ?? [],
                 'tk' => $r['tokensUi'] ?? [],          // WARN-6：token 一并进入快照
+                // warmup 也必须进快照：撤销一次ウォームアップ后，卡虽然回到了横置区，
+                // 若名单里还留着它的 id，玩家再摇一次会被 997 拒 —— 等于「撤销了却仍然摇不醒」。
+                'wu' => $r['warmup'],
                 's1' => $r['opSeq']['1'],
                 's2' => $r['opSeq']['2'],
             ]), true);
@@ -472,33 +521,27 @@ function applyOps(array &$r, string $seat, array $ops): array {
                         if (($c = removeCard($r, $seat, $zn, (int)$cid)) !== null) { $found = $c; $srcZn = $zn; break; }
                     }
                     if (!$found) continue; // 不存在/属对手：静默跳过（与 stack/marker 语义一致）
-                    $cidI  = (int)$found['i'];
-                    $layer = cardLayer(sstr($found['c'] ?? ''));
+                    $cidI = (int)$found['i'];
+                    // 已落过场的卡以持久化 layer 为准；缺 layer 的旧数据/普通牌堆卡再按卡号推导，
+                    // 因而旧角色仍会进入行動済み语义，而 IT/AR/EV 不会被误当角色。
+                    $layer = sstr($found['layer'] ?? '');
+                    if (!in_array($layer, ['char', 'area', 'item', 'other'], true)) $layer = cardLayer(sstr($found['c'] ?? ''));
                     $dstZn = $dst;   // 实际落点区：规则不满足时改写成 'trash'（官方「破棄」而非拒绝）
                     $slot  = '';     // 目标格：'' = 交给服务端自动安排
                     $from  = '';     // 进横置区时的来源格
 
                     if ($dstZn === TAPPED) {
-                        // (a) 行動済み是**场上角色**的游戏状态（规则 499-506），所以入区要同时满足两个条件：
-                        //     layer==='char' 且 **当前就在 field**。道具由角色连带搬运，其余卡一律破棄。
-                        if ($layer !== 'char') {
-                            $dstZn = 'trash';
-                            addLog($r, $seat, '只有角色卡可以变为行動済み，其他卡被破坏');
-                        } elseif ($srcZn !== 'field') {
-                            // 已经在行動済み区 → 重复支付无意义，按「无操作」跳过（不能送墓，那等于白丢一张角色）；
-                            // 其余区（手牌/卡组/墓地/除外）里的角色不在场上，按官方「破棄」处理。
-                            if ($srcZn === TAPPED) {
-                                addLog($r, $seat, '该角色已是行動済み，忽略');
-                                continue;
-                            }
-                            $dstZn = 'trash';
-                            addLog($r, $seat, '只有场上的角色能变为行動済み，该卡被破坏');
-                        } else {
+                        // 横置区承载两层语义：角色是行動済み；其它 layer 只是卡效造成的横向き（144-145、2228）。
+                        // fromSlot 只属于从 field 离开的角色，因为ウォームアップ归位只允许依赖这个来源格。
+                        if ($layer === 'char' && $srcZn === 'field') {
                             $from = sstr($found['fromSlot'] ?? ($found['slot'] ?? ''));
                             if (!in_array($from, SLOTS, true)) {
                                 $dstZn = 'trash'; $from = '';
                                 addLog($r, $seat, '该角色不在格位上，无法变为行動済み');
                             }
+                        } elseif ($layer === 'char' && $srcZn === TAPPED) {
+                            // 同区重放不应抹掉既有来源格，否则之后ウォームアップ无法归位。
+                            $from = sstr($found['fromSlot'] ?? '');
                         }
                     } elseif ($dstZn === 'field') {
                         // (b) 目标格：显式 slot > 老前端的 x/y 吸附 > 解除横置归位 > 自动补空
@@ -542,18 +585,35 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     }
 
                     if ($dstZn === TAPPED) {
-                        $found['slot'] = TAPPED; $found['layer'] = $layer; $found['fromSlot'] = $from;
+                        $found['slot'] = TAPPED; $found['layer'] = $layer;
+                        if ($layer === 'char' && in_array($from, SLOTS, true)) $found['fromSlot'] = $from;
+                        else unset($found['fromSlot']);   // 非角色只有横向き，不携带角色归位坐标
                         $found['r'] = 1; $found['f'] = true;   // 横置区是公开区，进区恒为横向
                         unset($found['x'], $found['y']);
                         insertCard($r, $dstSeat, TAPPED, $found, $where);
-                        // (c) 道具跟着角色一起横置；场地卡归格位不归角色，绝不带走（0250 NOTES 596）
-                        if ($layer === 'char') relayItems($r, $seat, $dstSeat, $cidI, TAPPED, TAPPED, $from);
+                        // 道具跟着角色一起横置；场地卡归格位不归角色，绝不带走（0250 NOTES 596）
+                        if ($layer === 'char') {
+                            relayItems($r, $seat, $dstSeat, $cidI, TAPPED, TAPPED, $from);
+                            // ⚠️ 必须写 {$from}：紧跟着的是全角「）」（UTF-8 字节 ≥0x80），
+                            // PHP 的变量解析会把 `）` 也算进变量名，直接写成 "$from）" 会 Notice: Undefined variable: from）
+                            addLog($r, $seat, '卡 ' . $cidI . ' 变为行動済み' . ($from !== '' ? "（格 {$from}）" : ''));
+                        } else {
+                            addLog($r, $seat, '把卡 ' . $cidI . ' 横向きに置く');
+                        }
                     } elseif ($dstZn === 'field') {
                         $found['slot'] = $slot; $found['layer'] = $layer; $found['r'] = 0;   // 0229 500：回到场上即未行动
                         unset($found['x'], $found['y'], $found['fromSlot']);
                         if (isset($op['f'])) $found['f'] = (bool)$op['f'];   // 手动桌面保留盖伏能力
                         insertCard($r, $dstSeat, 'field', $found, $where);
-                        if ($layer === 'char') relayItems($r, $seat, $dstSeat, $cidI, 'field', $slot, '');
+                        if ($layer === 'char') {
+                            relayItems($r, $seat, $dstSeat, $cidI, 'field', $slot, '');
+                            // 从横置区归位 = 一次ウォームアップ指定，记进本回合名单（规则 997 的「不能两次」靠它判定）。
+                            // 只记自己座位的、且确实是「行动済み角色」的那次；其它上场方式（手牌登场等）不算。
+                            if ($srcZn === TAPPED && $dstSeat === $seat) {
+                                if (!isset($r['warmup'][$seat]) || !is_array($r['warmup'][$seat])) $r['warmup'][$seat] = [];
+                                if (!in_array($cidI, array_map('intval', $r['warmup'][$seat]), true)) $r['warmup'][$seat][] = $cidI;
+                            }
+                        }
                     } else {
                         // (d) 离开 field/tapped 去其他区：清掉格位相关字段并复位「未行动」
                         unset($found['slot'], $found['layer'], $found['host'], $found['fromSlot'], $found['x'], $found['y']);
@@ -733,6 +793,10 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $r['zones'] = $snap['z'];
                 $r['revealed'] = $snap['rv'];
                 $r['tokensUi'] = $snap['tk'] ?? []; // WARN-6：一并恢复 token
+                // 老快照没有 'wu'（v1.2 之前压的）→ 退回空名单，不要因为少了这个键而 Notice
+                $r['warmup'] = (isset($snap['wu']) && is_array($snap['wu']))
+                    ? $snap['wu'] : ['1' => [], '2' => []];
+                foreach (['1', '2'] as $_p) if (!isset($r['warmup'][$_p]) || !is_array($r['warmup'][$_p])) $r['warmup'][$_p] = [];
                 $r['opSeq'][$seat]--;               // 回退本座位操作计数，支持连续 undo
                 addLog($r, $seat, '撤销上一步');
                 break;
@@ -746,7 +810,14 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $r['zones'] = ['1' => newZones(), '2' => newZones()];
                 $r['first'] = 0; $r['janken'] = ['1' => null, '2' => null]; $r['tokensUi'] = [];
                 $r['hist'] = ['1' => [], '2' => []]; $r['revealed'] = []; // WARN-6：清空撤销栈与公开记录
+                $r['warmup'] = ['1' => [], '2' => []];
                 addLog($r, $seat, '请求重新开局');
+                break;
+            }
+            case 'turnEnd': { // スタートフェーズ終了（规则 997 附近的流程）：清空本回合的ウォームアップ指定名单
+                // 只清自己座位：对手的ウォームアップ是他自己的回合行为，替他清等于帮他违规多摇一次。
+                $r['warmup'][$seat] = [];
+                addLog($r, $seat, '回合结束，ウォームアップ计数重置');
                 break;
             }
         }

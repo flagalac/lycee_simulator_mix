@@ -204,6 +204,47 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 /* 横置卡的来源格徽标：配色与 .rotate-badge 一致（同为「横置」语义） */
 .fromslot-badge{position:absolute;background:#000b;color:#7ecbe0;font-size:11px;font-family:monospace;font-weight:700;padding:0 5px;border-radius:6px;line-height:1.5;pointer-events:none}
 
+/* ══ S2 规则辅助：同オーダー / 隣接 / 同列 关系高亮 ══
+   三个 class 由 rules.js 施加到 .slot-cell（类名已冻结：rel-order / rel-adj / rel-col），
+   本层只负责「看得出来」，不做任何判定。
+   ── 叠加策略 ──
+   一格可能同时命中 2~3 种关系。这里**刻意让三者各占一条互不冲突的 CSS 属性**，
+   于是任意组合都能同时显现，既不用写 2^3 条组合规则，也不会后写覆盖先写：
+     rel-order 同オーダー → border-*  （实线青）
+     rel-adj   隣接       → outline   （外圈金，画在 border 之外、不占布局、不与 border 抢值）
+     rel-col   同列       → box-shadow（内侧紫镶边 + 内发光）
+   三者叠起来是「外圈 / 中框 / 内圈」三道同心轮廓，仍可分辨。
+   极淡底色只给一次：rules.js 在有关系时写 dataset.rel，用属性选择器统一上底色，
+   避免三条 background-color 互相覆盖、叠加后反而只剩一种底色。
+   ⚠️ 本段任何规则都不要再写 pointer-events —— .slot-cell 继承上方的 pointer-events:none，
+      一旦写 auto 就会吃掉格内卡片的拖拽（本项目反复踩过）。 */
+.slot-cell[data-rel]{background-color:rgba(126,203,224,.07)}
+.slot-cell.rel-order{border-style:solid;border-color:rgba(126,203,224,.85)}
+/* 用 longhand 而非 outline 缩写：cssstyle（jsdom 的 CSS 引擎）不展开 outline 简写，
+   写成简写会让依赖 getComputedStyle 的断言恒为 medium none；浏览器表现两者一致。 */
+.slot-cell.rel-adj{outline-width:2px;outline-style:solid;outline-color:rgba(255,215,106,.9);outline-offset:1px}
+.slot-cell.rel-col{box-shadow:inset 0 0 0 2.5px rgba(176,107,214,.9),inset 0 0 14px rgba(176,107,214,.3)}
+
+/* ══ S2 顶栏图例（#ruleRel / .rule-rel-chip / .rule-rel-note）══
+   rules.js 只在「选中了卡且关系非空」时才填内容并取消 hidden；
+   关「规则辅助」总开关或取消选中都靠容器 hidden 整体消失（全局 [hidden]{display:none!important} 已兜底）。
+   形态：单行横排 + 小尺寸 + 限宽截断，绝不把顶栏撑成第二行（否则 fixed 定位的 #logPanel 会被压住）。
+   chip 用「浅底深字」（var(--tx) 底 / var(--bg) 字）+ 左侧色条沿用桌面上同名的那个色相，
+   靠色相 + 左框线型两维与桌面上的高亮对应：実线=同オーダー / 虚线=隣接 / 双线=同列。 */
+#ruleRel{display:flex;align-items:center;gap:6px;flex-wrap:nowrap;min-width:0;
+  max-width:min(420px,36vw);overflow:hidden;font-size:11px;line-height:1.5}
+#ruleRel[hidden]{display:none}
+.rule-rel-chip{flex:0 1 auto;min-width:0;max-width:100%;display:inline-block;
+  padding:1px 8px;border-radius:10px;border:1px solid var(--line);
+  background:var(--tx);color:var(--bg);font-size:11px;font-weight:700;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
+.rule-rel-chip.rel-order{border-color:#7ecbe0;border-left-width:4px}
+.rule-rel-chip.rel-adj{border-color:#ffd76a;border-left-width:4px;border-left-style:dashed}
+.rule-rel-chip.rel-col{border-color:#b06bd6;border-left-width:4px;border-left-style:double}
+/* 免责说明排在末尾：宽度不够时它先被省略号截掉，前面的「几格 + 规则号」保住 */
+.rule-rel-note{flex:0 1 auto;min-width:0;color:var(--tx2);font-size:10px;font-weight:400;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
+
 /* 叠放子卡稍暗，露出层次 */
 .cardimg.stacked{filter:brightness(.88);box-shadow:0 1px 4px #0007}
 
@@ -311,11 +352,9 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
   color:var(--tx2);opacity:.55;font-size:10px;font-weight:400;line-height:1.45;
   white-space:nowrap;box-shadow:none}
 
-/* 窄屏（≈900px 以下）日志占比过大，等比收窄并同步放宽桌面让位 */
+/* 窄屏（日志 xxpx 以下）收窄 —— ≤1100px 时已改为浮层，此处只微调浮层宽度 */
 @media (max-width:900px){
-  #logPanel{width:216px}
-  #tableWrap{width:calc(100% - 232px);padding-right:232px}
-  #tableScreen:has(#logPanel[hidden]) #tableWrap{width:100%;padding-right:0}
+  #logPanel{width:min(240px,52vw)}
 }
 
 /* ── 日志面板展开时，看牌浮窗让位 ──────────────────────────────
@@ -323,3 +362,46 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
    （peek z55 > 日志 z50，表现为 peek 盖住日志而非相反）。
    用 :has() 而非 JS 控制，避免收起日志后留下永久空白。 */
 #tableScreen:has(#logPanel:not([hidden])) #peekPanel { right: 304px; }
+
+/* ═══════════ 窄屏降级（≤1100px）：日志改浮层，桌面恢复满宽 ═══════════
+   常驻右侧日志占 280+16px，在 ≤1100px 的窗口里会把 1600×900 的桌面压得只剩一条，
+   fit() 算出的 s 极小、卡片基本不可读。
+   降级方案：日志从「占位的竖栏」变成「浮层」—— 桌面拿满整宽，日志浮在桌布右上方，
+   #btnLog 仍可一键折叠（app.js 已有逻辑 + localStorage 持久化），折叠后桌面完全无障碍。
+   ⚠️ 必须同步把 #tableWrap 的 width 改回 100%：fit() 读的是 clientWidth（= padding box，含 padding），
+      只动 padding-right 不动 width 等于没改 —— 原来那条 calc(100% - 296px) 就是靠 width 才生效的。
+      :has() 的两个分支也必须同值，否则折叠/展开的差异会把这条降级又改回去。 */
+@media (max-width:1100px){
+  #logPanel{z-index:56;background:rgba(12,15,20,.94);box-shadow:0 8px 28px #000c}
+  #tableWrap{width:100%;padding-right:0}
+  #tableScreen:has(#logPanel[hidden]) #tableWrap{width:100%;padding-right:0}
+  /* 日志已是浮层（会被 peek 盖住也没关系，peek z55 < 日志 z56），不再需要为它让位 */
+  #tableScreen:has(#logPanel:not([hidden])) #peekPanel{right:16px}
+}
+@media (max-width:820px){
+  /* 更窄时日志只留一条窄带，把宽度尽可能还给桌面 */
+  #logPanel{width:min(220px,44vw);font-size:11px}
+}
+
+/* ═══════════ S5-a 撤销入口常驻化 ═══════════
+   「↩撤销」按钮由 app.js init() 里的 mkTop 动态追加到顶栏（id=btnUndo），extras.js 再给它打上
+   .extras-undo —— 用 class 而非 #id 选择器：换 id 时样式不会失效，也不会牵连其它顶栏按钮。
+    enabled 态给强调色描边，让它在一排灰按钮里能被第一眼找到；disabled 态沿用 #topbar 已有的
+    opacity/.grayscale 规则（style.css 上方 `#topbar button:disabled`），这里不再重复。 */
+.extras-undo{border-color:var(--acc2);color:var(--acc2);font-weight:700}
+.extras-undo:hover{border-color:var(--acc);color:var(--tx)}
+
+/* ═══════════ S5-b 观战者桌面只读标记 #specVeil（extras.js 注入，挂在 #tableWrap）══════════
+   顶栏的 #watchBadge 在盯着桌布时看不见，这里补一个桌面角标。
+   ⚠️ pointer-events:none 是硬要求：它盖在 #table 之上，一旦接收事件会吃掉整片桌面的拖拽与右键。
+      两个子 span 继承该值，不必再写一遍。
+   ⚠️ 放在 #tableWrap（absolute 定位，z-index 未设 → 默认按文档序压在同为 absolute 的 #table 之后），
+      故显式给 z-index:58（高于 #table 卡图、低于 #peekPanel 55？——58 > 55 是特意让它盖住看牌浮窗，
+      观战时 peek 按钮本来就被禁用，优先级给「只读提示」更合理）。 */
+#specVeil{position:absolute;left:50%;top:8px;transform:translateX(-50%);z-index:58;
+  display:flex;flex-direction:column;align-items:center;gap:3px;pointer-events:none}
+#specVeil[hidden]{display:none}
+#specVeil .spec-tag{background:var(--tx);color:var(--bg);border:1px solid var(--acc);
+  font-size:13px;font-weight:700;letter-spacing:1px;border-radius:12px;padding:2px 14px;
+  box-shadow:0 3px 12px #000a;white-space:nowrap}
+#specVeil .spec-sub{font-size:11px;color:var(--tx2);text-shadow:0 1px 4px #000c;white-space:nowrap}

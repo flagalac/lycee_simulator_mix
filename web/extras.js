@@ -1,6 +1,8 @@
 // Lycee Simulator Mix — extras.js（M1/M2/M3 收尾增强层，classic script）
 // 职责：① 公开徽标 👁  ② 桌面卡 hover tip（与列表行一致，盖伏只显卡背）③ 卡组 tile 右键「删除此卡全部」
-// 约束：不修改 app.js / detail.js / index.html / style.css；仅通过 window.LyceeApp 契约与 DOM 观察接入。
+//       ④ S5 撤销入口常驻化（接管 app.js 顶栏 #btnUndo：启用态样式 + 无可撤销置灰）⑤ S5 观战者桌面只读标记
+// 约束：不修改 app.js / rules.js / gallery.js / index.html；样式写在 style.css（本文件独占域），
+//       仅通过 window.LyceeApp 契约与 DOM 观察接入。
 // 注意：app.js 是 module（defer），本文件先于它执行，因此所有契约一律惰性读取，并做好未就绪兜底。
 // 信息隐藏铁律：hover tip / 徽标只依据服务端已 sanitize 的 state 判定，绝不读取本地未授权缓存。
 (function () {
@@ -221,8 +223,101 @@
   function scheduleBadges() {
     if (badgeScheduled) return;
     badgeScheduled = true;
-    requestAnimationFrame(() => { badgeScheduled = false; updateBadges(); });
+    requestAnimationFrame(() => { badgeScheduled = false; updateBadges(); updateS5(); });
   }
+
+  /* ══════════ ④ S5-a 撤销入口常驻化 ══════════ */
+  // app.js 已把「↩撤销」作为常驻顶栏按钮追加（init() 里 mkTop(..., 'btnUndo')，见 app.js MK-TOP 段），
+  // 因此本层**不重复造第二个按钮**：重复 id 非法，且会让 QA 的「死按钮扫描」多出一个必须有回执的可点元素。
+  // 职责收缩为两点：① 给它加上高对比的 .extras-undo 样式 class（常驻可见 ≠ 淹没在一排灰按钮里）
+  //               ② 无可撤销操作时置灰 + 写明原因的 title（原实现只有点击后的 alert）。
+  const lyceeOp = () => (window.LyceeApp && typeof window.LyceeApp.op === 'function') ? window.LyceeApp.op : null;
+  const UNDO_REFUSE = /无可撤销|期间有其他操作|无法撤销/;
+
+  // 服务端的撤销栈 `hist` 在 sanitize() 里被 unset，前端拿不到真实栈深，只能从 log 反推。
+  // ⚠️ 这里**刻意偏向「亮着」**：一个 op 常常写多条 log（同一次 move 里的多行动作附注都会 addLog），
+  //    所以计数只会偏多不会偏少。宁可点下去由 app.js 提示「暂无可撤销的操作」，
+  //    也绝不在真的还能撤销时把按钮置灰 —— 后者才是功能倒退。
+  // 'restart' 会把双方 hist 清空，故遇到重新开局的日志本座位的计数必须跟着归零。
+  function undoDepth(S, seat) {
+    const log = (S && Array.isArray(S.log)) ? S.log : [];
+    let d = 0;
+    for (const e of log) {
+      if (!e) continue;
+      const m = String(e.m || '');
+      if (/重新开局/.test(m)) { d = 0; continue; }
+      if (e.p !== seat) continue;
+      if (UNDO_REFUSE.test(m)) continue;                    // 被拒的 undo：不入栈，也不消耗一层
+      if (/撤销上一步/.test(m)) d = d > 0 ? d - 1 : 0;      // 成功撤销：弹出一帧
+      else d++;
+    }
+    return d;
+  }
+
+  // 顶层 mkTop 一次追加三个按钮（掷骰/硬币/撤销），故「#btnUndo 存在」= app.js 这一轮已经跑完。
+  const findUndoBtn = () => document.getElementById('btnUndo');
+  // #btnDice 存在但 #btnUndo 缺席 = app.js 已执行完却不再提供撤销按钮，此时才值得补一个兜底；
+  // 少了这个前置条件，会在 app.js（module defer）执行之前误注入，等它跑完就变成两个撤销按钮。
+  function undoBtnMissing() {
+    return !findUndoBtn() && !!document.getElementById('btnDice') && !!$('#topbar');
+  }
+  function ensureUndoFallback() {
+    const tb = $('#topbar');
+    if (!tb) return null;
+    const b = document.createElement('button');
+    b.id = 'btnUndoExtras'; b.className = 'extras-undo';
+    b.textContent = '↩ 撤销'; b.title = '撤销本座位上一步';
+    b.onclick = () => { const op = lyceeOp(); if (op) op({ op: 'undo' }); };   // 与 app.js doUndo 同协议路径
+    tb.appendChild(b);
+    return b;
+  }
+
+  function updateUndoBtn() {
+    if (undoBtnMissing()) ensureUndoFallback();
+    const btn = findUndoBtn();
+    if (!btn) return;
+    btn.classList.add('extras-undo');                       // 常驻入口要一眼可见
+    const S = getState(), me = getMe();
+    const screen = $('#tableScreen');
+    if (!S || !me || !screen || screen.hidden) return;      // 大厅态：维持 app.js 的初始状态
+    // 观战位必须保持 app.js applySeatGating() 置的灰（含它改写的门禁 title）——本层绝不重新启用，
+    // 否则等于把 K 段「观战者玩家专属按钮进桌即禁用」的门禁拆掉。
+    if (me.seat !== '1' && me.seat !== '2') return;
+    const canUndo = undoDepth(S, me.seat) > 0;
+    const wanted = canUndo ? (btn.dataset.tip || '撤销本座位上一步')
+                           : '暂无可撤销的操作（本座位还没有产生过可撤销的操作）';
+    // 只在真的变化时写：#topbar 的 MutationObserver 监听 disabled，无条件赋值会自激（写→观察→写→…）
+    if (btn.disabled === canUndo) btn.disabled = !canUndo;
+    if (btn.title !== wanted) btn.title = wanted;
+  }
+
+  /* ══════════ ⑤ S5-b 观战者只读标记（桌面水印）═════════ */
+  // 顶栏已有 #watchBadge「观战中」小徽章（index.html + app.js applySeatGating），
+  // 但眼睛落在桌布上时看不见它 —— 这里补一个桌面角标，避免误以为还能拖卡。
+  let VEIL = null;
+  function ensureVeil() {
+    if (VEIL) return VEIL;
+    const host = $('#tableWrap');
+    if (!host) return null;                                  // #tableWrap 在 index.html 里，脚本位于 body 末故必存在
+    VEIL = document.createElement('div');
+    VEIL.id = 'specVeil'; VEIL.hidden = true;
+    VEIL.innerHTML = '<span class="spec-tag">观战中 · 只读</span>' +
+      '<span class="spec-sub">第三人视角：全部操作入口已禁用</span>';
+    // ⚠️ 挂在 #tableWrap 而不是 #table：renderTable() 每次 renderTable 都 `t.innerHTML=''`，
+    //    挂在 #table 里会被下一次重渲染抹掉。
+    host.appendChild(VEIL);
+    return VEIL;
+  }
+  function updateVeil() {
+    const v = ensureVeil();
+    if (!v) return;
+    const me = getMe(), screen = $('#tableScreen');
+    const inTable = !!screen && !screen.hidden && !!me && !!me.room;
+    const spec = inTable && me.seat !== '1' && me.seat !== '2';   // 观战 seat='s'
+    v.hidden = !spec;
+  }
+
+  function updateS5() { updateUndoBtn(); updateVeil(); }
 
   /* ══════════ ③ 卡组 tile 右键菜单：删除 1 张 / 删除此卡全部（N）══════════ */
   let MENU = null;
@@ -309,15 +404,21 @@
     if (table) new MutationObserver(() => { badgeSeq++; scheduleBadges(); }).observe(table, { childList: true });
     const ts = $('#tableScreen');
     if (ts) new MutationObserver(() => { badgeKeyLast = null; scheduleBadges(); }).observe(ts, { attributes: true, attributeFilter: ['hidden'] });
+    // 顶栏是运行时追加的（app.js 的 mkTop），#btnUndo 出现/被换掉的时机晚于本文件；
+    // 且 applySeatGating() 会改写 disabled/title —— 两者都要在这边重新对齐。
+    const tb = $('#topbar');
+    if (tb) new MutationObserver(scheduleBadges).observe(tb, { childList: true, attributes: true, attributeFilter: ['disabled'] });
     updateBadges();
+    updateS5();
     scheduleBadges();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 
   window.LyceeExtras = {
-    update: () => { badgeKeyLast = null; updateBadges(); },
+    update: () => { badgeKeyLast = null; updateBadges(); updateS5(); },
     hideTip, isTipOpen, closeMenu,
-    removeCopies, tileCid, tileCount
+    removeCopies, tileCid, tileCount,
+    undoDepth, updateUndoBtn, updateVeil      // S5：供 QA / 其他层自查（纯读 + 幂等重画）
   };
 })();
