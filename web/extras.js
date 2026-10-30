@@ -335,8 +335,8 @@
       tip: '宣布进入下一阶段（开始→主要→结束）。不是裁决器，对手有异议仍走手动' },
     { id: 'btnTurnPass', text: '回合结束', op: 'turnPass',
       tip: 'TP 交棒给对手、回合数 +1（规则 980/983）' },
-    { id: 'btnWarmup', text: '抽牌', op: 'warmup',
-      tip: '开始阶段的强制手顺：从卡组抽 2 张（先攻第 1 回合抽 1，规则 1005/1011）—— 需手动点，不会自动抽' },
+    { id: 'btnWarmup', text: '抽牌（强制）', op: 'warmup',
+      tip: '开始阶段的强制手順：从卡组抽 2 张（先攻第 1 回合抽 1，规则 1005/1011）—— 需手动点，不会自动抽；一回合一次' },
   ];
   // lyceeOp() 复用 ④ 段（S5-a 撤销）已有的封装，不重复声明
 
@@ -395,7 +395,8 @@
     for (const { d, b } of owned) {
       if (!b.classList.contains('turn-btn')) b.classList.add('turn-btn');
       let on = isTp;
-      if (d.op === 'warmup') on = on && phase === 'start';   // 只有开始阶段 才有抽牌
+      // 只有开始阶段、且本回合还没抽过才有抽牌（规则 1005：一回合一次）
+      if (d.op === 'warmup') on = on && phase === 'start' && !(turn && turn.drawn);
       const disabled = !inTable || !on;
       // 只在变化时写：#topbar 上有 MutationObserver 监听 disabled，无条件赋值会自激
       if (b.disabled !== disabled) b.disabled = disabled;
@@ -403,7 +404,8 @@
         : !isPlayer ? '观战者无法操作（回合・阶段的推进由 1P/2P 玩家执行）'
         : !turn ? '服务端尚未下发回合状态（state.turn），暂不可用'
         : !isTp ? '只有回合玩家（TP）才能推进阶段 / 交棒'
-        : '抽牌 只在开始阶段 执行';
+        : (turn.drawn ? '本回合已经抽过牌了（规则 1005：一回合一次）'
+                           : '抽牌只在开始阶段执行');
       if (b.title !== tip) b.title = tip;
     }
     const bar = document.getElementById('turnBar');

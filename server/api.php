@@ -125,7 +125,12 @@ function newRoom(string $name, string $pass): array {
         //   no  = 回合数，从 1 起算，交棒时 ++（规则 944-953）
         //   tp  = 回合プレイヤー（规则 957-960），另一方即 NTP
         //   phase = start|main|end，只能由玩家点「下一阶段」推进
-        'turn' => ['no' => 1, 'tp' => '1', 'phase' => 'start'],
+        //   drawn = 本回合的抽牌手順是否已执行（规则 1005/1007 一回合一次）。
+        //     它不是「软提示」而是服务端状态：v1.3 只靠前端隐藏按钮，同一次开始阶段里
+        //     玩家连点几次就抽几次（真发包绕不过去），且对端看不到「已经抽过了」。
+        //     ⚠️ 字段名刻意叫 drawn 而不是 warmupDone：老房间的键叫 'warmup'，W-08 用 /warmup/
+        //     做「老键绝不能下发」的哨兵正则；一旦字段名里带上 warmup，哨兵会被自己人打红。
+        'turn' => ['no' => 1, 'tp' => '1', 'phase' => 'start', 'drawn' => false],
         // v1.3 P0-1 术语更正：本回合已「唤醒」过的角色 id；规则 997 禁止同一角色两次。
         //  唤醒（990/994/997）= 已行动 → 未行动（横置区角色归位）
         //  抽牌（1002/1005）  = 卡组から 2 枚抽牌 —— 是另一个手順，见 op 'warmup'
@@ -481,7 +486,9 @@ function ensureTurn(array &$r): void {
     $tp = sstr($t['tp'] ?? '1'); if ($tp !== '2') $tp = '1';   // 只认 '1' / '2' 两个字面量
     $ph = sstr($t['phase'] ?? 'start');
     if (!in_array($ph, ['start', 'main', 'end'], true)) $ph = 'start';
-    $r['turn'] = ['no' => $no, 'tp' => $tp, 'phase' => $ph];
+    // 老房间（v1.3 及更早）没有这个键 → 默认「本回合还没抽」，否则老房间一开就永远抽不了牌。
+    $done = !empty($t['drawn']);
+    $r['turn'] = ['no' => $no, 'tp' => $tp, 'phase' => $ph, 'drawn' => $done];
 }
 // 阶段名 → 日志/展示用日文。三处（phaseNext 前后缀、turnPass 落点）共用一份，避免拼错片假名。
 function phaseLabel(string $ph): string {
@@ -571,6 +578,28 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 }
                 if (!$payOk) continue;               // 全部被拦 → 整条 op 跳过，rev 不动
                 $op['ids'] = $payOk;                 // 混选 → 只支付合规的那几张
+            }
+        }
+        // 抽牌（规则 1005/1007）：**一回合一次**，只有 TP 在自己的开始阶段、且本回合还没抽过时才能执行。
+        // 2026-10-30 Master 现场反馈：界面上「强制抽牌」提示与「抽牌（2 枚）」按钮看起来是两件事 → 已合并成一枚按钮；
+        // 合并后若仍只靠前端隐藏，真发包照样能连抽 —— 故把「抽过了」变成服务端状态。
+        if ($t === 'warmup') {
+            $tpW = sstr($r['turn']['tp'] ?? '1');
+            $phW = sstr($r['turn']['phase'] ?? 'start');
+            if ($seat !== $tpW) {
+                $secret['warn'][] = ['op' => 'warmup', 'ids' => [],
+                                     'msg' => '抽牌是 TP 的开始阶段手順（规则 1002/1005）；当前 TP 是 P' . $tpW];
+                continue;                            // rev 不变、不压快照
+            }
+            if ($phW !== 'start') {
+                $secret['warn'][] = ['op' => 'warmup', 'ids' => [],
+                                     'msg' => '抽牌只在开始阶段执行（规则 1002/1005），当前是' . phaseLabel($phW)];
+                continue;
+            }
+            if (!empty($r['turn']['drawn'])) {
+                $secret['warn'][] = ['op' => 'warmup', 'ids' => [],
+                                     'msg' => '本回合已经抽过牌了（规则 1005：一回合一次，到此回合结束前不重复）'];
+                continue;
             }
         }
         // 每个非 undo op 执行前：操作序号 +1，并压入快照（深拷贝，≤20）
@@ -960,7 +989,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $r['wakeup'] = ['1' => [], '2' => []];
                 // turn 一并重置：重新开局后还停在「回合 7・结束阶段」的话，
                 // 阶段条会显示一个和牌桌完全对不上的回合数，玩家会以为规则引擎算错了。
-                $r['turn'] = ['no' => 1, 'tp' => '1', 'phase' => 'start'];
+                $r['turn'] = ['no' => 1, 'tp' => '1', 'phase' => 'start', 'drawn' => false];
                 addLog($r, $seat, '请求重新开局');
                 break;
             }
@@ -995,6 +1024,8 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $r['turn']['no'] = $no + 1;
                 $r['turn']['tp'] = ($tp === '1') ? '2' : '1';
                 $r['turn']['phase'] = 'start';
+                // 新回合 = 新的抽牌手順可用了。漏掉这一行就是「第二回合起再也抽不了牌」的静默死锁。
+                $r['turn']['drawn'] = false;
                 // 只清**自己**的唤醒名单：替对手清 = 帮他绕过 997。
                 $r['wakeup'][$seat] = [];
                 addLog($r, $seat, '【回合' . $no . '】TP(P' . $tp . ')：回合结束 → 交棒给 P'
@@ -1015,6 +1046,8 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $got = count($taken);
                 addLog($r, $seat, '抽牌：' . ($got === 0 ? '卡组已空，抽不到牌'
                     : ($got === $n ? "抽 $n 张" : "抽 $n 张（卡组不足，实际 $got 张）")));
+                // 卡组空也算抽过：手順已经执行（如实记录 0 张），否则玩家能对着空卡组无限点。
+                $r['turn']['drawn'] = true;
                 break;
             }
             case 'handAdjust': {

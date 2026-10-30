@@ -1655,7 +1655,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         + '而 rotate 被拒时吐给玩家的那条 msg 最容易漏改（它只在特定分支才出现，跑测很难撞上）');
     }
 
-    /* ── W-02 {op:'warmup'} 抽牌：普通 2 / 先攻第 1 回合 1 / 卡组不足如实报 ── */
+    /* ── W-02 {op:'warmup'} 抽牌：只有 TP 在自己的开始阶段、且本回合没抽过（规则 1002/1005/1011） ──
+       2026-10-30 Master 反馈「强制抽牌与抽2张按钮功能重复」→ 前端合并为一枚按钮，
+       同时把「本回合已抽」落成服务端状态 turn.drawn。前端隐藏按钮只是提示，
+       所以这一条按**服务端门禁**验收：连点第二下必须被拒、rev 不变、warn 写明原因。 */
     {
       const rmW = await mkRoom('QA-warmup抽牌', '');
       const jW = await srvPost('join', { player: 'P2w', room: rmW.room, pass: '' });
@@ -1665,42 +1668,82 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       const H = (st, p) => (st.zones[p || '1'].hand || []).length;
       const D = (st, p) => (st.zones[p || '1'].deck || []).length;
       const lg = st => ((st.log || []).slice(-1)[0] || {}).m || '';
+      const wn = st => ((st.secret || {}).warn || []);
       const DECK10 = ['CH-4001', 'CH-4002', 'CH-4003', 'CH-4004', 'CH-4005',
         'CH-4006', 'CH-4007', 'CH-4008', 'CH-4009', 'CH-4010'];
 
       let w2 = await O1([{ op: 'init', cards: DECK10 }]);
-      const h0 = H(w2);
-      w2 = await O1([{ op: 'warmup' }]);                 // first=0 → 非先攻 → 请求 2 张
-      const nNormal = H(w2) - h0, dNormal = D(w2), logNormal = lg(w2);
+      await O2([{ op: 'init', cards: ['CH-5001', 'CH-5002', 'CH-5003', 'CH-5004', 'CH-5005'] }]);
 
-      // 规则 1011：先攻プレイヤーの 1 回合目だけ 1 枚。先攻复用猜拳结果 $r['first']，turn.no 仍为 1
-      await O1([{ op: 'janken', choice: 1 }]);           // 石
-      const jk = await O2([{ op: 'janken', choice: 2 }]); // 剪 → P1 胜 → first='1'
+      // 规则 1011：先攻プレイヤーの 1 回合目だけ 1 枚。先攻复用猜拳结果 $r['first']
+      await O1([{ op: 'janken', choice: 1 }]);            // 石
+      const jk = await O2([{ op: 'janken', choice: 2 }]);  // 剪 → P1 胜 → first='1'
       const firstOK = !!jk && jk.first === '1';
       const noOK = (jk.turn || {}).no === 1;
+
+      // ① 先攻第 1 回合：抽 1
       const h1 = H(w2);
       w2 = await O1([{ op: 'warmup' }]);
-      const nFirst = H(w2) - h1, logFirst = lg(w2);
+      const nFirst = H(w2) - h1, logFirst = lg(w2), doneAfter1 = (w2.turn || {}).drawn;
 
-      // 卡组不足：P2 把 5 张牌堆抽到只剩 1 张再 warmup（P2 非先攻 → 请求 2 张）
-      let w2b = await O2([{ op: 'init', cards: ['CH-5001', 'CH-5002', 'CH-5003', 'CH-5004', 'CH-5005'] }]);
-      w2b = await O2([{ op: 'draw', n: 4 }]);
-      const p2Deck = D(w2b, '2'), p2HandBefore = H(w2b, '2');
-      w2b = await O2([{ op: 'warmup' }]);
-      const nShort = H(w2b, '2') - p2HandBefore, p2DeckAfter = D(w2b, '2'), logShort = lg(w2b);
+      // ② 同一次开始阶段再点一次 → 必须被拒（规则 1005 一回合一次）
+      const revDupB = w2.rev;
+      const dup = await O1([{ op: 'warmup' }]);
+      const dupWarn = wn(dup).find(x => x.op === 'warmup') || {};
+      const dupRejected = H(dup) === H(w2) && dup.rev === revDupB && /已经抽过/.test(dupWarn.msg || '');
 
-      chk('W-02', '{op:"warmup"} 抽牌：普通回合 2 张 / 先攻第 1 回合 1 张（规则 1011）/ 卡组不足如实报实际张数',
-        'first=0 时抽 2（日志含「抽牌」+「抽 2 张」）；'
-        + '猜拳定先攻且 turn.no=1 时抽 1（规则 1011）；'
-        + '牌堆只剩 1 张时实际只进手牌 1 张，且日志写明「实际 1 张」而非谎报抽了 2',
-        `普通：hand ${h0}→${H(w2)}（+${nNormal}）、deck=${dNormal}、日志=${JSON.stringify(logNormal)}；`
-        + `先攻首回合：first=${jk && jk.first} turn.no=${(jk.turn || {}).no}、+${nFirst}、日志=${JSON.stringify(logFirst)}；`
-        + `不足：P2 deck ${p2Deck}→${p2DeckAfter}、hand ${p2HandBefore}→${H(w2b, '2')}（+${nShort}）、日志=${JSON.stringify(logShort)}`,
-        nNormal === 2 && dNormal === 8 && /抽牌/.test(logNormal) && /抽 2 张/.test(logNormal)
-        && firstOK && noOK && nFirst === 1 && /抽 1 张/.test(logFirst)
-        && p2Deck === 1 && nShort === 1 && p2DeckAfter === 0 && /实际 1 张/.test(logShort),
+      // ③ 非 TP（P2）在自己的开始阶段之外抽牌 → 拒
+      const ntp = await O2([{ op: 'warmup' }]);
+      const ntpWarn = wn(ntp).find(x => x.op === 'warmup') || {};
+      const ntpRejected = H(ntp, '2') === H(w2, '2') && /TP/.test(ntpWarn.msg || '');
+
+      // ④ 交棒 → 新回合（no=2, tp=2），抽牌额度重置；P2 正常抽 2
+      w2 = await O1([{ op: 'turnPass' }]);
+      const turnReset = (w2.turn || {}).no === 2 && (w2.turn || {}).tp === '2'
+        && (w2.turn || {}).drawn === false;
+      const h2 = H(w2, '2'), d2 = D(w2, '2');
+      w2 = await O2([{ op: 'warmup' }]);
+      const nNormal = H(w2, '2') - h2, dNormal = D(w2, '2'), logNormal = lg(w2);
+      const normalOK = nNormal === 2 && dNormal === d2 - 2 && /抽 2 张/.test(logNormal);
+
+      // ⑤ 阶段门禁：把 P2 的回合推到主要阶段后不能再抽（先把牌堆抽到只剩 1 张，留给 ⑦）
+      w2 = await O2([{ op: 'draw', n: 2 }]);
+      const p2Deck1 = D(w2, '2');
+      w2 = await O2([{ op: 'turnPass' }]);                 // → no=3, tp=1, start
+      w2 = await O1([{ op: 'phaseNext' }]);                // 开始 → 主要
+      const inMain = await O1([{ op: 'warmup' }]);
+      const phWarn = wn(inMain).find(x => x.op === 'warmup') || {};
+      const phaseRejected = H(inMain) === H(w2) && /开始阶段/.test(phWarn.msg || '');
+
+      // ⑥ 再交棒 → no=4, tp=2, start；P2 牌堆只剩 1 张（⑤ 里先抽走了 2 张）
+      w2 = await O1([{ op: 'turnPass' }]);
+      const p2HandBefore = H(w2, '2'), p2DeckBefore = D(w2, '2');
+      w2 = await O2([{ op: 'warmup' }]);
+      const nShort = H(w2, '2') - p2HandBefore, p2DeckAfter = D(w2, '2'), logShort = lg(w2);
+
+      chk('W-02', '{op:"warmup"} 抽牌：TP 专属 / 只限开始阶段 / 一回合一次；先攻首回合 1 张、卡组不足如实报',
+        '① 猜拳定先攻且 turn.no=1 时抽 1（规则 1011），抽完 turn.drawn=true；'
+        + '② 同一次开始阶段再抽被拒：手牌不变、rev 不变、warn 含「已经抽过」；'
+        + '③ 非 TP 抽牌被拒（warn 提 TP）；'
+        + '④ 交棒后 turn.drawn 重置为 false，新 TP 抽 2（日志含「抽 2 张」）；'
+        + '⑤ 主要阶段抽牌被拒（warn 提「开始阶段」）；'
+        + '⑥ 牌堆只剩 1 张时实际只进 1 张，日志写「实际 1 张」而非谎报 2',
+        `①first=${jk && jk.first} no=${(jk.turn || {}).no}、+${nFirst}、日志=${JSON.stringify(logFirst)}、done=${doneAfter1}；`
+        + `②+${H(dup) - H(w2)}、rev ${revDupB}→${dup.rev}、warn=${JSON.stringify(dupWarn.msg || '')}；`
+        + `③warn=${JSON.stringify(ntpWarn.msg || '')}；`
+        + `④turn=${JSON.stringify({ no: w2.turn && w2.turn.no })}、重置=${turnReset}、P2 deck ${d2}→${dNormal}、+${nNormal}、日志=${JSON.stringify(logNormal)}；`
+        + `⑤warn=${JSON.stringify(phWarn.msg || '')}；`
+        + `⑥P2 deck ${p2DeckBefore}→${p2DeckAfter}（先抽后剩 ${p2Deck1}）、hand ${p2HandBefore}→${H(w2, '2')}（+${nShort}）、日志=${JSON.stringify(logShort)}`,
+        firstOK && noOK && nFirst === 1 && /抽 1 张/.test(logFirst) && doneAfter1 === true
+        && dupRejected
+        && ntpRejected
+        && turnReset && normalOK
+        && phaseRejected
+        && p2DeckBefore === 1 && nShort === 1 && p2DeckAfter === 0 && /实际 1 张/.test(logShort),
         '抽牌数是官方明文（1005 = 2 枚 / 1011 = 先攻 1 回合目 1 枚）；'
-        + '卡组不足却一律写「抽 2 张」会让玩家以为真的进了两张 —— 与 case draw 同款的「如实记录」铁律');
+        + '「一回合一次」与「TP 专属」「只在开始阶段」是规则 1002/1005 的前置条件，'
+        + '只靠前端隐藏按钮等于没验（真发包能连抽）；卡组不足一律写「抽 2 张」会让玩家以为真的进了两张 —— '
+        + '与 case draw 同款的「如实记录」铁律');
     }
 
     /* ── W-03 {op:'pay'} 成功路径（规则 1282-1296）────────────── */
@@ -1882,14 +1925,14 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
       chk('W-06', '旧房间兼容：turn 键缺失时懒补默认值，老键 warmup 的值被读入且归位计数不归零',
         '① act=state 返回干净 JSON（无 Notice 污染）；'
-        + '② turn 被懒补成 {no:1,tp:"1",phase:"start"}；'
+        + '② turn 被懒补成 {no:1,tp:"1",phase:"start",drawn:false}（drawn 是新键，老房间默认「本回合还没抽」）；'
         + '③ wakeup 与 warmup 都不下发（私密）；'
         + '④ 老键 warmup 里已有的名单被读到（第一次归位即被 997 拒），turnEnd 后归位成功、再横置后第二次归位仍被拒',
         `①clean=${cleanOK(raw6)}；②turn=${turnLazy}；`
         + `③下发 wakeup=${Object.prototype.hasOwnProperty.call(v6, 'wakeup')} warmup=${Object.prototype.hasOwnProperty.call(v6, 'warmup')}；`
         + `④老键读入=${oldKeyRead}（warn=${JSON.stringify(wB1.map(x => x.msg))}）；归位成功=${firstOK}；`
         + `第二次被拒=${secondBlocked}（warn=${JSON.stringify(wB2.map(x => x.msg))}）`,
-        cleanOK(raw6) && turnLazy === JSON.stringify({ no: 1, tp: '1', phase: 'start' })
+        cleanOK(raw6) && turnLazy === JSON.stringify({ no: 1, tp: '1', phase: 'start', drawn: false })
         && !Object.prototype.hasOwnProperty.call(v6, 'wakeup')
         && !Object.prototype.hasOwnProperty.call(v6, 'warmup')
         && oldKeyRead && firstOK && secondBlocked,
@@ -1936,7 +1979,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       const noSecret = st => !Object.prototype.hasOwnProperty.call(st, 'wakeup')
         && !Object.prototype.hasOwnProperty.call(st, 'warmup');
       chk('W-08', 'sanitize 双向：turn 是公开信息必须下发，wakeup / warmup 是私密必须不下发',
-        '对手视角与本人视角的 state 都含 turn={no:1,tp:"1",phase:"start"}；'
+        '对手视角与本人视角的 state 都含 turn={no:1,tp:"1",phase:"start",drawn:false}（drawn = 本回合抽牌额度，'
+        + '它是公开状态：对手也要能看出「这回合已经抽过了」）；'
         + '两个视角都**不含** wakeup 键、也不含老键 warmup；响应原文里搜不到这两个词；'
         + '非空性护栏：房间 JSON 磁盘原文里确实有 "wakeup"（证明是被剔除而不是压根没这个键）',
         `对手视角 turn=${JSON.stringify(vO.turn)}；本人视角 turn=${JSON.stringify(vM.turn)}；`

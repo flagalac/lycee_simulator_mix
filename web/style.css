@@ -431,7 +431,7 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 #turnBar[hidden]{display:none}
 /* 四种 chip 共用一枚胶囊：pointer-events:none 是硬要求 ——
    它们是纯指示器，能接收事件就会挡住顶栏按钮（本项目反复踩过） */
-.turn-phase,.turn-tp,.turn-ntp,.turn-todo{flex:0 1 auto;min-width:0;
+.turn-phase,.turn-tp,.turn-ntp,.turn-done{flex:0 1 auto;min-width:0;
   display:inline-block;padding:1px 8px;border-radius:10px;border:1px solid var(--line);
   background:var(--tx);color:var(--bg);font-size:11px;font-weight:700;
   line-height:1.5;white-space:nowrap;pointer-events:none}
@@ -446,11 +446,22 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
    不能只靠文字 —— 两个片假名标签在快速扫视时很容易看反 */
 .turn-tp{background:var(--acc2);border-color:var(--acc)}
 .turn-ntp{background:var(--tx2)}
-/* ウォームアップ 待办条（规则 1005 抽 2 / 1007「強制」）：实心强调色 + 白字 + 2px 描边。
-   它是「还没做的强制项」而不是 3 秒消失的 toast —— 故不加任何 opacity 过渡/动画，
-   常驻到玩家点了按钮、服务端回执成功才由 JS 收起 */
-.turn-todo{background:var(--acc);border:2px solid var(--acc);color:#fff;font-weight:800;
+/* 抽牌待办（规则 1005 抽 2 / 1007「強制」）：实心强调色 + 白字 + 2px 描边。
+   ⚠️ 2026-10-30：这里从「不可点的 chip」改成**按钮本身**。
+   旧版是「红 chip 说明 + 旁边一枚普通按钮」，两枚都像按钮、说的是同一件事 ——
+   Master 现场判定为功能重复。现在只有这一枚：红底 = 还没做的强制手順，点它即抽；
+   抽完由 JS 换成 .turn-done 灰 chip。
+   pointer-events 必须显式 auto —— 它与 .turn-phase 等指示 chip 共用视觉语言，
+   而指示 chip 是 pointer-events:none（本项目反复踩过「看起来能点但点不动」）。 */
+#btnWarmup.turn-todo,.turn-btn.turn-todo{background:var(--acc);border:2px solid var(--acc);color:#fff;
+  font-weight:800;padding:0 9px;pointer-events:auto;cursor:pointer;
   box-shadow:0 0 0 2px rgba(232,84,63,.22),0 2px 8px rgba(232,84,63,.3)}
+#btnWarmup.turn-todo:hover,.turn-btn.turn-todo:hover{background:var(--acc);border-color:var(--acc);
+  color:#fff;filter:brightness(1.12)}
+/* 已抽过：灰 chip（不可点）。留着它是为了让玩家知道「这一步做过、不是按钮坏了」，
+   而不是让待办凭空消失 —— 凭空消失最容易被当成刷新丢状态。 */
+.turn-done{background:var(--tx2);opacity:.72;font-weight:700}
+.turn-done::before{content:"✓ ";font-weight:800}
 /* 面包屑里的非 chip 零件（rules.js 实产：ターン N / │ / → / 阶段组）。
    它们不是状态指示，故不加底色，只做弱化与不换行；全部 pointer-events:none */
 .turn-no,.turn-sep,.turn-arrow{flex:0 0 auto;white-space:nowrap;pointer-events:none}

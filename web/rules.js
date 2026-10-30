@@ -259,6 +259,8 @@
       no: (no > 0 ? Math.floor(no) : 0),
       tp,
       phase: Object.prototype.hasOwnProperty.call(PHASE_ZH, t.phase) ? t.phase : null,
+      // 本回合抽牌手順是否已执行（服务端 turn.drawn）。老房间没有这个字段 → false。
+      drawn: !!t.drawn,
     };
   }
 
@@ -290,16 +292,23 @@
       `<span class="turn-phase${t.phase === p.k ? ' turn-phase-cur' : ''}" data-phase="${p.k}">${esc(p.zh)}</span>`
     ).join('<span class="turn-arrow">→</span>');
 
-    // 待办提示（スタートフェーズの抽牌，強制）。只提示、绝不自动抽牌：点了才发 op。
+    // 抽牌待办（スタートフェーズの手順，強制）。只提示、绝不自动抽牌：点了才发 op。
+    // ⚠️ 2026-10-30 Master 反馈「强制抽牌 与 抽 2 张按钮功能重复」：
+    //    旧版是「实心红 chip 说明 + 旁边一枚 '抽牌（2 枚）' 按钮」，两枚东西长得都像按钮、
+    //    说的是同一件事，玩家会以为要先点提示再点按钮。现在**只留一枚** ——
+    //    这枚按钮本身就是那条待办：红底、带「强制」、点了就抽；抽完换成灰 chip「本回合已抽牌」。
     let todo = '';
     if (isTP && t.phase === 'start') {
-      const n = (t.no === 1 && S.first === seat) ? 1 : 2;   // 規則 1011：先攻の１回合目は1 张
-      todo =
-        `<span class="turn-todo" title="${esc(RULE_WARMUP + DISCLAIMER)}">` +
-        `抽牌：从卡组抽 ${n} 枚抽牌（強制）</span>` +
-        `<button type="button" id="btnWarmup" class="turn-btn" title="${esc(
-          '执行抽牌（只有点击时才抽，绝不自动执行）｜' + RULE_WARMUP + DISCLAIMER)}">` +
-        `抽牌（${n} 枚）</button>`;
+      if (t.drawn) {
+        todo = `<span class="turn-done" title="${esc('本回合的抽牌手順已执行（规则 1005 一回合一次）；' +
+          '要到下个回合的开始阶段才会再有')}">本回合已抽牌</span>`;
+      } else {
+        const n = (t.no === 1 && S.first === seat) ? 1 : 2;   // 規則 1011：先攻の１回合目は1 张
+        todo =
+          `<button type="button" id="btnWarmup" class="turn-btn turn-todo" title="${esc(
+            '执行抽牌（只有点击时才抽，绝不自动执行）｜' + RULE_WARMUP + DISCLAIMER)}">` +
+          `抽牌 ${n} 张（强制）</button>`;
+      }
     }
 
     // 下一阶段：只有 TP 且不在最终阶段时可用

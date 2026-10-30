@@ -1133,10 +1133,40 @@ function tapOps(w) {
     /* ── L-U19 禁止自动抽牌（Master 2026-10-30 裁决）── */
     const btnW = v.w.document.getElementById('btnWarmup');
     const wHandler = !!btnW && typeof btnW.onclick === 'function';
+    // L-U22 的前置快照：抽牌控件必须只有一枚（见下方 L-U22）
+    const barTxtBefore = (v.w.document.getElementById('turnBar') || {}).textContent || '';
+    const wDupNodes = Array.from(v.w.document.querySelectorAll('#turnBar #btnWarmup, #turnBar .turn-todo'));
+    const wDupCount = wDupNodes.length;
+    const wAllBtn = wDupNodes.every(n => n.tagName === 'BUTTON' && n.id === 'btnWarmup');
+    const wMention = (barTxtBefore.match(/抽牌/g) || []).length;
     sent.length = 0;
     btnW && btnW.dispatchEvent(new v.w.MouseEvent('click', { bubbles: true, cancelable: true, view: v.w }));
     await sleep(950);
     const warmWire = sent.filter(o => o.op === 'warmup').pop();
+
+    /* ── L-U22 抽牌控件唯一性（Master 2026-10-30 现场反馈）──
+       旧版在 #turnBar 里并排放了两枚长得都像按钮的东西：
+       实心红 chip「抽牌：从卡组抽 2 枚抽牌（强制）」+ 普通按钮「抽牌（2 枚）」。
+       两者说的是同一件事，玩家会以为要先读提示再点按钮 —— Master 判定为功能重复。
+       现在只有一枚：红底按钮本身就是那条强制待办；抽完换成灰 chip「本回合已抽牌」。 */
+    const doneChip = v.w.document.querySelector('#turnBar .turn-done');
+    const btnWAfter = v.w.document.getElementById('btnWarmup');
+    const drawnState = !!(v.w.LyceeApp.getState().turn || {}).drawn;
+    chk('L-U22', '抽牌控件唯一：开始阶段只有一枚「抽牌（强制）」按钮，抽完换成灰 chip「本回合已抽牌」',
+      '① 开始阶段 TP 视角下 #turnBar 里「抽牌」相关节点恰好 1 个，且它就是 <button id="btnWarmup" class="turn-btn turn-todo">'
+      + '（不是「提示 chip + 按钮」两枚）；② #turnBar 文本里「抽牌」只出现 1 次；'
+      + '③ 点完按钮后 #btnWarmup 消失、出现非按钮的 .turn-done chip 且文案含「已抽牌」，服务端 turn.drawn=true',
+      `①节点 ${wDupCount} 个（全是 button#btnWarmup=${wAllBtn}）、文本里「抽牌」×${wMention}；`
+      + `②点击 wire=${JSON.stringify(warmWire)}；`
+      + `③抽后 btnWarmup=${btnWAfter ? '仍在' : 'null'}、.turn-done=${doneChip ? JSON.stringify(doneChip.textContent) : 'null'}、`
+      + `tag=${doneChip ? doneChip.tagName : '-'}、onclick=${doneChip ? typeof doneChip.onclick : '-'}、turn.drawn=${drawnState}`,
+      wDupCount === 1 && wAllBtn && wMention === 1
+      && !!warmWire
+      && !btnWAfter && !!doneChip && /已抽牌/.test(doneChip.textContent || '')
+      && doneChip.tagName !== 'BUTTON' && typeof doneChip.onclick !== 'function'
+      && drawnState === true,
+      '两枚同义控件不是「多一层说明」而是**歧义**：玩家不知道点了提示算不算抽过、会不会抽两次；'
+      + '抽完若让控件凭空消失，又会被当成刷新丢状态 —— 故留一枚灰 chip 做「这一步做过」的回执');
 
     // 点「下一阶段」→ 只许有 phaseNext，不许捎带 warmup
     sent.length = 0;
