@@ -1292,6 +1292,16 @@ function nickOf(string $uid, array &$cache): string
     return $cache[$uid];
 }
 
+/* Phase 2（docs/14 §11.3）：存储层故障必须变成 503 + JSON，而不是 PHP 致命错误。
+ *
+ * 为什么整段包：act=user / act=deck 的每一行都可能碰存储，而且很多是**间接**碰 ——
+ * needAuth()、nickOf()、deckView() 里都藏着 store() 调用，只包最外层的某一次调用会漏。
+ *
+ * ⚠️ 下面这两个 if 块的缩进故意没有跟着 try 一起缩进：业务逻辑一行都不动，
+ * 本次 diff 只有新增的 try { 与末尾的 } catch {...} 两处，方便 review 时一眼确认「没夹带私货」。
+ */
+try {
+
 if ($act === 'user') {
     if ($uop === 'register') {
         $name = strtolower(trim(sstr($in['username'] ?? '')));
@@ -1307,6 +1317,10 @@ if ($act === 'user') {
         try {
             $u = store()->createUser($name, password_hash($pw, PASSWORD_DEFAULT), $nick);
         } catch (RuntimeException $e) {
+            // 「后端不可用」不能在这里被吃成 409：这一层只负责把业务码翻成人话，
+            // 基础设施故障必须抛给最外层统一回 503 —— 否则同一次 MySQL 故障，
+            // 登录报「服务暂时不可用」而注册报「注册失败，请重试」，用户会以为是账号问题。
+            if (strncmp($e->getMessage(), '存储后端不可用', strlen('存储后端不可用')) === 0) throw $e;
             fail($e->getMessage() === 'USERNAME_TAKEN' ? '用户名已被占用' : '注册失败，请重试', 409);
         }
         $tok = store()->createSession($u['uid']);
@@ -1452,6 +1466,20 @@ if ($act === 'deck') {
         exit;
     }
     fail('unknown deck op');
+}
+} catch (RuntimeException $e) {
+    // 只认「存储后端不可用」这个前缀 —— store.php 里 MysqlStore 连接失败 / 表不存在时打的标。
+    // 其余 RuntimeException **原样重抛**：USERNAME_TAKEN、USER_CREATE_FAILED 这些业务码，
+    // 各有各的处理分支（重名要回「用户名已被占用」的 409），被这层泛化 catch 吞掉
+    // 就等于把「用户重名」变成「服务不可用」，前端提示全乱。
+    $msg = $e->getMessage();
+    if (strncmp($msg, '存储后端不可用', strlen('存储后端不可用')) === 0) {
+        // 详情（DSN / 库名 / 表名 / 主机）只进服务端日志：
+        // 回给前端等于白送一份「这台机器上有什么数据库」的侦察报告。
+        error_log('[store] 503 ' . $msg);
+        fail('存储服务暂时不可用，请稍后再试', 503);
+    }
+    throw $e;
 }
 
 // v1.4 房间 GC：每个请求先扫一遍（内部 5 分钟节流，命中节流窗口时只 stat 一个戳文件）。

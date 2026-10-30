@@ -15,10 +15,15 @@
 
   const PANE_MINE = 'mine';
   const PANE_PUBLIC = 'public';
+  // 服务端 config.php 的 DECK_MAX_PER_USER，这里**只用来展示配额**（「已用 X / 60」），
+  // 绝不在前端拦保存：上限判定是服务端的事，前端拦会让「上限改了但前端没跟上」变成静默失败。
+  const DECK_MAX_PER_USER = 60;
 
   let pane = PANE_MINE;        // 当前 Tab（关掉再打开保持上次位置）
   let seq = 0;                 // 请求序号，用于丢弃过期响应
   let rows = new Map();        // deckId -> view（按钮只带 id 回查）
+  let listPane = '';           // 当前列表内容属于哪个 Tab（'' = 还没有内容）
+  let quotaEl = null;          // 标题旁的配额角标（懒建，index.html 不含此节点）
   let busy = false;            // 单次操作锁，防连点造成两次 delete / 两次 copy
   let bound = false;           // init 幂等
   let searchTimer = null;
@@ -83,7 +88,9 @@
   /* ══════════ Tab ══════════ */
 
   function applyPane(p) {
-    pane = (p === PANE_PUBLIC) ? PANE_PUBLIC : PANE_MINE;
+    const np = (p === PANE_PUBLIC) ? PANE_PUBLIC : PANE_MINE;
+    const changed = np !== pane;
+    pane = np;
     document.querySelectorAll('#deckLibOverlay .dl-tab').forEach(t => {
       t.setAttribute('aria-selected', t.dataset.pane === pane ? 'true' : 'false');
     });
@@ -93,6 +100,34 @@
       s.disabled = (pane !== PANE_PUBLIC);
       s.placeholder = (pane === PANE_PUBLIC) ? '按卡组名搜索公开库' : '（公开库专用）切到「公开库」再搜';
     }
+    // 换 Tab 就等于换数据集：旧 Tab 的行不能当作新 Tab 的缓存继续显示（会被误读成「数据串了」）。
+    // 配额角标同理，只在「我的卡组」有意义。
+    if (changed) {
+      rows = new Map(); listPane = '';
+      const l = $('deckLibList');
+      if (l) l.replaceChildren(el('div', 'dl-empty', '加载中…'));
+      syncQuota(null);          // 换了数据集，上一次的数字不再可信
+    }
+  }
+
+  /* ══════════ 配额（标题旁的「已用 X / 60 个卡组」）══════════ */
+  // 节点懒建：index.html 里没有这个 span，且本模块不许改 index.html。
+  // 放 span 而不是改 h3.textContent —— 后者会把标题文案也一起改写掉（标题归 HTML 管）。
+  function ensureQuota() {
+    if (quotaEl && quotaEl.isConnected) return quotaEl;
+    const h = $('deckLibTitle');
+    if (!h) return null;
+    quotaEl = el('span', 'dl-quota');
+    h.appendChild(quotaEl);
+    return quotaEl;
+  }
+  function syncQuota(n) {
+    const q = ensureQuota();
+    if (!q) return;
+    if (n == null || pane !== PANE_MINE) { q.hidden = true; return; }   // 公开库不显示「我的配额」
+    const txt = `已用 ${Number(n) || 0} / ${DECK_MAX_PER_USER} 个卡组`;
+    if (q.textContent !== txt) q.textContent = txt;                    // 只在变化时写，省一次重排
+    if (q.hidden) q.hidden = false;
   }
 
   /* ══════════ 拉数据 ══════════ */
@@ -107,7 +142,9 @@
     }
     const my = ++seq;
     setMsg('');
-    listEl.replaceChildren(el('div', 'dl-empty', '加载中…'));
+    // 加载态只占位、不拆台：已经有内容时保留旧列表（拆掉会白屏一瞬，
+    // 若这次请求随后失败，用户看到的就是「卡组全没了」）。
+    if (!rows.size) listEl.replaceChildren(el('div', 'dl-empty', '加载中…'));
     try {
       // 契约（docs/14 §10.3）：q 走 **query**，其余参数走 body；token 由 LyceeAuth.api 注入
       const q = ($('deckLibSearch') && $('deckLibSearch').value || '').trim();
@@ -118,9 +155,14 @@
       render(Array.isArray(j && j.decks) ? j.decks : []);
     } catch (e) {
       if (my !== seq) return;
-      rows = new Map();
-      listEl.replaceChildren(el('div', 'dl-empty',
-        pane === PANE_PUBLIC ? '公开库没加载出来' : '我的卡组没加载出来'));
+      /* 错误态：**保留上一次成功的列表**，只把服务端的中文 err 落到 #deckLibMsg。
+         清成白板是最糟的假象 —— 用户会以为卡组被删了，然后去重新建一份。
+         唯一的例外是「手里那份属于另一个 Tab」：那种陈旧数据不能冒充本 Tab 的结果。 */
+      if (listPane !== pane) {
+        rows = new Map(); listPane = '';
+        listEl.replaceChildren(el('div', 'dl-empty',
+          pane === PANE_PUBLIC ? '公开库没加载出来' : '我的卡组没加载出来'));
+      }
       setMsg(errText(e));
     }
   }
@@ -130,20 +172,26 @@
   function render(decks) {
     const listEl = $('deckLibList');
     if (!listEl) return;
+    // 两趟：先把所有 view 塞进 rows，再逐行建节点 —— 这样「副本」行能在**同一次响应**里
+    // 查到源卡组的名字（服务端只给 forked_from 这个 id，绝不为了拿名字再发一次请求）。
     rows = new Map();
+    decks.forEach(d => { if (d && d.id) rows.set(String(d.id), d); });
     listEl.replaceChildren();
+    listPane = pane;
 
     if (!decks.length) {
+      rows = new Map();
       listEl.appendChild(el('div', 'dl-empty', pane === PANE_PUBLIC
         ? '公开库还是空的，先把自己的卡组公开吧'
         : '还没有卡组 · 在构筑器里选好卡，点上方「把当前构筑存到服务端」'));
+      syncQuota(pane === PANE_MINE ? 0 : null);
       return;
     }
     decks.forEach(d => {
       if (!d || !d.id) return;
-      rows.set(String(d.id), d);
       listEl.appendChild(rowOf(d));
     });
+    if (pane === PANE_MINE) syncQuota(decks.filter(d => d && d.id).length);
   }
 
   function rowOf(d) {
@@ -152,16 +200,30 @@
     const main = el('div', 'dl-main');
     const title = el('div', 'dl-title');
     title.appendChild(el('span', 'dl-name', deckName(d)));
+    // 张数单独做成角标放在名字后面：服务端 view.count 是权威值，缺字段时才退回 cards.length
+    // （旧版把它埋在 .dl-meta 的一长串里，扫一眼看不出来）。
+    const cnt = Number(d.count) || (Array.isArray(d.cards) ? d.cards.length : 0) || 0;
+    title.appendChild(el('span', 'dl-count', `${cnt} 张`));
     const isPub = d.visibility === 'public';
     title.appendChild(el('span', 'dl-badge ' + (isPub ? 'dl-public' : 'dl-private'), isPub ? '公开' : '私有'));
-    if (d.forked_from) title.appendChild(el('span', 'dl-badge dl-fork', '副本'));
+    // 副本来源：服务端 view 里只有 forked_from（源卡组 id），**没有**源名字段。
+    // 为了不变成 N+1 请求，这里只做两件事：可辨识的「副本」徽标 + title 里放 id；
+    // 若源卡组恰好也在本次响应里（公开库常见），顺手把它的名字显示出来（零额外请求）。
+    let src = null;
+    if (d.forked_from) {
+      src = rows.get(String(d.forked_from)) || null;
+      const b = el('span', 'dl-badge dl-fork', '副本');
+      b.title = '副本 · 源自卡组 ' + String(d.forked_from) + (src ? '「' + deckName(src) + '」' : '');
+      title.appendChild(b);
+    }
 
-    const bits = [`${Number(d.count) || 0} 张`];
+    const bits = [];
+    if (src) bits.push('副本 · 源自「' + deckName(src) + '」');
     if (d.owner) bits.push('作者 ' + String(d.owner));
     if (pane === PANE_PUBLIC) bits.push(`被复制 ${Number(d.copy_count) || 0} 次`);
 
     main.appendChild(title);
-    main.appendChild(el('div', 'dl-meta', bits.join(' · ')));
+    if (bits.length) main.appendChild(el('div', 'dl-meta', bits.join(' · ')));
     row.appendChild(main);
 
     // 按钮顺序：最常用的「装入构筑器」永远在最左，缩略屏换行后也先落到第一格

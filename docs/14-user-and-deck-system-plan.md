@@ -1,6 +1,7 @@
 # 14 · 用户系统 + 卡组库方案（轻量 → MySQL）
 
-> 状态：**Phase 1（JsonFileStore）已交付**（2026-10-31）；Phase 2（MySQL）按 §7 待做
+> 状态：**Phase 1（JsonFileStore）已交付**（2026-10-31）；**Phase 2（MysqlStore + 建表 + 回填）已交付并实测**（2026-10-31，见 §11.7）。
+> 默认后端仍是 `json`（仓库零依赖可跑）；切 MySQL 只需改 `config.php` 的 `STORE_BACKEND` 或给进程设 `LYCEE_STORE_BACKEND=mysql`。
 > 目标：在不破坏现有「房间 = JSON + flock」模型的前提下，引入**轻度用户系统**与**服务端卡组库（含公开 / 复制）**，
 > 并用一层**存储抽象**把「现在轻量化、后期迁 MySQL」的改造成本压到最小。
 > 实际落地的接口与字段以 **§10（已冻结契约）** 为准，§2/§4 是设计初稿（字段名以 §10 覆盖）。
@@ -311,3 +312,124 @@ LyceeDeckLib.refresh()       // 重新拉取当前 Tab 列表
 注册/重名拒绝/错密码与不存在用户同文案/建私有组/他人看私有→404/他人复制私有→拒/
 publish/访客 browse 可见/copy 后 `copy_count=1`/非法卡号（XSS 载荷）被拒/未登录 401/
 落盘无明文密码/`/server/store_data/**` 与 `/server/store.php` 均 403。
+
+---
+
+## 11. Phase 2 实施契约（**已冻结，2026-10-31**）
+
+Phase 2 = `MysqlStore` + 建表 + 回填。三个代理并行，**本节的函数签名 / 行为清单 / 文件域就是边界**，
+任何一处不符都算 bug。业务代码（api.php 的 act 分发、前端、对局状态机）**不允许出现任何 MySQL 细节**。
+
+### 11.1 本机 MySQL 实况（已实测连通）
+
+| 项 | 值 |
+|---|---|
+| 实例 | `127.0.0.1:3306` = **MySQL 5.7.31**（WAMP 的 `wampmysqld64`），`root` / 空密码 |
+| 旁路实例 | `127.0.0.1:3307` = MariaDB 10.4.13 —— **不要用**（两套 SQL 方言差异会把问题藏起来） |
+| PHP | 7.4.9，已启用 `pdo_mysql` / `mysqli` / `pdo_sqlite` |
+| 生产库名 | `lycee` |
+| 测试库名 | `lycee_test`（conformance 专用，允许随时 `DROP` / `TRUNCATE`） |
+| 字符集 | `utf8mb4` / `utf8mb4_unicode_ci`（昵称和卡组名会是中文） |
+
+### 11.2 `server/config.php` 新增（A 实现，B/C 只读依赖）
+
+```php
+function cfg_store_backend(): string;   // env LYCEE_STORE_BACKEND > const STORE_BACKEND
+function cfg_mysql_dsn(): string;       // env LYCEE_MYSQL_DSN   > const MYSQL_DSN
+function cfg_mysql_user(): string;      // env LYCEE_MYSQL_USER  > const MYSQL_USER
+function cfg_mysql_pass(): string;      // env LYCEE_MYSQL_PASS  > const MYSQL_PASS
+```
+
+- **只有 `json` / `mysql` 两个合法值**，其它值抛 `RuntimeException`。
+  不允许「不认识就静默退回 json」—— 静默退回会让「我已经切到 MySQL 了」变成假象，
+  与 Phase 1「选了 mysql 但没实现就明确报错」是同一条纪律。
+- 仓库里提交的 `STORE_BACKEND` **仍然是 `'json'`**：默认行为必须保持零依赖可跑。
+  切 MySQL 靠环境变量（测试/临时验证）或改这一行（正式部署）。
+- 环境变量存在的意义：8642 端口的 php 服务器是托管进程，**改不了它的 env**；
+  但 `php -S 127.0.0.1:8643` 和所有 CLI 脚本都能带 env 跑 MySQL 分支，不必改仓库里的默认配置。
+
+### 11.3 `server/store.php` 新增
+
+```php
+class MysqlStore implements DataStore {
+    public function __construct(string $dsn, string $user = '', string $pass = '', string $prefix = '');
+}
+/** 'json' | 'mysql'；**不缓存**，供测试/运维脚本按需取用 */
+function store_for(string $backend): DataStore;
+/** 缓存单例；后端由 cfg_store_backend() 决定。api.php 只认这个入口 */
+function store(): DataStore;
+```
+
+- 构造即建连：`PDO::ATTR_ERRMODE = ERRMODE_EXCEPTION`、`ATTR_EMULATE_PREPARES = false`（真预处理，别让驱动自己拼串）。
+- 连不上 / 表不存在 → 抛 `RuntimeException`，消息以 **`存储后端不可用`** 开头。
+  `api.php` 的 `act=user|deck` 段落必须捕获它并 `fail(..., 503)` ——
+  否则 PDO 异常会变成 PHP 致命错误，前端收到的是 500 + HTML 报错页，`JSON.parse` 直接炸。
+- `$prefix` 只用于表名前缀（测试库借用同一实例时隔离用），默认空串，DDL 表名不加引号前缀。
+
+### 11.4 语义等价清单（conformance 逐条对撞 `JsonFileStore` vs `MysqlStore`）
+
+| # | 行为 |
+|---|---|
+| 1 | `createUser` 返回 `uid` 形如 `U` + 12 位基32（字符表 `23456789ABCDEFGHJKMNPQRSTUVWXYZ`），`username` 已小写，`nick`/`pass_hash`/`created_at` 落库 |
+| 2 | 同名（含大小写变体）再注册 → `RuntimeException('USERNAME_TAKEN')` |
+| 3 | `getUserByName` 大小写不敏感；非法名（`../x`、`<script>`、长度<3）→ `null` 而不是抛错 |
+| 4 | `getUserById` 非法 uid（`../`、空串、前缀错）→ `null` 而不是抛错 |
+| 5 | `updateUser` 只认 `nick`；试图改 `username`/`pass_hash`/`uid` 一律无效 |
+| 6 | `createSession` 返回 64 位小写 hex；`getSession` 回 `uid` + `expire`；伪造/不存在 token → `null` |
+| 7 | 会话过期（`expire` 拨到过去）→ `getSession` 返 `null`（MySQL 侧不必真删，但**再查仍必须是 null**） |
+| 8 | `deleteSession` 幂等（删不存在的 token 不抛错） |
+| 9 | `createDeck` 返回 `id` 形如 `D`+12、`created_at`/`updated_at`；`cards` **保序**（不是集合） |
+| 10 | `getDeck` 非法 id / 不存在 → `null` |
+| 11 | `updateDeck` 可改 `name`/`cards`/`visibility`，忽略 `owner_uid`/`id`/`copy_count`；`updated_at` 前进 |
+| 12 | `deleteDeck` 后再 `getDeck` → `null`；重复删不抛错 |
+| 13 | `listUserDecks` 只含本人，按 `updated_at` **降序** |
+| 14 | `listPublicDecks` 只含 `public`；`copy_count` 降序、同分再按 `updated_at` 降序；`q` 大小写不敏感子串匹配；`limit` 生效 |
+| 15 | `incrementCopyCount` 累加；`countUserDecks` 只数本人 |
+
+⚠️ 对撞脚本**不要制造 `updated_at` 并列**（PHP 7.4 的 `usort` 不稳定，两边并列时的顺序本来就可以不同）。
+比较顺序类断言时要么让时间戳错开，要么只比较集合。
+
+### 11.5 DDL 与运维脚本（A 负责）
+
+- `tools/install_mysql.php [--db=lycee] [--drop] [--dsn=] [--user=] [--pass=]`
+  **幂等**：`CREATE DATABASE IF NOT EXISTS` + `CREATE TABLE IF NOT EXISTS`；`--drop` 才 DROP（默认绝不删数据）。
+  表结构以 §7 的 DDL 为准，只加三处工程细节：`uid`/`token` 用 `CHARACTER SET ascii COLLATE ascii_bin`
+  （uuid/十六进制 token 不需要 unicode 排序，ascii_bin 才是精确比较）、`cards` 用 `JSON` 列、
+  每张表显式 `ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`。
+- `tools/backfill_to_mysql.php [--from=server/store_data] [--dry-run]`
+  **幂等 upsert**（`INSERT ... ON DUPLICATE KEY UPDATE`），重复跑不产生重复行；
+  `--dry-run` 只统计不写。回填要能容忍坏文件（跳过并计数，不整批失败）。
+
+### 11.6 文件域（并行边界，越界即视为破坏别人的工作）
+
+| 代理 | 独占文件 |
+|---|---|
+| **A · 存储后端** | `server/config.php`、`server/store.php`、`server/api.php`、`tools/install_mysql.php`、`tools/backfill_to_mysql.php` |
+| **B · 等价验收** | `tools/store_conformance.php`（新建，唯一可写文件） |
+| **C · 界面收口** | `web/rules.js`、`web/extras.js`、`web/decklib.js`、`web/style.css`、`tools/ui_flow_check.js` |
+
+公共禁区（谁都别碰）：`web/app.js`、`web/auth.js`、`web/index.html`、`tools/e2e_check.js`、
+`server/rooms/*`、`server/store_data/*`、`tools/rooms_gc.php`。
+
+测试分工也说清楚：**A 只跑 `php -l`**，**B 只跑 `php tools/store_conformance.php`**，
+**C 只跑 `node --check` + `node tools/ui_flow_check.js`**。
+`tools/e2e_check.js` 由主控在三个代理全部收工后统一跑 —— 并行期跑它必假红。
+
+### 11.7 Phase 2 已实测（2026-10-31）
+
+| 验证 | 结果 |
+|---|---|
+| `php tools/install_mysql.php --db=lycee_test` / `--db=lycee` | 建库建表成功；**二次运行**报「已存在且结构一致，跳过」；只给 `--drop` 不给 `--db` → 拒绝执行（exit 2） |
+| `php tools/store_conformance.php` | **ALL PASS (94 checks)**，8s；覆盖 §11.4 全部 15 条 + 回填幂等（连跑两遍不翻倍） |
+| **真实 HTTP** `php -S 127.0.0.1:8643`（env 指定 mysql）| 注册 → 建组 → 访客 browse 全通；`cards` 顺序 `["CH-0002","CH-0001","CH-0002"]` 原样往返、中文卡组名/昵称正常、响应无 `owner_uid` |
+| 后端不可用（DSN 指向 `port=3399`）| `act=user` / `act=deck` 一律 **503 + JSON**「存储服务暂时不可用」，不含 DSN/表名；`act=list` 等房间接口 **200 正常**（对局状态不走存储层，故障被隔离） |
+| `tools/e2e_check.js` | **210/210**（连跑 2 轮）—— 证明 `api.php` 加容错层后 JSON 后端零回归 |
+| `tools/ui_flow_check.js` | **107/107**（新增 L-U31 回合条幂等 / L-U32 卡组库张数与配额 / L-U33 错误态保留列表） |
+
+两边**允许**的差异（§11.4 已声明，conformance 归一化后比较）：`cards` 元素类型（MySQL 走 JSON 列后 `strval`）、
+`createDeck` 返回值是否回显未知键、`getSession` 有没有 `created_at`（sessions 表无此列）、
+`created_at` 秒级 ±1~2s 漂移。
+
+**已知隐患（登记，未修）**：超长昵称/卡组名（>24）在 MySQL 侧触发 SQLSTATE `22001`，会被 `MysqlStore::run()`
+当成「存储后端不可用」→ 503，而文件后端照收。当前 `api.php` 用 `mb_strlen > 24` 拦死，业务不可达；
+**哪天放宽列宽或校验，这里会先把「数据太长」误报成「后端挂了」**。

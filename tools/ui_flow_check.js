@@ -1410,6 +1410,68 @@ function tapOps(w) {
         + '会被两边钉住而拉伸 —— 当时 [T] 角标宽 702px、正好等于场地行宽，整条可点还会吃掉底下所有拖拽起点');
     }
 
+    /* ── L-U31 #turnBar 幂等：连续渲染两次，childList 变更必须为 0（「每帧闪一下」的可检验形式）──
+       已登记缺陷：关掉「规则辅助」后 #turnBar 每帧闪一下。
+       机理：rules.js 在辅助关闭时仍把 #turnBar 当自己的容器清空（innerHTML='' + hidden=true），
+       而 extras.js 在同一 tick 里往同一个容器塞兜底按钮 —— 「清 → 建 → 再清」，节点 identity
+       每帧换一次。所以这条要在**两种归属**下各测一遍：
+         A) 辅助开：容器归 rules.js（它按状态签名早退，签名不变 → 零写入）
+         B) 辅助关：容器归 extras.js（rules 必须一个节点都不碰）
+       统计的是 DOM 层的 childList 变更次数 —— 这是「闪烁」唯一不靠肉眼的可测代理。 */
+    {
+      const w31 = v.w, doc31 = w31.document;
+      const tb31 = doc31.getElementById('turnBar');
+      if (!tb31) throw new Error('L-U31 前置失败：#turnBar 不存在（回合条没建出来，后面什么都测不了）');
+      let n31 = 0;
+      const mo31 = new w31.MutationObserver(recs => {
+        for (const r of recs) if (r.type === 'childList') n31++;
+      });
+      mo31.observe(tb31, { childList: true, subtree: true });
+      const flush31 = async () => { await sleep(140); for (const r of mo31.takeRecords()) if (r.type === 'childList') n31++; };
+
+      // A) 规则辅助开启（默认）：两轮「强制重画 + extras 同步」= 两次完整渲染
+      const btnA = tb31.querySelector('#btnPhaseNext');
+      n31 = 0;
+      w31.LyceeRules.forceUpdate();
+      w31.LyceeExtras.updateTurnUI();
+      w31.LyceeRules.forceUpdate();
+      w31.LyceeExtras.updateTurnUI();
+      await flush31();
+      const nOn = n31;
+      const sameBtn = !!btnA && tb31.querySelector('#btnPhaseNext') === btnA;
+
+      // B) 规则辅助关闭：容器移交给 extras（这一步本来就会有变更，属正常交接），交接完再测两轮
+      w31.LyceeRules.setEnabled(false);
+      w31.LyceeExtras.updateTurnUI();                 // extras 兜底建自己的三枚按钮
+      await flush31();
+      const fallback31 = Array.from(tb31.querySelectorAll('[data-extras-turn]')).map(b => b.id);
+      const kid31 = tb31.firstChild;                  // 交接后的第一个子节点，用来验证 identity 不变
+      n31 = 0;
+      w31.LyceeRules.forceUpdate();                   // 辅助关闭时 rules 仍会被 poll/onState 打进来
+      w31.LyceeExtras.updateTurnUI();
+      w31.LyceeRules.forceUpdate();
+      w31.LyceeExtras.updateTurnUI();
+      await flush31();
+      const nOff = n31;
+      const kidSame = !!kid31 && tb31.firstChild === kid31;
+      const barAlive = tb31.querySelectorAll('.turn-btn').length;
+      w31.LyceeRules.setEnabled(true);                // 复原，免得影响后续（虽然本块马上结束）
+      await flush31();
+      mo31.disconnect();
+
+      chk('L-U31', '#turnBar 结构幂等：连续渲染两次的 childList 变更数必须为 0（辅助开 / 辅助关两种归属各测一次）',
+        'A) 辅助开启时两轮强制重画 + extras 同步 → #turnBar 的 childList 变更 0 次，且 #btnPhaseNext 是**同一个节点**；'
+        + 'B) 关掉辅助后容器移交 extras（此时出现 3 枚 data-extras-turn 按钮），再两轮 → childList 变更仍为 0 次，'
+        + '第一个子节点 identity 不变、容器里仍有 3 枚 .turn-btn',
+        `A) childList=${nOn}、#btnPhaseNext identity 不变=${sameBtn}；`
+        + `B) 交接后兜底按钮=${JSON.stringify(fallback31)}、childList=${nOff}、首子节点 identity 不变=${kidSame}、`
+        + `现存 .turn-btn=${barAlive}`,
+        nOn === 0 && sameBtn && fallback31.length === 3 && nOff === 0 && kidSame && barAlive === 3,
+        '闪烁的根因是「两个模块同 tick 写同一容器」：rules 清空 → extras 重建 → 下一 tick 再清空，'
+        + '节点 identity 每帧换一次。加 opacity 过渡只能把闪烁变成淡入淡出，根因还在；'
+        + '这条断言直接盯 DOM 变更次数，修好了才可能为 0');
+    }
+
     v.dom.window.close();
   }
 
@@ -1492,7 +1554,11 @@ function tapOps(w) {
     await sleep(900);
     const libOpen = d.querySelector('#deckLibOverlay').hidden === false;
     click(w, '#btnDeckLibSave');
-    await sleep(1400);
+    // 固定 sleep(1400) 在服务端被并发压测时会假红：同一构建实测 1/4 次「行数=0」，重跑即绿
+    // （create 已落盘，只是 refresh 的回执晚到）。改成「最多 4s、见到行就走」，
+    // 断言一个字都没放宽 —— 4s 后仍无行照样红。
+    for (let i = 0; i < 40 && !d.querySelectorAll('#deckLibList .dl-row').length; i++) await sleep(100);
+    await sleep(120);
     const rows = d.querySelectorAll('#deckLibList .dl-row');
     const firstRow = rows[0] ? rows[0].textContent : '';
     const hasName = /UI卡组/.test(firstRow), hasCount = /3 张/.test(firstRow);
@@ -1521,6 +1587,63 @@ function tapOps(w) {
         `<img> 节点=${imgs} 文本含字面量=${lit} window.__pwn=${w.__pwn === undefined ? 'undefined ✓' : w.__pwn}`,
         imgs === 0 && lit && w.__pwn === undefined,
         '这是本项目踩过的 P0（存储型 XSS）：卡组名来自用户输入，任何 innerHTML 拼接都会在对手浏览公开库时执行');
+    }
+
+    /* ── L-U32 卡组库：每行「N 张」+「已用 X / 60 个卡组」配额 ──
+       走 mock 而不是真建 60 个组：这条测的是**渲染**（张数角标 / 配额角标的位置与文案），
+       不是服务端上限。DECK_MAX_PER_USER=60 在前端只做展示，所以只断言「x / 60」这几个字。 */
+    {
+      const mk = (id, name, count, extra) => Object.assign({
+        id, name, count, cards: new Array(count).fill('CH-0001'),
+        visibility: 'private', copy_count: 0, forked_from: null, updated_at: 1, mine: true, owner: 'UI甲',
+      }, extra || {});
+      const mockDecks = [
+        mk('DK_A0001', '甲组', 3),
+        mk('DK_A0002', '乙组', 7, { forked_from: 'DK_S0001' }),   // 副本：只带源 id，没有源名
+      ];
+      const realApi = A.api;
+      A.api = async function (act, op, body, query) {
+        if (act === 'deck' && op === 'mine') return { ok: true, decks: mockDecks };
+        return realApi.call(A, act, op, body, query);
+      };
+      w.LyceeDeckLib.refresh();
+      await sleep(200);
+      const rw = Array.from(d.querySelectorAll('#deckLibList .dl-row'));
+      const t0 = rw[0] ? rw[0].textContent : '';
+      const t1 = rw[1] ? rw[1].textContent : '';
+      const quota = txt(w, '#deckLibTitle .dl-quota').trim();
+      const fork = rw[1] ? rw[1].querySelector('.dl-fork') : null;
+      const cntEls = rw.map(r => (r.querySelector('.dl-count') || {}).textContent || '');
+      chk('L-U32', '卡组库张数可见：每行「N 张」，标题旁「已用 X / 60 个卡组」，副本行有「副本」徽标且 title 带源 id',
+        '2 行；第 1 行文本含「3 张」、第 2 行含「7 张」（.dl-count 角标）；'
+        + '#deckLibTitle .dl-quota 文案是「已用 2 / 60 个卡组」；'
+        + '第 2 行（forked_from=DK_S0001）有 .dl-fork 徽标且 title 里带 DK_S0001',
+        `行数=${rw.length}、.dl-count=${JSON.stringify(cntEls)}、t0=${JSON.stringify(t0.slice(0, 40))}、`
+        + `t1=${JSON.stringify(t1.slice(0, 40))}、配额=${JSON.stringify(quota)}、`
+        + `副本徽标=${fork ? JSON.stringify(fork.title) : '无'}`,
+        rw.length === 2 && /3 张/.test(t0) && /7 张/.test(t1)
+        && /已用 2 \/ 60 个卡组/.test(quota)
+        && !!fork && /DK_S0001/.test(fork.title || ''),
+        '张数以前埋在「3 张 · 作者 X · 被复制 N 次」那一长串里，扫一眼看不出来；'
+        + '副本来源服务端只给 forked_from（id），**没有**源名字段 —— 为了拿名字额外发请求就是 N+1，'
+        + '所以只给徽标 + title 里的 id；本轮两张卡组同属一个响应，能本地查到源名时再补一句「源自…」');
+
+      /* ── L-U33 错误态：接口失败必须保留上一次成功的列表 ── */
+      A.api = async function (act, op, body, query) {
+        if (act === 'deck' && op === 'mine') throw new Error('网络断开（模拟）');
+        return realApi.call(A, act, op, body, query);
+      };
+      w.LyceeDeckLib.refresh();
+      await sleep(200);
+      const msg33 = txt(w, '#deckLibMsg').trim();
+      const rows33 = d.querySelectorAll('#deckLibList .dl-row').length;
+      A.api = realApi;                                   // 复原，后面的登出还要用真 api
+      chk('L-U33', '卡组库错误态：接口失败 → #deckLibMsg 写 err 文案，且**保留**上一次成功的 2 行列表',
+        '#deckLibMsg 文案含「网络断开（模拟）」；#deckLibList 里仍有 2 个 .dl-row（不许清成白板）',
+        `msg=${JSON.stringify(msg33)}、.dl-row=${rows33}`,
+        /网络断开（模拟）/.test(msg33) && rows33 === 2,
+        '失败清空列表是最糟的假象：用户会以为服务端的卡组被删了，然后去重新建一份 —— '
+        + '所以这里只写 msg，列表保持原样（换 Tab 时那份陈旧列表才必须丢掉，那是另一回事）');
     }
 
     // —— 登出 ——

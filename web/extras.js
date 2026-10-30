@@ -320,12 +320,15 @@
   /* ══════════ ⑥ v1.3 §12-A 回合・阶段按钮（兜底注入 + 状态同步 + 观战门禁）══════════
      契约：面包屑 `#turnBar` / `.turn-phase` 等 DOM 由 rules.js（代理 C）产出；
      本层只负责「三个按钮一定存在」+「置灰判定」+「观战门禁」，样式一律在 style.css。
-     ⚠️ 2026-10-30 现场结论：rules.js（代理 C）已完整落地 #turnBar 与这三个按钮
-       （含带规则行号的 title、以及「エンドフェーズ 不能再推进」等阶段级 disabled 判定）。
-       rules.js 在 index.html 里排在 extras.js **之前**，故 C 在场时本层**完全退让**：
-       不新建、不改它的 disabled、更不覆写它的 title（那会抹掉规则出处）。
-       只有 C 缺席（未加载 / 被禁用 / 只建了容器没画按钮）时本层才兜底接管，
-       接管范围用 data-extras-turn 标记限定在自己建的按钮上。
+
+     ── #turnBar 的写入归属（已登记缺陷「关掉规则辅助后 #turnBar 每帧闪一下」的修法）──
+     同一个容器只能有一个「建节点的人」：
+       · rules.js 在场且辅助开着 → 它**建**结构（每帧比对状态签名，签名不变就复用节点、零写入）
+       · rules.js 缺席 / 辅助被关 → 本层**建**那三个按钮（带 data-extras-turn="1" 作归属标记）
+     本层从此只改**自己建的**按钮的 disabled/title，绝不 remove 容器里的任何节点、绝不改它的 hidden
+     （hidden 由 rules 管；rules 不在时由本层末尾那段 inTable 逻辑管）。
+     之前两边都在同一次 tick 里写同一个容器（rules 清空 → 本层重建 → 下一 tick 再清空），
+     节点 identity 每帧换一次，肉眼就是闪一下 —— 归属说清楚之后这条链自然断了。
      ── 绝不自动 warmup ──
      Master 2026-10-30 裁决：抽牌 ＝ 提示 + 一键。本层只给按钮绑 click，
      不监听 turnPass / phaseNext / 轮询回调去代劳抽牌（规则 1007 的「強制」约束的是玩家
@@ -352,9 +355,20 @@
     top.appendChild(bar);
     return bar;
   }
+  // 容器是否归 rules.js：以「条里已经站着本层的兜底按钮」为事实优先判据
+  // （本层一旦接管就不再让位，否则会跟 rules 抢同一个容器），否则看规则辅助是否开着。
+  // 用 isEnabled() 而不是「有没有 #btnPhaseNext」：大厅态 rules 会把内容清空，
+  // 那时若按按钮存在性判定，本层就会在大厅里凭空造出三枚灰按钮。
+  function rulesOwnsBar() {
+    const tb = document.getElementById('turnBar');
+    if (!tb) return false;
+    if (tb.querySelector('[data-extras-turn]')) return false;      // 本层已接管
+    const R = window.LyceeRules;
+    return !!(R && typeof R.isEnabled === 'function' && R.isEnabled());
+  }
   function ensureTurnBtns() {
-    // C 在场判据：它每帧都重写 #turnBar.innerHTML，其中 btnPhaseNext / btnTurnPass 是常驻的。
-    // 只要它们在，本层一个都不建 —— 否则下一帧就被 innerHTML 重写抹掉，来回抖动。
+    // C 在场判据：它的面包屑里 #btnPhaseNext / #btnTurnPass 是常驻的，只要在，本层一个都不建。
+    // （它现在只在状态签名变化时才重写 innerHTML，所以这里不建就等于永远不建，不会来回抖动）
     if (document.getElementById('btnPhaseNext') || document.getElementById('btnTurnPass')) return;
     const bar = ensureTurnBar();
     if (!bar) return;
@@ -376,7 +390,13 @@
   // ⚠️ state.turn 缺失（旧房间 / 服务端尚未上线）时**也置灰**并写明原因：
   //    宁可让人看到「服务端未下发回合状态」，也不要让按钮在注定失败时亮着。
   function updateTurnUI() {
-    if (!document.querySelector('[data-extras-turn]')) ensureTurnBtns();   // C 缺席 → 兜底注入一次
+    // 归属仲裁放在最前面：容器归 rules.js 时本层连一个属性都不写（详见本段开头的契约）。
+    const bar0 = document.getElementById('turnBar');
+    const mineInBar = !!(bar0 && bar0.querySelector('[data-extras-turn]'));
+    if (!mineInBar) {
+      if (rulesOwnsBar()) return;
+      ensureTurnBtns();                               // rules 缺席 / 辅助关闭 → 兜底注入一次
+    }
     // 只接管本层自建的按钮；C 在场时 owned 为空 → 直接返回，一个 DOM 属性都不碰
     const owned = [];
     for (const d of TURN_BTNS) {

@@ -561,6 +561,12 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 .authbox{width:min(92vw,380px)}
 .decklibbox{width:min(92vw,760px)}
 .authbox h3,.decklibbox h3{margin:0 32px 10px 0;font-size:16px}
+/* 配额角标「已用 X / 60 个卡组」：跟着标题走、不另起一行（标题下方就是 Tab，抢一行会让弹窗变高）；
+   font-weight 降回 400 + 淡色，避免和标题抢视线 —— 它是说明，不是 KPI。 */
+.dl-quota{
+  margin-left:8px;font-size:11px;font-weight:400;color:var(--tx2);
+  white-space:nowrap;vertical-align:baseline;
+}
 /* 账号表单：用户名字段是 <label>用户名 <input></label>，竖排更好读；.panel label 那套只管构筑面板 */
 .authbox label{display:flex;flex-direction:column;gap:4px;margin:8px 0;font-size:12px;color:var(--tx2)}
 .authbox label input{width:100%}
@@ -618,6 +624,12 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 .dl-public{background:#1f3a2a;border-color:#2f5a3f;color:#7fd79b}
 .dl-private{background:#2a2f3a;border-color:var(--line);color:var(--tx2)}
 .dl-fork{background:#3a2f4a;border-color:#54406b;color:#d3b4ee}
+/* 张数角标：等宽数字（tabular-nums）让一列行的「3 张 / 12 张 / 60 张」右对齐得整齐，
+   比埋在 .dl-meta 那串「3 张 · 作者 X · 被复制 N 次」里好扫 */
+.dl-count{
+  flex:none;font-size:11px;font-variant-numeric:tabular-nums;color:var(--tx);
+  padding:0 6px;border-radius:8px;border:1px solid var(--line);background:#20242b;
+}
 
 /* 行内按钮：装入构筑器在最左（最常用）；delete 用暗红描边，避免和 primary 抢眼 */
 .dl-acts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;flex:0 0 auto;max-width:58%}
@@ -634,7 +646,13 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 @media (max-width:760px){
   #authOverlay.overlay,#deckLibOverlay.overlay{padding:8px}
   .authbox,.decklibbox{width:min(94vw,720px);max-height:90vh}
+  /* 窄屏绝不允许横向滚动条：一行里「24 字卡组名 + 3 个角标 + 4 枚 nowrap 按钮」很容易把
+     .decklibbox 撑宽，出现横向滚动条时弹窗左右两边会被切掉（内容还算好的，按钮会点不到）。
+     所以宽度锁死（max-width:100%）+ overflow-x:hidden，把富余交给换行与省略号。 */
+  .decklibbox{max-width:100%;overflow-x:hidden}
   .decklib-tools input{flex:1 1 100%}
-  .dl-row{flex-wrap:wrap;align-items:flex-start}
+  .dl-row{flex-wrap:wrap;align-items:flex-start;min-width:0}
+  .dl-title{flex-wrap:wrap;row-gap:4px}
+  .dl-meta{white-space:normal;overflow-wrap:anywhere}   /* 作者昵称/长卡组名换行而不是撑宽 */
   .dl-acts{flex:1 1 100%;max-width:100%;justify-content:flex-start}
 }

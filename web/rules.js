@@ -120,9 +120,12 @@
     if (sort) sort.onclick = doSort;
   }
 
-  // P1-A 面包屑容器：只建一次（不随 700ms 重绘反复插入），靠 hidden + innerHTML 全量重写保持幂等。
+  // P1-A 面包屑容器：只建一次（不随 700ms 重绘反复插入），靠 hidden + 幂等重写内容保持最新。
   // 刻意不打 data-rules-dom 标记：clearInjected(document) 会把它整个删掉，
   // 而 clearAll 只是「隐藏」，两者语义不同 —— 容器必须常驻才能被下次 update 复用。
+  // 装载顺序（index.html）：rules.js 排在 extras.js 之前，所以容器通常由本层建；
+  // extras.js 的 ensureTurnBar() 是「存在就用」，谁先都不至于出现两条 #turnBar。
+  // 但**内容归属**另算：辅助关闭时容器归 extras（见 clearTurnBar 上方那段契约）。
   function buildTurnBar(top) {
     if (!top || $('#turnBar')) return;
     const tb = document.createElement('span');
@@ -155,11 +158,24 @@
     clearTurnBar();
   }
   function hideRel() { const r = $('#ruleRel'); if (r) { r.hidden = true; r.innerHTML = ''; } }
-  // P1-A：关闭辅助 / 离开桌面时面包屑条整体收起并清空（不许残留任何注入内容）
+  /* P1-A：关闭辅助 / 离开桌面时面包屑条整体收起并清空（不许残留任何注入内容）
+     ── #turnBar 的归属契约（已登记缺陷「关掉规则辅助后 #turnBar 每帧闪一下」的修法）──
+     本层（rules.js）负责：**建**面包屑结构（.turn-no/.turn-phase/#btnPhaseNext/#btnTurnPass）。
+     extras.js 负责：本层缺席或辅助关闭时**兜底建**同名三按钮（带 data-extras-turn="1"），
+                     并且只改自己那些按钮的 disabled/title —— 它从不碰别人的节点。
+     所以本层清场前必须先看归属：条里若已经站着 extras 的兜底按钮，说明这个容器此刻不归本层，
+     一个节点都不许删。否则每 tick 就是「本层 innerHTML='' → extras 重建 → 下一 tick 再 '' 」，
+     节点 identity 每帧换一次，肉眼就是闪一下（700ms 轮询的频率）。 */
   function clearTurnBar() {
     const tb = $('#turnBar');
     if (!tb) return;
-    tb.hidden = true; tb.innerHTML = ''; turnBarKey = null;
+    if (tb.querySelector('[data-extras-turn]')) { turnBarKey = null; return; }   // 已移交 extras：不碰 DOM
+    // 已经是「空的 + 收起」目标态就什么都不写：innerHTML='' 即便节点本来就是空的也算一次 childList 变更，
+    // 而 #topbar 上挂着 MutationObserver，这种空写会白白打满观察回调。
+    if (turnBarKey === null && tb.hidden && !tb.firstChild) return;
+    turnBarKey = null;
+    if (tb.firstChild) tb.innerHTML = '';
+    if (!tb.hidden) tb.hidden = true;
   }
 
   // 状态指纹：用于同一状态的重复触发早退（BLOCKER-1 附带）
@@ -333,9 +349,18 @@
       `<button type="button" id="btnPhaseNext" class="turn-btn"${nxDis} title="${esc(nxT)}">下一阶段</button>` +
       `<button type="button" id="btnTurnPass" class="turn-btn"${psDis} title="${esc(psT)}">回合结束（交棒）</button>`;
 
-    if (html === turnBarKey) return;      // 幂等：内容一致就不重写（避免 700ms 轮询反复打断按钮焦点）
+    /* 幂等闸门（不要再加 opacity 过渡糊过去 —— 那只是把闪烁变成淡入淡出，根因还在）。
+       上面这串 html 是本条的**状态签名**的完整形式：它只由
+       {回号 t.no, TP t.tp, 阶段 t.phase, 本回合是否已抽 t.drawn, 是否 TP 视角 isTP, 是否玩家 isPlayer,
+        先攻是否为本人（决定 warmup 抽 1 还是 2 张）} 决定，一个字段变了就会拼出不同字符串，
+       全都一样时拼出来的必定逐字节相同。所以「字符串相等」= 「签名不变」，
+       命中就直接复用现有 DOM 节点（连 disabled 都不用重写，因为它已经在上一轮写好了）。
+       额外要求 own：条里此刻必须还站着**本层**的 #btnPhaseNext。extras 兜底接管时会把节点
+       换成带 data-extras-turn 自己的，此时 html 相同也不能早退，否则本层永远收不回容器。 */
+    const own = !!tb.querySelector('#btnPhaseNext') && !tb.querySelector('[data-extras-turn]');
+    if (html === turnBarKey && own) return;
     turnBarKey = html;
-    tb.hidden = false;
+    if (tb.hidden) tb.hidden = false;      // 只在真的收起时才写属性，省一次无意义的 attribute 变更
     tb.innerHTML = html;
     // 首发即绑 handler：innerHTML 一落地立刻挂上，不存在「先插入后绑定」的空窗（死按钮扫描据此通过）
     const b1 = $('#btnPhaseNext');
@@ -775,6 +800,9 @@
   // 对外只在既有对象上扩展：别用 `=` 覆盖，别的代理可能已经往 LyceeRules 上挂东西
   window.LyceeRules = Object.assign(window.LyceeRules || {}, {
     onState, setEnabled, isEnabled,
+    // 强制重画一次（跳过状态指纹去重）。QA 用它做「连续渲染两次，结构必须零变更」的幂等断言；
+    // 也是别的层在状态没变但需要立刻对齐时唯一的安全入口（内部仍受 html 签名闸门保护）。
+    forceUpdate: () => update(true),
     slotsRelated,          // S2 判定：({state}, seat, slot) => {order,adj,col}
     fieldRefOf,            // 卡 → 名义占格（只有 field 的 c.slot；横置区不占格，返回 null）
     turnInfo,              // P1-A：S → {no,tp,phase} | null（只认 S.turn，不猜）
