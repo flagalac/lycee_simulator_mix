@@ -596,55 +596,60 @@ function tapOps(w) {
       `落点(${gapX2},${gapY2}) 命中=${inField}；${JSON.stringify(sent)}`,
       !!mv2 && mv2.zone === 'field' && !('slot' in mv2) && inField === JSON.stringify({ seat: '1', zone: 'field' }));
 
-    /* ─────── T. 已行动区渲染与交互 ─────── */
-    section('T · 已行动区渲染与交互（jsdom 真实事件）');
-    // T-U01 已行动区按新点对称几何放在个人竖栏内；比较完整矩形，不能只看 y（field 与它纵向重叠但横向分离）。
+    /* ─────── T. 横置区渲染与交互 ─────── */
+    section('T · 横置区渲染与交互（jsdom 真实事件）');
+    // T-U01 横置区按新点对称几何放在个人竖栏内；比较完整矩形，不能只看 y（field 与它纵向重叠但横向分离）。
     const ZR = JSON.parse(u.w.eval('JSON.stringify(ZR)'));
     const overlaps = (a, b) => a[0] < b[0] + b[2] && b[0] < a[0] + a[2]
       && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
     const clash = [];
     for (const p of ['2', '1']) for (const zn of ['hand', 'deck', 'trash', 'exile', 'field'])
       if (overlaps(ZR[p].tapped, ZR[p][zn])) clash.push(`${p}.tapped↔${p}.${zn}`);
-    // 坐标是写死的：v1.1 把已行动留在竖栏并整体上移/下移 6px（2P y 28→22、1P y 740→746），
+    // 坐标是写死的：v1.1 把这块区留在竖栏并整体上移/下移 6px（2P y 28→22、1P y 740→746），
     // 写死的好处是「谁挪了坐标」会立刻变红，而不是被一个恒真的重叠检查悄悄放过。
-    chk('T-U01', '已行动区与其余五区矩形不重叠（v1.1 点对称坐标）',
+    chk('T-U01', '横置区与其余五区矩形不重叠（v1.1 点对称坐标）',
       '2P tapped=[20,22,400,132]；1P tapped=[1180,746,400,132]，与 hand/deck/trash/exile/field 无交叠',
       `2P tapped=${JSON.stringify(ZR['2'].tapped)}；1P tapped=${JSON.stringify(ZR['1'].tapped)}；冲突=${clash.join(',') || '无'}`,
       clash.length === 0 && JSON.stringify(ZR['2'].tapped) === JSON.stringify([20, 22, 400, 132])
       && JSON.stringify(ZR['1'].tapped) === JSON.stringify([1180, 746, 400, 132]));
 
-    // init 会重置本座位全部区域，用作干净的已行动用例前置
+    // init 会重置本座位全部区域，用作干净的横置区用例前置
     await u.w.LyceeApp.op({ op: 'init', cards: ['CH-0001', 'CH-0002'] });
     await u.w.LyceeApp.op({ op: 'draw', n: 2 });
     await sleep(120);
     const chId = (u.w.LyceeApp.getState().zones['1'].hand.find(c => c.c === 'CH-0001') || {}).i;
     await u.w.LyceeApp.op({ op: 'move', ids: [chId], zone: 'field', slot: 'G' });
+    // 角色不会因为 [T] 进横置区了（v1.6），进这里只能是「卡效横放」这类手动搬运
     await u.w.LyceeApp.op({ op: 'move', ids: [chId], zone: 'tapped' });
     await sleep(200);
     const tapZone = u.w.document.querySelector('#table .zone[data-zone="tapped"][data-seat="1"]');
     const tapImgs = tapZone ? tapZone.querySelectorAll('.cardimg') : [];
     const badge = tapZone ? tapZone.querySelector('.fromslot-badge') : null;
     const tapCount = tapZone ? Number((tapZone.querySelector('.zcount') || {}).textContent || -1) : -1;
-    chk('T-U02', '已行动区渲染出卡片且带「已+来源格」角标', '已行动区有 ≥1 张 .cardimg，badge-done 文本 = 已G',
+    chk('T-U02', '横置区渲染出卡片且角标只有「横置」', '横置区有 ≥1 张 .cardimg，角标带 .badge-sideways 且文案含「横置」',
       `卡片 ${tapImgs.length} 张 / zcount=${tapCount}；角标=${badge ? JSON.stringify(badge.textContent) : '无'}`,
-      tapImgs.length >= 1 && tapCount >= 1 && !!badge && badge.classList.contains('badge-done') && badge.textContent === '已G');
+      tapImgs.length >= 1 && tapCount >= 1 && !!badge && badge.classList.contains('badge-sideways')
+      && /横置/.test(badge.textContent || ''));
 
-    // T-U03 已行动卡菜单使用规则原词「唤醒」，并保留 fromSlot 归位提示。
-    // v1.3 P0-1 术语更正：归位（已行动→未行动）是 唤醒（990/994/997）；
-    //  抽牌（1002/1005）是「从牌堆抽 2 张」，两者不是一个手順 —— 判定方式（菜单项全等）一字未动。
+    // T-U03 横置区卡菜单**没有**「唤醒」：唤醒（990/997）只对 field 上 r=1 的角色成立，
+    // 横置区的卡不占格位、也没有来源格，给这一项就是教玩家做错事（v1.6 删除，docs/13 §5）。
     tapImgs[0].dispatchEvent(new u.w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, view: u.w }));
     await sleep(120);
     const menuItems = Array.from(u.w.document.querySelectorAll('#modalBox .mitem')).map(b => b.textContent);
-    chk('T-U03', '已行动卡右键出现「唤醒」且归位字母正确', '菜单含「唤醒（恢复为未行动 · 归位到 G）」',
-      JSON.stringify(menuItems), menuItems.some(t => t === '唤醒（恢复为未行动 · 归位到 G）'));
+    const menuTitle3 = ((u.w.document.querySelector('#modalBox h3') || {}).textContent || '');
+    chk('T-U03', '横置区卡右键：标题写「横置区（卡效横置暂存）」且没有「唤醒」项',
+      '标题含「横置区」且含「横置暂存」；菜单里没有任何以「唤醒」开头的项，也没有「归位到」字样',
+      `标题=${JSON.stringify(menuTitle3)}｜菜单=${JSON.stringify(menuItems)}`,
+      /横置区/.test(menuTitle3) && /横置暂存/.test(menuTitle3)
+      && !menuItems.some(t => /^唤醒/.test(t)) && !menuItems.some(t => /归位到/.test(t)));
     u.w.eval('closeModal()');
 
-    // T-U04 从已行动区拖回格位 → 发出 zone:'field' + slot
+    // T-U04 从横置区拖回格位 → 发出 zone:'field' + slot（普通搬运，与唤醒无关）
     sent.length = 0;
     const [kx, ky] = centerOf('1', 'K');
     await dragCardTo(u.w, u.w.document.querySelector('#table .zone[data-zone="tapped"][data-seat="1"] .cardimg'), kx, ky);
     const mv3 = sent.filter(o => o.op === 'move' && o.zone === 'field').pop();
-    chk('T-U04', '从已行动区拖回格位 → 发出 zone:field + slot', `move 带 slot='K'（显式落点优先；菜单唤醒才按 fromSlot 归位）`,
+    chk('T-U04', '从横置区拖回格位 → 发出 zone:field + slot', `move 带 slot='K'（显式落点优先，横置区不记来源格）`,
       JSON.stringify(sent), !!mv3 && mv3.zone === 'field' && mv3.slot === 'K' && mv3.dstSeat === '1');
 
     /* ─────── L. v1.0 可见入口 / 状态角标 / 构筑器对齐 ─────── */
@@ -713,11 +718,14 @@ function tapOps(w) {
       !!guarded && modalBefore === true && modalAfter === true && kept && mitemAfter === mitemBefore
       && modalCtrl === false && keptCtrl === false);
 
-    const doneLabel = txt(u.w, '#table .zone[data-zone="tapped"][data-seat="1"] .zlabel').trim();
-    chk('L-U05', 'tapped 区标签使用规则术语「已行动」', '标签含「已行动」且不再显示「横置」',
-      JSON.stringify(doneLabel), /已行动/.test(doneLabel) && !/横置/.test(doneLabel));
+    // L-U05 区名口径（v1.6，docs/13）：这块区叫「横置区」，与「已行动」状态无关。
+    const zoneLabel5 = txt(u.w, '#table .zone[data-zone="tapped"][data-seat="1"] .zlabel').trim();
+    chk('L-U05', 'tapped 区标签叫「横置区」（不再叫已行动）', '标签含「横置区」且不含「已行动」',
+      JSON.stringify(zoneLabel5), /横置区/.test(zoneLabel5) && !/已行动/.test(zoneLabel5));
 
-    // 同屏放一张真正已行动角色与一张仅手动横置角色，防止两个角标互相冒充。
+    // L-U06 同屏放一张真正已行动（field 上 r=1）与一张横置区的卡，防止两个角标互相冒充：
+    //   已行动 → field 的 .badge-done「已行动」（规则 499-506，规则状态）
+    //   横置   → tapped 的 .badge-sideways「横置」（规则 144-145，纯摆放）
     await u.w.LyceeApp.op({ op: 'init', cards: ['CH-0001', 'CH-0002'] });
     await u.w.LyceeApp.op({ op: 'draw', n: 2 });
     let semantic = u.w.LyceeApp.getState();
@@ -725,14 +733,27 @@ function tapOps(w) {
     const sideId = semantic.zones['1'].hand.find(c => c.c === 'CH-0002').i;
     await u.w.LyceeApp.op({ op: 'move', ids: [doneId], zone: 'field', slot: 'G' });
     await u.w.LyceeApp.op({ op: 'move', ids: [sideId], zone: 'field', slot: 'H' });
-    await u.w.LyceeApp.op({ op: 'move', ids: [doneId], zone: 'tapped' });
-    await u.w.LyceeApp.op({ op: 'rotate', ids: [sideId] });
+    // rotate 只是把 r 置 1（这里当「已行动」夹具用；服务端拒绝的是 r===1 再 rotate）
+    await u.w.LyceeApp.op({ op: 'rotate', ids: [doneId] });
+    await u.w.LyceeApp.op({ op: 'move', ids: [sideId], zone: 'tapped' });
     await sleep(180);
-    const doneBadge = u.w.document.querySelector('#table .zone[data-zone="tapped"][data-seat="1"] .badge-done');
-    const sideBadge = u.w.document.querySelector('#table .zone[data-zone="field"][data-seat="1"] .badge-sideways');
-    chk('L-U06', '已行动与手动横置使用不同角标', 'tapped 卡显示「已G」，field 中 r=1 的卡显示「横」',
-      `done=${doneBadge ? JSON.stringify(doneBadge.textContent) : '无'}；sideways=${sideBadge ? JSON.stringify(sideBadge.textContent) : '无'}`,
-      !!doneBadge && doneBadge.textContent === '已G' && !!sideBadge && sideBadge.textContent === '横');
+    const doneBadge = u.w.document.querySelector('#table .zone[data-zone="field"][data-seat="1"] .badge-done');
+    const sideBadge = u.w.document.querySelector('#table .zone[data-zone="tapped"][data-seat="1"] .badge-sideways');
+    const tappedDone = u.w.document.querySelector('#table .zone[data-zone="tapped"][data-seat="1"] .badge-done');
+    const fieldSide = u.w.document.querySelector('#table .zone[data-zone="field"][data-seat="1"] .badge-sideways');
+    chk('L-U06', '已行动与横置使用不同角标，且各归各位', 'field 上 r=1 的角色只挂 .badge-done「已行动」；横置区只挂 .badge-sideways「横置」；'
+      + '新 .badge-done 也满足定位契约（内联 left + right:auto + translateX(-100%)）',
+      `field.badge-done=${doneBadge ? JSON.stringify(doneBadge.textContent) : '无'}；`
+      + `tapped.badge-sideways=${sideBadge ? JSON.stringify(sideBadge.textContent) : '无'}；`
+      + `tapped.badge-done=${tappedDone ? '有' : '无'}；field.badge-sideways=${fieldSide ? '有' : '无'}；`
+      + `doneBadge right=${JSON.stringify(doneBadge ? doneBadge.style.right : '')} left=${JSON.stringify(doneBadge ? doneBadge.style.left : '')}`
+      + ` transform=${JSON.stringify(doneBadge ? doneBadge.style.transform : '')}`,
+      !!doneBadge && doneBadge.textContent === '已行动'
+      && !!sideBadge && /横置/.test(sideBadge.textContent || '')
+      && !tappedDone && !fieldSide
+      // 角标几何契约（与 L-U21 同一口径，但这里 .badge-done 确实存在，断言不是空转）
+      && !!doneBadge.style.left && doneBadge.style.right === 'auto'
+      && /translateX\(-100%\)/.test(doneBadge.style.transform || ''));
 
     const grid = await boot({});
     const roleSeq = row => Array.from(row ? row.children : [])
@@ -830,12 +851,11 @@ function tapOps(w) {
       + 'deck 与 trash 同 x 同宽且上下相邻（竖排而非横排）',
       `1P竖栏=${JSON.stringify(colDom1)}；1P空角=${JSON.stringify(sideDom1)}；2P竖栏=${JSON.stringify(colDom2)}；2P空角=${JSON.stringify(sideDom2)}；${stackTxt}`,
       colOK && sideOK && stackOK,
-      '已行动必须留在竖栏（规则 499-506 的独立暂存区）；deck/trash 竖排两格才放得下第三个区');
+      '横置区必须留在竖栏（卡效横放的独立暂存区，规则 144-145）；deck/trash 竖排两格才放得下第三个区');
 
-    // L-U11 横置区两类卡的角标分离（v1.2 S1）：
-    //   角色 + fromSlot = 已行动 → 「已+来源格」；非角色（无 fromSlot）= 仅横置 → 「横」。
-    // 两者在桌面上外观完全一样（都转 90°），只能靠角标区分，所以必须**同屏**断言两个角标，
-    // 否则「角标写反了」和「只写了其中一个」看起来都像通过。
+    // L-U11 横置区「一个语义」验收（v1.6，docs/13 §3.2）：不论层的卡，进横置区都只挂 .badge-sideways「横置」。
+    // 老口径把这块区当「已行动」用，才会出现「已G/已H」这种来源格角标；现在已行动＝field 上 r=1，
+    // 横置区不再写 fromSlot，所以**必须同屏断言两张卡的角标一模一样**（写反/漏写都会红）。
     await u.w.LyceeApp.op({ op: 'init', cards: ['CH-0001', 'IT-0044'] });
     await u.w.LyceeApp.op({ op: 'draw', n: 2 });
     await sleep(200);
@@ -843,27 +863,32 @@ function tapOps(w) {
       const st11 = u.w.LyceeApp.getState();
       const idChar11 = (st11.zones['1'].hand.find(c => c.c === 'CH-0001') || {}).i;
       const idItem11 = (st11.zones['1'].hand.find(c => c.c === 'IT-0044') || {}).i;
-      await u.w.LyceeApp.op({ op: 'move', ids: [idChar11], zone: 'field', slot: 'G' });
-      await u.w.LyceeApp.op({ op: 'move', ids: [idItem11], zone: 'field', slot: 'G' });   // 道具挂到 G 的角色上
-      await u.w.LyceeApp.op({ op: 'move', ids: [idChar11], zone: 'tapped' });             // 道具跟着一起进横置区
+      // 直接从手牌横放进横置区：不经过 field，避免「角色离场 → 道具跟着破棄」把夹具搞成 1 张卡
+      await u.w.LyceeApp.op({ op: 'move', ids: [idChar11], zone: 'tapped' });
+      await u.w.LyceeApp.op({ op: 'move', ids: [idItem11], zone: 'tapped' });
       await sleep(250);
       const zone11 = u.w.document.querySelector('#table .zone[data-zone="tapped"][data-seat="1"]');
       const badges11 = Array.from((zone11 || u.w.document).querySelectorAll('.fromslot-badge'));
-      const done11 = badges11.find(x => x.classList.contains('badge-done'));
-      const side11 = badges11.find(x => x.classList.contains('badge-sideways'));
-      chk('L-U11', '横置区两类卡角标分离：已行动=「已+来源格」，仅横置=「横」',
-        '同屏两张卡：角色角标带 .badge-done 且文本以「已」开头（已G）；道具角标带 .badge-sideways 且文本为「横」',
-        `角标 ${badges11.length} 个；已行动=${done11 ? JSON.stringify(done11.textContent) : '无'}；`
-        + `横置=${side11 ? JSON.stringify(side11.textContent) : '无'}；`
-        + `tapped 实测=${JSON.stringify((u.w.LyceeApp.getState().zones['1'].tapped || []).map(c => ({ c: c.c, layer: c.layer, fromSlot: c.fromSlot })))}`,
-        badges11.length === 2 && !!done11 && /^已[G-L]$/.test(done11.textContent)
-        && !!side11 && side11.textContent === '横',
-        '反推「卡横着就是已行动」是错的：卡效横出去的道具/场地/事件卡没有来源格、也不能唤醒归位');
+      const done11 = badges11.filter(x => x.classList.contains('badge-done'));
+      const side11 = badges11.filter(x => x.classList.contains('badge-sideways'));
+      const tapped11 = u.w.LyceeApp.getState().zones['1'].tapped || [];
+      const noFromSlot = tapped11.every(c => !('fromSlot' in c));
+      chk('L-U11', '横置区的卡一律只有「横置」角标（不再有来源格角标）',
+        '横置区同屏两张卡（角色 + 道具）：角标全部带 .badge-sideways、文案含「横置」；'
+        + '没有任何 .badge-done / 已G·已H 文案；落盘数据不含 fromSlot',
+        `角标 ${badges11.length} 个；sideways=${JSON.stringify(side11.map(x => x.textContent))}；`
+        + ` badge-done=${done11.length} 个；fromSlot 字段=${noFromSlot ? '无' : '仍有'}；`
+        + `tapped 实测=${JSON.stringify(tapped11.map(c => ({ c: c.c, layer: c.layer, hasFromSlot: 'fromSlot' in c })))}`,
+        badges11.length === 2 && side11.length === 2 && done11.length === 0
+        && side11.every(x => /横置/.test(x.textContent || ''))
+        && !badges11.some(x => /^已[G-L]$/.test(x.textContent || ''))
+        && noFromSlot,
+        '横置是任意卡的通用摆放（规则 144-145），与「已行动」状态（499-506）无关；'
+        + '来源格角标的唯一数据源 fromSlot 已被 v1.6 契约删除，留着就是编造一个不存在的格位');
     }
 
-    // L-U16 横置区右键菜单按卡类型分流（v1.2 S1）：只有已行动角色才给「唤醒」。
-    // 给仅横置的卡也挂上这一项就是误导 —— 它没有来源格，服务端只会随便补个空格位，玩家以为「摇醒了」其实错位了。
-    // 复用 L-U11 的局面（tapped 里同屏一张角色 + 一张道具），避免再造一个状态。
+    // L-U16 横置区右键菜单（v1.6）：只有普通搬运，**没有**「唤醒」/「归位」。
+    // 以前只有「已行动角色」给唤醒、横置卡不给 —— 现在两类卡都不给，因为唤醒只作用于 field 上 r=1 的角色。
     {
       const tapZone16 = u.w.document.querySelector('#table .zone[data-zone="tapped"][data-seat="1"]');
       const menuOf = async (cid) => {
@@ -878,22 +903,23 @@ function tapOps(w) {
       };
       const mChar = await menuOf('CH-0001');
       const mItem = await menuOf('IT-0044');
-      // 只认「唤醒（…）」那一项：菜单里还有「回合结束（重置唤醒计数）」，
-      // 后者两类卡都有，用宽松正则会让「非角色也有唤醒项」永远检测不出来。
-      // ⚠️ 变量刻意叫 wakeupIn 而不是 warmupIn：v1.3 之前就是因为两个术语同名混用才写反的，
-      //    「抽牌」留给出牌 op（抽 2 张），名字跟着术语走才不会再犯。
-      const wakeupIn = m => m.items.some(t => /^唤醒（/.test(t));
-      chk('L-U16', '横置区菜单按卡类型分流：只有已行动角色给「唤醒」，横置的卡没有',
-        '角色菜单含「唤醒（…归位到 G）」且标题写「已行动」；道具菜单不含该项、标题写「横置（非已行动）」，'
-        + '改为「→ 场上（自动补空格位）」；两类都保留「→ 手牌」与「回合结束（重置唤醒计数）」',
+      // 变量名刻意叫 wakeupIn 而不是 warmupIn：v1.3 之前就是两个术语同名混用才写反的。
+      const wakeupIn = m => m.items.some(t => /^唤醒/.test(t));
+      const basicMove = m => m.items.some(t => /→ 场上（自动补空格位）/.test(t))
+        && m.items.some(t => /→ 手牌/.test(t)) && m.items.some(t => /→ 墓地/.test(t));
+      chk('L-U16', '横置区菜单：只有普通搬运，没有「唤醒/归位」',
+        '角色与道具的菜单标题都写「横置区（卡效横置暂存）」；两者都不含以「唤醒」开头的项、不含「归位到」；'
+        + '都保留「→ 场上（自动补空格位）/ → 手牌 / → 墓地」；「回合结束（重置唤醒计数）」也已移除',
         `角色标题=${JSON.stringify(mChar.title)}｜${JSON.stringify(mChar.items)}；`
         + `道具标题=${JSON.stringify(mItem.title)}｜${JSON.stringify(mItem.items)}`,
-        wakeupIn(mChar) && !wakeupIn(mItem)
-        && /已行动/.test(mChar.title) && /横置/.test(mItem.title)
-        && mItem.items.some(t => /→ 场上（自动补空格位）/.test(t))
-        && mChar.items.some(t => /→ 手牌/.test(t)) && mItem.items.some(t => /→ 手牌/.test(t))
-        && mChar.items.some(t => /回合结束/.test(t)) && mItem.items.some(t => /回合结束/.test(t)),
-        '规则 997 的唤醒只对「已行动のキャラ」成立；菜单不区分的话，玩家会把卡效横出去的卡也当角色去摇');
+        !wakeupIn(mChar) && !wakeupIn(mItem)
+        && /横置区/.test(mChar.title) && /横置暂存/.test(mChar.title)
+        && /横置区/.test(mItem.title) && /横置暂存/.test(mItem.title)
+        && !mChar.items.some(t => /归位到/.test(t)) && !mItem.items.some(t => /归位到/.test(t))
+        && basicMove(mChar) && basicMove(mItem)
+        && !mChar.items.some(t => /回合结束/.test(t)) && !mItem.items.some(t => /回合结束/.test(t)),
+        '唤醒（规则 990/997）的对象是「已行动のキャラ」＝field 上 r=1 的角色；'
+        + '横置区的卡不占格位、也没有来源格，给它唤醒入口等于教玩家把一个不在场上的卡「摇回原格」');
     }
 
     // L-U12 空白格右键菜单（v1.2 S3）。`.slot-cell` 是 pointer-events:none，命中走 slotAt()，
@@ -1090,7 +1116,7 @@ function tapOps(w) {
     const curOn = badgeOn ? badgeOn.style.cursor : '';
     const badgeOnCount = qa('#table .pay-t').length;
 
-    // 形态②：右键菜单里的「支付 [T]」（必须在把角色付掉**之前**取，付完就进横置区了）
+    // 形态②：右键菜单里的「支付 [T]」（必须在把角色付掉**之前**取：付完这一项会换成「唤醒」）
     // ⚠️ 场地卡图只写 data-cardid（实例 id），**不写** data-cid（卡号）—— 后者只有手牌/横置区的卡图才有。
     //    用卡号去匹配会静默找不到卡 → 菜单为空 → 「菜单里没有 [T] 项」这种假红根本查不出真问题。
     const imgT = qa('#table .zone[data-zone="field"][data-seat="1"] .cardimg').find(x => x.dataset.cardid === String(idT));
@@ -1106,29 +1132,110 @@ function tapOps(w) {
     badgeOn && badgeOn.dispatchEvent(new v.w.MouseEvent('click', { bubbles: true, cancelable: true, view: v.w }));
     await sleep(900);
     const payWire = sent.filter(o => o.op === 'pay').pop();
-    const inTapped = !!(v.w.LyceeApp.getState().zones['1'].tapped || []).find(c => c.i === idT);
 
-    // 禁用态：付完之后这张角色已是已行动（规则 1289）→ 角标必须变 pay-t-off 且 pointer-events:none
+    // 支付后的三个观测点（v1.6 契约 docs/13 §3.1）：卡**不出 field**、r=1、卡图 rotate(90deg)、角标变灰
     await sleep(250);
+    const st18 = v.w.LyceeApp.getState();
+    const field18 = ((st18.zones['1'] || {}).field || []).find(c => c.i === idT) || null;
+    const inTapped = !!(st18.zones['1'].tapped || []).find(c => c.i === idT);
+    const imgAfter = qa('#table .zone[data-zone="field"][data-seat="1"] .cardimg').find(x => x.dataset.cardid === String(idT));
+    const tfAfter = imgAfter ? String(imgAfter.style.transform || '') : '';
     const badgeOff = v.w.document.querySelector('#table .pay-t-off');
     const peOff = badgeOff ? badgeOff.style.pointerEvents : '';
     const offCount = qa('#table .pay-t-off').length;
 
-    chk('L-U18', '[T] 支付入口两种形态都覆盖：角标 .pay-t 可点 + 右键菜单「支付 [T]」，禁用态不可点',
+    chk('L-U18', '[T] 支付＝原地旋转：卡仍在 field、r=1、卡图 rotate(90deg)、角标变 .pay-t-off 不可点',
       '① 场地上带 [T] 的角色有 .pay-t 角标，内联 pointer-events="auto"、cursor="pointer"，'
       + '且点击真的发出 {op:"pay", ids:[卡实例 id]}（不是死按钮）；'
       + '② 同一张卡的右键菜单里有「支付 [T]（使用代价…）」；'
-      + '③ 付完之后角标变 .pay-t-off 且内联 pointer-events="none"（規則 1289：已行动的卡不能再付）',
+      + '③ 付完之后卡**仍在 field 且 r===1**（不是搬去横置区）、卡图 style.transform 为 rotate(90deg)、'
+      + '角标变 .pay-t-off 且内联 pointer-events="none"（规则 1289：已行动的卡不能再付）',
       `①角标：CH-0004 实例 id=${idT}、.pay-t 共 ${badgeOnCount} 个（可点 ${!!badgeOn}）、`
-      + `pointer-events=${JSON.stringify(peOn)}、cursor=${JSON.stringify(curOn)}、`
-      + `点击 wire=${JSON.stringify(payWire)}、付完进横置区=${inTapped}；`
-      + `②菜单=${JSON.stringify(menu18)}；③.pay-t-off ${offCount} 个、pointer-events=${JSON.stringify(peOff)}`,
+      + `pointer-events=${JSON.stringify(peOn)}、cursor=${JSON.stringify(curOn)}、点击 wire=${JSON.stringify(payWire)}；`
+      + `②菜单=${JSON.stringify(menu18)}；`
+      + `③仍在field=${!!field18}、r=${field18 ? field18.r : '-'}、进横置区=${inTapped}、`
+      + `卡图transform=${JSON.stringify(tfAfter)}、.pay-t-off ${offCount} 个、pointer-events=${JSON.stringify(peOff)}`,
       !!badgeOn && peOn === 'auto' && curOn === 'pointer'
       && !!payWire && Array.isArray(payWire.ids) && payWire.ids.length === 1 && payWire.ids[0] === idT
-      && /^支付 \[T\]/.test(payItem) && inTapped
+      && /^支付 \[T\]/.test(payItem)
+      && !!field18 && field18.r === 1 && !inTapped
+      && /rotate\(90deg\)/.test(tfAfter)
       && !!badgeOff && peOff === 'none',
       'jsdom 不计算 pointer-events，只能读内联 style —— 角标基类 .rule-badge 是 pointer-events:none，'
-      + '不显式写 auto 的话玩家点了没反应；而禁用态若漏写 none，角标会吃掉整张卡的拖拽与右键菜单');
+      + '不显式写 auto 的话玩家点了没反应；而禁用态若漏写 none，角标会吃掉整张卡的拖拽与右键菜单。'
+      + '「付完仍在 field」是本轮返工的核心：以前按「卡不在 field 了」判已行动，支付会把角色搬出场地格');
+
+    /* ── L-U23 横置区命名与语义（v1.6 契约 docs/13 §2/§5）──
+       三件事必须同时成立：
+         ① 区名 =「横置区」；#table 里出现「横置区」且**不出现**「已行动区」（老名字必须彻底消失）
+         ② 卡被 move 进 tapped 后，角标只有 .badge-sideways「横置」，没有「已G/已H」来源格角标
+         ③ 该卡右键菜单里没有「唤醒」（横置区不是已行动，唤醒只作用于 field 上 r=1 的角色） */
+    const zname23 = v.w.eval('ZNAME.tapped');
+    const tableTxt23 = (v.w.document.getElementById('table') || {}).textContent || '';
+    const id23 = ((v.w.LyceeApp.getState().zones['1'] || {}).hand || []).find(c => c.c === 'CH-0001');
+    if (id23) await v.w.LyceeApp.op({ op: 'move', ids: [id23.i], zone: 'tapped', dstSeat: '1' });
+    await sleep(300);
+    const tapZone23 = v.w.document.querySelector('#table .zone[data-zone="tapped"][data-seat="1"]');
+    const badges23 = Array.from((tapZone23 || v.w.document).querySelectorAll('.fromslot-badge'))
+      .map(x => ({ cls: x.className || '', txt: x.textContent || '' }));
+    const img23 = Array.from((tapZone23 || v.w.document).querySelectorAll('.cardimg'))
+      .find(x => id23 && x.dataset.cardid === String(id23.i));
+    img23 && img23.dispatchEvent(new v.w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, view: v.w }));
+    await sleep(200);
+    const items23 = Array.from(v.w.document.querySelectorAll('#modalBox .mitem')).map(b => b.textContent);
+    const title23 = (v.w.document.querySelector('#modalBox h3') || {}).textContent || '';
+    v.w.eval('closeModal()');
+    await sleep(60);
+    chk('L-U23', '横置区命名与语义：区名「横置区」、角标只有「横置」、菜单没有「唤醒」',
+      '① ZNAME.tapped === "横置区"；#table 文本含「横置区」且不含「已行动区」；'
+      + '② move→tapped 后该卡角标带 .badge-sideways 且文案含「横置」，没有任何「已G/已H」式来源格角标；'
+      + '③ 该卡右键菜单没有以「唤醒」开头的项，标题写「横置区（卡效横置暂存）」',
+      `①ZNAME.tapped=${JSON.stringify(zname23)}、#table 含横置区=${/横置区/.test(tableTxt23)}、`
+      + `含已行动区=${/已行动区/.test(tableTxt23)}；`
+      + `②角标=${JSON.stringify(badges23)}；③标题=${JSON.stringify(title23)}｜菜单=${JSON.stringify(items23)}`,
+      zname23 === '横置区'
+      && /横置区/.test(tableTxt23) && !/已行动区/.test(tableTxt23)
+      && badges23.length >= 1
+      && badges23.every(b => /badge-sideways/.test(b.cls) && /横置/.test(b.txt))
+      && !badges23.some(b => /^已[G-L]$/.test(b.txt)) && !badges23.some(b => /badge-done/.test(b.cls))
+      && !items23.some(t => /^唤醒/.test(t)) && !items23.some(t => /归位到/.test(t))
+      && /横置区/.test(title23) && /横置暂存/.test(title23),
+      '「横置区」与「已行动」是两件事（规则 144-145 摆放 vs 499-506 状态）；'
+      + '老版本把两者塞进同一块区，才会出现「已G」这种来源格角标和「唤醒回原格」菜单 —— '
+      + '这些都建立在一个已经不存在的 fromSlot 字段上');
+
+    /* ── L-U24 唤醒走新 op（v1.6）：field 上 r=1 的角色 → {op:'wakeup'}，不是 rotate / move ── */
+    // 复用 L-U18 付过 [T] 的 CH-0004（此刻仍在 field、r=1），不另造夹具。
+    const img24 = qa('#table .zone[data-zone="field"][data-seat="1"] .cardimg')
+      .find(x => x.dataset.cardid === String(idT));
+    img24 && img24.dispatchEvent(new v.w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, view: v.w }));
+    await sleep(220);
+    const items24 = Array.from(v.w.document.querySelectorAll('#modalBox .mitem')).map(b => b.textContent);
+    const wakeBtn = Array.from(v.w.document.querySelectorAll('#modalBox .mitem'))
+      .find(b => /^唤醒/.test(b.textContent || ''));
+    sent.length = 0;
+    wakeBtn && wakeBtn.dispatchEvent(new v.w.MouseEvent('click', { bubbles: true, cancelable: true, view: v.w }));
+    await sleep(950);
+    const wakeWire = sent.filter(o => o.op === 'wakeup').pop();
+    const badWire = sent.filter(o => o.op === 'rotate' || o.op === 'move');
+    const st24 = v.w.LyceeApp.getState();
+    const card24 = ((st24.zones['1'] || {}).field || []).find(c => c.i === idT) || null;
+    const img24b = qa('#table .zone[data-zone="field"][data-seat="1"] .cardimg')
+      .find(x => x.dataset.cardid === String(idT));
+    const rot24 = !!(img24b && img24b.classList.contains('rotated'));
+    const tf24 = img24b ? String(img24b.style.transform || '') : '';
+    chk('L-U24', '唤醒走新 op：field 上 r=1 的角色右键「唤醒」→ 发 {op:"wakeup"}，r 归 0、卡图不再旋转',
+      '① r=1 的角色右键菜单里有「唤醒」项（没有「取消横置」这种 rotate 入口）；'
+      + '② 点击后 wire 里出现 {op:"wakeup", ids:[该卡]}，且**没有** rotate / move；'
+      + '③ 该卡 r 回到 0、不再带 .rotated、style.transform 不再含 rotate(90deg)',
+      `①菜单=${JSON.stringify(items24)}；②wakeup=${JSON.stringify(wakeWire)}、rotate/move=${JSON.stringify(badWire)}；`
+      + `③r=${card24 ? card24.r : '-'}、.rotated=${rot24}、transform=${JSON.stringify(tf24)}`,
+      items24.some(t => /^唤醒/.test(t)) && !items24.some(t => /取消横置/.test(t))
+      && !!wakeWire && Array.isArray(wakeWire.ids) && wakeWire.ids[0] === idT
+      && badWire.length === 0
+      && !!card24 && !card24.r && !rot24 && !/rotate\(90deg\)/.test(tf24),
+      '唤醒（990/994/997）是「已行动→未行动」的状态解除，服务端为此新增了 op:wakeup 并带同回合限一次（997）计数；'
+      + '用 rotate 代替只能改物理角度、解不掉规则状态，用 move 代替则会把角色搬出格子（也顺带洗掉已行动证据）');
 
     /* ── L-U19 禁止自动抽牌（Master 2026-10-30 裁决）── */
     const btnW = v.w.document.getElementById('btnWarmup');
@@ -1245,9 +1352,9 @@ function tapOps(w) {
       + '交棒按钮不置灰的话，NTP 在自己对手的回合里点一下就能强行推进回合（规则 980）');
 
     /* ── L-U20 重绘幂等：连续 3 次 renderTable 后不重复注入、handler 不失活 ── */
-    // pay 统计**必须把禁用态一起算**：L-U18 里这张角色已经付过 [T]，此刻 .pay-t 本来就是 0，
-    // 只数 .pay-t 的话「0 不增长」是空转，永远抓不到角标累积（审核代理指出的空断言）。
-    // 可用态 + 禁用态 = 该卡应有的角标总数，恒为 1 才说明「先清后画」真的成立。
+    // pay 统计**必须把禁用态一起算**：L-U24 已把 L-U18 付过的那张角色唤醒（r 回 0），
+    // 此刻它又变回 .pay-t（可点），而且它**始终留在 field**——总数恒为 1 才说明「先清后画」真的成立。
+    // 只数某一个态的话「数值不变」可能是空转，永远抓不到角标累积（审核代理指出的空断言）。
     const snap20 = () => ({
       bar: v.w.document.querySelectorAll('#turnBar').length,
       phase: v.w.document.querySelectorAll('.turn-phase').length,
@@ -1277,19 +1384,25 @@ function tapOps(w) {
     /* ── L-U21 角标不许「左右同时钉住」被拉伸（B-1 回归门禁）──
        jsdom 不做布局，量不到 width；但能查内联 style 的契约：
        凡内联写了 left 的角标，必须同时写 right:auto，否则 CSS 的 right:2px 会让盒子
-       被两边钉住 + width:auto 而拉伸（实测 [T] 拉成 702px 整行可点长条，已行动角标 390px）。 */
+       被两边钉住 + width:auto 而拉伸（实测 [T] 拉成 702px 整行可点长条）。
+       v1.6 新增的 .badge-done（field 上 r=1 的角色）走同一套内联定位，必须一起纳入门禁。 */
     {
-      const all = Array.from(v.w.document.querySelectorAll('#table .rule-badge, #table .fromslot-badge'));
+      const all = Array.from(v.w.document.querySelectorAll(
+        '#table .rule-badge, #table .fromslot-badge, #table .badge-done, #table .badge-sideways'));
       const bad21 = all.filter(e => e.style.left && e.style.right !== 'auto')
         .map(e => (e.className || '') + ' left=' + e.style.left + ' right=' + (e.style.right || '（空）'));
       const payT = v.w.document.querySelector('#table .pay-t, #table .pay-t-off');
+      const doneB = v.w.document.querySelector('#table .badge-done');
       chk('L-U21', '角标定位契约：内联 left 必须配 right:auto，否则会被 CSS 的 right 拉伸成整行长条',
-        '桌面里所有 .rule-badge / .fromslot-badge 只要内联写了 left，就必须同时是 right:auto；'
-        + '且 [T] 角标用 translateX(-100%) 贴卡右缘（不写死 width）',
+        '桌面里所有 .rule-badge / .fromslot-badge / .badge-done / .badge-sideways 只要内联写了 left，'
+        + '就必须同时是 right:auto；且 [T] 角标与新 .badge-done 都用 translateX(-100%) 贴卡右缘（不写死 width）',
         `角标 ${all.length} 个；违规 ${bad21.length} 个${bad21.length ? '：' + JSON.stringify(bad21.slice(0, 3)) : ''}；`
-        + `[T] 角标 transform=${JSON.stringify(payT ? payT.style.transform : '')}`,
+        + `[T] 角标 transform=${JSON.stringify(payT ? payT.style.transform : '')}、`
+        + `.badge-done=${doneB ? JSON.stringify(doneB.textContent) : '本轮无（L-U24 已唤醒）'}`
+        + ` transform=${JSON.stringify(doneB ? doneB.style.transform : '')}`,
         all.length >= 1 && bad21.length === 0
-        && (!payT || /translateX\(-100%\)/.test(payT.style.transform || '')),
+        && (!payT || /translateX\(-100%\)/.test(payT.style.transform || ''))
+        && (!doneB || /translateX\(-100%\)/.test(doneB.style.transform || '')),
         '这是 Master 肉眼发现的「重叠」同族缺陷：CSS 2.1 §10.3.7 中 absolute 元素 left/right 同时有值且 width:auto '
         + '会被两边钉住而拉伸 —— 当时 [T] 角标宽 702px、正好等于场地行宽，整条可点还会吃掉底下所有拖拽起点');
     }

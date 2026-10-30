@@ -38,15 +38,13 @@
   const foeSeat = s => (s === '1' ? '2' : '1');
   const knownSlot = s => typeof s === 'string' && Object.prototype.hasOwnProperty.call(ROW_OF, s);
 
-  // 「有 slot 属性的卡名义上占着哪一格」：
+  // 「这张卡名义上占着哪一格」：只有 field 上的卡有格位。
   //   场上卡 → c.slot
-  //   横置区角色 → c.fromSlot 折算（规则上仍视为占有原格；app.js firstEmptySlotForMySeat
-  //   判「格是否被占」用的也是同一条判据）
-  //   横置区里非角色的卡（仅横置、无 fromSlot）→ null，不参与格位关系判定
+  //   其余一律 null —— 横置区（zones.tapped）是卡效横放暂存区，卡不占格位、也没有 fromSlot
+  //   （v1.6 契约 docs/13 §3.2：已行动＝field 上 char 且 r=1，角色从来没离开过格子，所以不需要折算）
   function fieldRefOf(f) {
     const c = f.c || {};
     if (f.zone === 'field') return knownSlot(c.slot) ? { seat: f.seat, slot: c.slot } : null;
-    if (f.zone === 'tapped') return knownSlot(c.fromSlot) ? { seat: f.seat, slot: c.fromSlot } : null;
     return null;
   }
 
@@ -512,17 +510,18 @@
     const cards = getCards();
     const imgs = Array.from(document.querySelectorAll('#table .cardimg'));
 
-    // 收集双方场地/横置区的正面 CH（用于战斗配对 & 费用可用属性池）
+    // 收集双方**场地**上的正面 CH（用于战斗配对 & 费用可用属性池）。
+    // 横置区不参与：那里的卡是卡效横放暂存，不占格位（v1.6，docs/13 §3.2），
+    // 旧代码按 fromSlot 折算成「仍在原列」，会凭空造出一个不在场上的战斗对手。
     const myFieldCH = [], oppFieldCH = [];
     for (const im of imgs) {
       const cardid = im.dataset && im.dataset.cardid; if (!cardid) continue;
       const f = findCardObj(S, cardid); if (!f) continue;
       const cd = cards[f.c.c]; if (!cd || cd.t !== 'CH') continue;
       const faceUp = !im.classList.contains('facedown');
-      if ((f.zone === 'field' || f.zone === 'tapped') && faceUp) {
+      if (f.zone === 'field' && faceUp) {
         // 格位化后 field 卡不再有 x/y，改用「所属列」：0=左 1=中 2=右（**各自视角**）
-        // 横置区的角色按其 fromSlot 折算所在列 —— 它与对面同列的对手仍是合法的攻防对手
-        const col = COL_OF[f.c.slot || f.c.fromSlot];
+        const col = COL_OF[f.c.slot];
         if (col == null) continue;
         if (f.seat === seat) myFieldCH.push({ im, cd, col });
         else oppFieldCH.push({ im, cd, col });
@@ -537,13 +536,14 @@
       addCostBadge(im, f.c.c, cd, S, seat);
     }
 
-    // 1b) [T] 使用代价角标（P1-B）：场地 / 「已行动」区里效果文带 [T] 的角色卡。
+    // 1b) [T] 使用代价角标（P1-B）：**只在场地**上效果文带 [T] 的角色卡。
+    //     横置区不再画：那块区是卡效横放暂存（docs/13 §3.2），卡不在场上，谈不上支付 [T]。
     //     只标角色（规则 1286 の対象＝角色卡）；其余 cost 图标（属性 / [0] / [ダッシュ] 等）
     //     维持 addCostBadge 的既有装饰行为，本轮不动。
     for (const im of imgs) {
       const cardid = im.dataset && im.dataset.cardid; if (!cardid) continue;
       const f = findCardObj(S, cardid); if (!f) continue;
-      if (f.zone !== 'field' && f.zone !== 'tapped') continue;
+      if (f.zone !== 'field') continue;
       if (!f.c || f.c.c == null) continue;                  // 盖伏 / 对手侧未公开：无卡号可查
       const cd = cards[f.c.c]; if (!cd) continue;
       if (String(cd.t || '').toUpperCase() !== 'CH') continue;
@@ -570,19 +570,22 @@
   // ── P1-B · [T] 使用代价角标（规则 1282-1296）──────────────────
   // [T] 不在卡数据的 cost（登場費用）里，只出现在 eff（特殊能力效果文）中，故按效果文匹配。
   const hasTapCost = cd => /\[T\]/.test(cd && cd.eff ? String(cd.eff) : '');
-  // 角色层判定与 app.js:39 isDoneTapped 同口径：layer 明确为 char，或无 layer 的旧数据
+  // 角色层判定与 app.js 的 isCharCard 同口径：layer 明确为 char，或无 layer 的旧数据
   const isCharCard = c => !!(c && (c.layer === 'char' || c.layer == null));
 
   function addPayTBadge(im, f, cd, seat) {
     const id = f.c.i;
-    // 可支付＝自己的卡 ＋ 在 field（「已行动」区的角色已经不是未行动状态）＋ 角色层
+    // 可支付 ＝ 自己的卡 ＋ 在 field ＋ 角色层 ＋ **未行动**（r===0）。
+    // 为什么必须看 r：v1.6 起支付 [T] 只是原地转 90°（docs/13 §3.1），卡**不会换区**，
+    // 所以「卡还在不在 field」不再是已行动的判据 —— 只看 r 才能让角标在付完后变灰。
     const mine = f.seat === seat;
     const onField = f.zone === 'field';
-    const canPay = mine && onField && isCharCard(f.c);
+    const done = f.c.r === 1;
+    const canPay = mine && onField && isCharCard(f.c) && !done;
     let why = '';
     if (!canPay) {
       if (!mine) why = '对手的角色不能作为 [T] 的支付对象（只能是自己的角色／' + RULE_PAY_TGT + '）';
-      else if (!onField) why = '这个角色已是「已行动」状态（' + RULE_PAY_NG + '）';
+      else if (done) why = '已是「已行动」状态，不能再支付 [T]（' + RULE_PAY_NG + '）';
       else why = '[T] 的对象只能是角色卡（' + RULE_PAY_TGT + '）';
     }
     const title = canPay
@@ -596,7 +599,8 @@
       }) : null);
     if (!b) return;
     // .rule-badge 基类是 pointer-events:none；这里显式写内联样式，
-    // 保证样式代理 D 的 CSS 还没落地时也不会吃掉拖拽（不可点的仍保持 none）。
+    // 保证样式代理 D 的 CSS 还没落地时也不会吃掉拖拽。禁用态必须写 none：
+    // 已行动的卡上这枚角标只是「不能再付」的标记，留着可点会挡住底下卡图的拖拽与右键菜单。
     b.style.pointerEvents = canPay ? 'auto' : 'none';
     if (canPay) {
       b.style.cursor = 'pointer';
@@ -642,10 +646,9 @@
     const seat = me.seat;
     const zs = S.zones[seat] || {};
     const cards = getCards();
-    // 横置区的卡由服务端单独维护 fromSlot，卷进整理会把「已行动」标记洗掉 → 整体排除。
-    // （新服务端下它们已不在 field 里，这个过滤纯属防御旧快照 / 竞态中间态）
-    const tappedIds = new Set(((zs.tapped) || []).map(c => String(c.i)));
-    const field = ((zs.field) || []).filter(c => !tappedIds.has(String(c.i)));
+    // 只整理 field：横置区（卡效横放暂存）里的卡不在 field 里，也不需要整理，
+    // 所以这里不再做「按 id 从 field 里剔掉横置卡」的防御过滤（那是 fromSlot 时代的补丁，v1.6 已无意义）。
+    const field = (zs.field || []);
     const attrOrder = ['Star', 'Snow', 'Moon', 'Flower', 'Sky', 'Sun'];
     const SLOTS6 = ['G', 'H', 'I', 'J', 'K', 'L'];   // 与 app.js SLOTS 同序：前 3 格是前卫
     // 层决定「谁能共处一格」：一格 = 1 角色 + 1 场地 + N 事件 + 该角色身上的道具（api.php move (b)）
@@ -678,6 +681,10 @@
       slotOf[c.i] = slot;
       if (c.slot === slot) continue;                      // 已在目标格：别制造无意义的历史快照
       ops.push({ op: 'move', ids: [c.i], zone: 'field', dstSeat: seat, slot });
+      // 已行动（r=1）的角色换格时服务端会把 r 归 0（离场即丢失，0229 / 499-506），
+      // 而「一键整理」不该顺手洗掉规则状态 —— 紧跟一条 rotate 把它放回横向き。
+      // rotate 只在 r=0 时被接受（r=1 会被拒并提示走唤醒），所以顺序必须是 move → rotate。
+      if (c.r === 1) ops.push({ op: 'rotate', ids: [c.i] });
     }
     if (!ops.length) { alert('你的场地上没有需要整理的卡'); return; }
     const tip = overflow
@@ -769,7 +776,7 @@
   window.LyceeRules = Object.assign(window.LyceeRules || {}, {
     onState, setEnabled, isEnabled,
     slotsRelated,          // S2 判定：({state}, seat, slot) => {order,adj,col}
-    fieldRefOf,            // 卡 → 名义占格（含横置区 fromSlot 折算）
+    fieldRefOf,            // 卡 → 名义占格（只有 field 的 c.slot；横置区不占格，返回 null）
     turnInfo,              // P1-A：S → {no,tp,phase} | null（只认 S.turn，不猜）
   });
 })();

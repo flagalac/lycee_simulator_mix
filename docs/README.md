@@ -23,6 +23,9 @@
 | [08-新旧规则差异与旧版专属能力.md](08-新旧规则差异与旧版专属能力.md) | 旧→OVERTURE 变更点 12 条核验、老版 17 种基本能力全表、新旧对照、コンバージョン | 规则引擎 agent 必读 |
 | [09-field-slot-refactor-plan.md](09-field-slot-refactor-plan.md) | **场地 6 格位 + 格内三层 + 独立横置区**改造的规格书：规则考古原文引用、字段契约、依赖编排 | 改场地/做规则引擎前必读 |
 | [10-table-layout-and-builder-plan.md](10-table-layout-and-builder-plan.md) | **v1.0** 点对称桌面布局 + 抽牌可见化 + 行動済み/横向き/`[T]` 语义分离 + 构筑器 Grid 对齐 + **P0 静态目录暴露修复**的规格书 | 改桌面/构筑器/部署前必读 |
+| [11-turn-semantics-and-rule-assist-plan.md](11-turn-semantics-and-rule-assist-plan.md) | v1.2 横置区通用化 + 同オーダー/隣接/同列判定 + 空白格右键菜单 | 改判定/桌面交互前必读 |
+| [12-turn-phase-and-cost-payment-plan.md](12-turn-phase-and-cost-payment-plan.md) | v1.3~v1.5 回合/阶段流程 + `[T]` 支付 + 术语中文化 + 抽牌额度；§11 记录 v1.4 抽牌控件去重 | 改回合流程前必读 |
+| [13-tapped-zone-aside-refactor.md](13-tapped-zone-aside-refactor.md) | **v1.6 契约冻结**：`[T]`＝原地旋转 90°、`tapped` 回归「横置区（卡效横放暂存）」、新增 `op wakeup`、v3→v4 迁移 | 动 `[T]`/横置区/唤醒前必读 |
 | [../rule/lycee_verture_rule_text_all.txt](../rule/lycee_verture_rule_text_all.txt) | 官方 LYCEE OVERTURE ジャッジ用詳細ルール全文（编号 0001–1600） | 裁定基准 |
 
 ## 模块进度速览（2026-10-26 · v0.7）
@@ -37,7 +40,7 @@
 | M4 中文卡名 | ✅ 完成 | zh.js 覆盖机制（列表行/hover/详情三处中文化, 文件缺失静默） | 众包提交入口（远期） |
 | M5 规则辅助层 | ✅ 完成 | 费用提示/battle 浮窗/回合指示/牌堆预警/一键整理/总开关, 全非阻断 | 费用判定精确化（需服务端费用区状态） |
 | M6 部署上线 | ⬜ 未开工 | 本地 PHP 跑通 | CentOS + PHP-FPM 上线 |
-| M7 持久化/重连 | ✅ 完成 | 6h 房间归档 + **会话持久化/断线重连 + 观战只读链接 + 连接中断可见化 + rev=0 全量一致性** | 无（M7 收口） |
+| M7 持久化/重连 | ✅ 完成 | **6h 无活动直接删除**（v1.5 起，不再归档；api.php 节流 GC + `tools/clean_rooms.php`）+ **会话持久化/断线重连 + 观战只读链接 + 连接中断可见化 + rev=0 全量一致性** | 无（M7 收口） |
 
 **当前开发中（进行中任务）**：M6 部署上线（下一步可启动，未开工）。M1/M2/M3/M7 全部收口。
 

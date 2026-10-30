@@ -207,7 +207,9 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 .cardimg.slot-item{border:1px solid #ffe9a8;box-shadow:0 3px 8px #000c}
 /* 事件卡：格子右下的半透明附注层 */
 .cardimg.slot-other{opacity:.75;border:1px dashed #ffffff40}
-/* 横置卡的来源格徽标：配色与 .rotate-badge 一致（同为「横置」语义） */
+/* 横置区卡片的角标底座（类名沿用 fromslot-badge：改名会让既有选择器与测试同时失效）。
+   注意它现在**不再表示「来源格」**：v1.6 起 zones.tapped 是「卡效横放暂存区」，卡没有来源格，
+   角标文案固定为「横置」（.badge-sideways），配色与 .rotate-badge 一致（同为「横置」语义） */
 .fromslot-badge{position:absolute;background:#000b;color:#7ecbe0;font-size:11px;font-family:monospace;font-weight:700;padding:0 5px;border-radius:6px;line-height:1.5;pointer-events:none}
 
 /* ══ S2 规则辅助：同オーダー / 隣接 / 同列 关系高亮 ══
@@ -345,17 +347,19 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 
 /* ═══════════ 角标：已行动 / 横置（两者必须一眼可分）═══════════
    定位与既有 .marker-badge 同族：absolute + pointer-events:none（不挡拖拽）。
-   right/top 只是缺省落点（右上角标）。
+   right/top 只是缺省落点；场地上的 .badge-done 由 app.js 内联 left/top + translateX(-100%) 贴卡右下缘。
    ⚠️ 纠正一句曾误导很久的注释：并不是「内联 left 会让 right 失效」。
    CSS 2.1 §10.3.7：absolute 元素若 left/right 同时有值且 width:auto，
-   盒子会被**两边同时钉住而拉伸**（实测 [T] 角标被拉成 702px 整行宽、已行动角标 390px）。
-   所以凡是内联写 left 的地方，都必须同时写 right:auto —— app.js 与 rules.js 的 addBadge 都已这样处理。 */
-/* 行動済み＝规则状态（支付 [T] / 攻击，官方 499-506）：实心强调色 + 描边，最醒目 */
+   盒子会被**两边同时钉住而拉伸**（实测 [T] 角标被拉成 702px 整行宽）。
+   所以凡是内联写 left 的地方，都必须同时写 right:auto —— app.js 与 rules.js 都已这样处理。 */
+/* 行動済み＝规则状态（支付 [T] / 攻击，官方 499-506）：实心强调色 + 描边，最醒目。
+   v1.6 起它出现在**场地卡**上（角色原地 r=1），不再是横置区里的角标 */
 .badge-done{position:absolute;right:2px;top:2px;z-index:31;pointer-events:none;
   padding:0 5px;border-radius:4px;border:1px solid #0009;
   background:var(--acc);color:#fff;font-size:11px;font-weight:700;line-height:1.5;
   white-space:nowrap;box-shadow:0 0 0 1px rgba(232,84,63,.45),0 2px 6px #000a}
 /* 横向き＝纯摆放方式（官方 144-145：横着放不代表行動済み，角度不精确也不违规）。
+   横置区的卡、以及场地上的非角色 r=1，都只挂这一枚（文案「横置」）。
    故刻意做成「描边虚线 + 灰字 + 半透明」：无填充、不加粗，比 .badge-done 明显更弱 */
 .badge-sideways{position:absolute;right:2px;top:2px;z-index:31;pointer-events:none;
   padding:0 3px;border-radius:4px;border:1px dashed var(--line);background:transparent;
@@ -506,10 +510,11 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 .pay-t:hover{background:var(--acc);color:#fff}
 /* 按下反馈不能用 transform：定位靠内联 transform:translateX(-100%) 贴卡右缘，改 translateY 会把它弹回左边 */
 .pay-t:active{filter:brightness(.92)}
-/* 不可用态（已在横置区＝行動済み，规则 1289 禁止再支付）：
+/* 不可用态（已是「已行动」，规则 1289 禁止再支付）：
    浅珊瑚底(--acc2) → 中灰底(--tx2)，再叠 opacity + grayscale，与可用态一眼可分。
-   ⚠️ 仍然 pointer-events:auto：置灰也要能悬浮，才看得到 title 里写的拒绝原因 */
-.pay-t-off{background:var(--tx2);color:var(--bg);border-color:var(--line);
+   pointer-events:none 是硬要求：这张卡上已没有可做的 [T] 动作，
+   角标若还吃事件，就会挡住底下卡图的拖拽与右键菜单（拒绝原因写在 title 里，但它是诊断用的，不值得用拖拽换）。 */
+.pay-t-off{background:var(--tx2);color:var(--bg);border-color:var(--line);pointer-events:none;
   opacity:.5;box-shadow:none;cursor:default;filter:grayscale(1)}
 .pay-t-off:hover{background:var(--tx2);color:var(--bg);border-color:var(--line)}
 

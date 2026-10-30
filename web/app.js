@@ -14,14 +14,15 @@ const CELL_W = 224, CELL_H = 170, CELL_GAP = 24;   // 3*224+2*24=720 填满 fiel
 // ── zone layout (2P top / 1P bottom) ──────────────────────────
 // 严格点对称：ZR['2'] 的每个矩形都是 ZR['1'] 的点对称（x' = 1600-x-w, y' = 900-y-h）。
 // 于是 1P 的竖栏在格子右边、2P 的在格子左边 —— 各自视角下都在「自己的右手边」。
-// 竖栏（v1.1 起）= 卡组 / 墓地 上下两格 + 已行动，只留这三个；
+// 竖栏（v1.1 起）= 卡组 / 墓地 上下两格 + 横置区，只留这三个；
 // 手牌 与 除外 搬到原本留空的对称位：1P→左下空角，2P→右上空角，两者互为点对称。
-// 已行动（横置区）**留在竖栏**：它不是场地的一部分，只是「已行动/被卡效横出去的卡」的暂存区，
-// 卡效里大量「把卡横出去」的效果都落在这里，所以必须独立存在且紧邻自己的竖栏。
+// 横置区（键名仍是 tapped，见 docs/13）**留在竖栏**：它不是场地的一部分，而是卡效「横に置く」的暂存区。
+// 它与「已行动」状态无关 —— 已行动＝场上角色原地 r=1（规则 499-506），横置＝任意卡的摆放方向（规则 144-145）；
+// 卡效里大量「把卡横出去」的效果都落在这里，所以它必须独立存在且紧邻自己的竖栏。
 const PILES = ['deck','trash','exile'];   // D1：side 已彻底删除（新几何下桌面放不下第 4 个堆）
 // v1.4：卡组/墓地收窄到 260（400 太宽，内容是「标签+计数+一张卡图+快捷条」，260 刚好），
 // 但**不是简单减宽**——窄了就要贴边：1P 贴桌面右缘(1180+400=1580)、2P 贴桌面左缘(20)，
-// 与竖栏里 400 宽的 已行动 区**右/左缘对齐**，否则窄块会浮在竖栏中间显得歪。
+// 与竖栏里 400 宽的 横置区**右/左缘对齐**，否则窄块会浮在竖栏中间显得歪。
 // 点对称不变：1P [1320,470,260,130] ↔ 2P [20,300,260,130]（x'=1600-x-w, y'=900-y-h）。
 const ZR = {
   '2': { tapped:[20,22,400,132],    trash:[20,162,260,130],   deck:[20,300,260,130],
@@ -31,19 +32,19 @@ const ZR = {
          field:[440,470,720,420],
          exile:[10,590,400,140],    hand:[10,740,400,110] },      // 左下空角 = 2P 手牌/除外的对称位
 };
-// tapped 的显示名改「已行动」：规则上它是「「已行动」状态」（规则 499-506），
-// 与「横置」（规则 144-145，纯物理摆放）是两件事，混用会让玩家以为横放就等于已行动
-const ZNAME = {deck:'卡组',trash:'墓地',exile:'除外',hand:'手牌',field:'场地',tapped:'已行动'};
+// tapped 的显示名 = 「横置区」（docs/13 契约冻结）：这块区域是卡效「横に置く」的横放暂存区，
+// 与「已行动」状态无关（规则 144-145 横置 vs 499-506 已行动）。键名仍叫 tapped 是为了老房间/快照兼容。
+const ZNAME = {deck:'卡组',trash:'墓地',exile:'除外',hand:'手牌',field:'场地',tapped:'横置区'};
 // 卡号前缀 → 层级（与服务端 cardLayer 同规则）；前端只用于渲染与菜单分流，不用于裁决放置
 const layerOf = cid => ({CH:'char', AR:'area', IT:'item'}[String(cid||'').slice(0,2).toUpperCase()] || 'other');
-// 横置区里的卡有两种完全不同的来路（S1），必须按层分开显示与操作：
-//   已行动 = 场上角色（含无 layer 的旧数据）支付 [T] / 攻击后暂存于此，服务端写入 fromSlot —— 规则 499-506，离场即丢失
-//   仅横置 = 任意卡被卡效横着放进来（规则 144-145，横置是任意卡的通用摆放），没有来源格、也没有已行动语义
-// 反推「卡横着就是已行动」是错的，所以这里只认 layer + fromSlot，不认 r（r=1 是两种卡共有的外观）
-const isDoneTapped = c => (c.layer === 'char' || c.layer == null) && !!c.fromSlot;
+// 「已行动」只看 field 上的 char：支付 [T] 后卡**留在原格**、r=1（原地旋转 90°），道具也不搬走
+// —— 规则 1282-1296 里的 [T] 只是把角色转成「已行动」，从来没有「把卡搬到另一块区域」这件事，
+// 所以这里不再有 fromSlot / 来源格概念（v1.6，docs/13）。离场即丢失（0229 / 499-506）：任何 move 出 field 都归 r=0。
+const isDone = c => (c.layer === 'char' || c.layer == null) && c.r === 1;
+const isCharCard = c => c.layer === 'char' || c.layer == null;   // 无 layer 的旧数据按角色处理
 // 场容器里「属于某张卡」的 DOM（卡图 + 各类角标）：右键落在这些上面一律交给卡自己的菜单，
 // 只写 .cardimg 会漏掉角标（角标是 .cardimg 的**兄弟**节点，不是子节点）
-const CARD_DOM_SEL = '.cardimg,.marker-badge,.rule-badge,.fromslot-badge,.rotate-badge';
+const CARD_DOM_SEL = '.cardimg,.marker-badge,.rule-badge,.fromslot-badge,.badge-done,.badge-sideways,.rotate-badge';
 
 // 某座位某格位的屏幕矩形 [x,y,w,h]（点对称镜像就在下面两行）
 function slotRect(seat, slot) {
@@ -819,7 +820,7 @@ function op(...ops) {
   // 调用方（doUndo / janken / showPeek 链）均已按 null=失败 处理，语义兼容
   return api({act:'op'}, {room:me.room, pass:me.pass, token:me.token, ops}).then(j=>{
     if (!j || j.err) { alert((j && j.err) || '操作失败'); return null; }
-    // 批次 1 起服务端会把「被拒的操作」放进 secret.warn（如「已行动」区禁止 rotate）。
+    // 服务端会把「被拒的操作」放进 secret.warn（如已行动角色禁止 rotate：提示改走唤醒、规则 997）。
     // 它不入 log / 不改 rev，前端必须用 toast 明示，否则玩家只会觉得「点了没反应」。
     for (const w of (j.secret && j.secret.warn) || []) {
       console.info('[op warn]', w);                     // 不用 error：这不是前端故障
@@ -982,7 +983,9 @@ function drawFieldCard(d, p, c, left, top, w, h, z, cls) {
   // 角标（独立于旋转，保持正立，不遮挡拖拽）
   // 角标用 c.m 判定（与卡面显示无关），卡图单独用 c.f && c.c 判定
   if (c.m && typeof c.m === 'object') addMarkerBadges(d, left, top, c.m, w);
-  if (c.r) addRotateBadge(d, left, top, h);
+  // r=1 的两义在这里分流：角色 → 「已行动」（规则 499-506，规则状态）；非角色 → 「横置」（规则 144-145，只是摆放）
+  if (isDone(c)) addDoneBadge(d, left, top, w, h);
+  else if (c.r) addRotateBadge(d, left, top, h);
 }
 function renderField(t, p, cards) {
   const [x,y,w,h] = ZR[p].field;
@@ -994,7 +997,7 @@ function renderField(t, p, cards) {
   // 所以命中只能靠已有的 slotAt() 在**场地容器**上算；落在卡图上时交给卡自己的 fieldCardMenu，不重复弹。
   d.oncontextmenu = e => {
     e.preventDefault();
-    // 卡图**及其角标**（.marker-badge / .rule-badge / .fromslot-badge / .rotate-badge）都是场容器的子节点，
+    // 卡图**及其角标**（.marker-badge / .rule-badge / .badge-done / .badge-sideways / .rotate-badge）都是场容器的子节点，
     // 只认 .cardimg 的话，右键落在角标上会被当成空格 → 弹错菜单并把卡自己的菜单覆盖掉。
     if (e.target && e.target.closest && e.target.closest(CARD_DOM_SEL)) return;
     if (!isMine(p)) return;                      // 只能操作自己的格位
@@ -1056,10 +1059,14 @@ function renderTapped(t, p, cards) {
   const d = document.createElement('div');
   d.className='zone tapped-zone'; d.dataset.zone='tapped'; d.dataset.seat=p;
   d.style.cssText=`left:${x}px;top:${y}px;width:${w}px;height:${h}px`;
-  d.innerHTML = `<span class="zlabel">${ZNAME.tapped}${p==='2'?' ↑':' ↓'}</span><span class="zcount">${cards.length}</span>`;
+  // 区名/提示必须写清「与已行动无关」：玩家最容易犯的错就是「角色横着 = 已行动」，而这块区只是卡效横放暂存
+  const ztip = '横置区（卡效横置暂存）：卡被卡效「横に置く」时放在这里，与「已行动」状态无关'
+    + '（规则 144-145 vs 499-506）；不占格位，也没有唤醒';
+  d.innerHTML = `<span class="zlabel" title="${esc(ztip)}">${ZNAME.tapped}${p==='2'?' ↑':' ↓'}</span><span class="zcount">${cards.length}</span>`;
   if (!cards.length) {
     const e = document.createElement('span');
-    e.className = 'slot-empty'; e.textContent = '拖角色到这里标记已行动／卡效横出去的卡放这里';
+    e.className = 'slot-empty'; e.textContent = '卡效横放暂存区（与「已行动」无关 · 规则 144-145 vs 499-506）';
+    e.title = ztip;
     d.appendChild(e);
   }
   const n = cards.length, cw = 58, chh = 80;        // 横置区用小图，一行能放下 5 张以上
@@ -1078,20 +1085,15 @@ function renderTapped(t, p, cards) {
     if (isMine(p)) attachDrag(im, [c.i], c);        // 可拖回场地 / 拖去墓地
     im.oncontextmenu = e => { e.preventDefault(); tappedCardMenu(p, c); };
     d.appendChild(im);
-    // 横置区里躺着两种卡，外观完全一样（都是转 90°），必须靠角标区分：
-    //   已行动（角色 + 有来源格）→ 「已+来源格」，规则 499-506，离场即丢失、可唤醒归位（990/997）
-    //   仅横置（道具/场地/事件，或被卡效横着放的角色）→ 「横」，规则 144-145，只是摆放方向，没有归位概念
-    // 反推「卡横着就是已行动」是错的 —— 卡效里大量「把卡横出去」的效果不产生已行动（规则 2228）
+    // 横置区里的卡一律只有「横置」这一个语义（v1.6，docs/13 §3.2）：
+    // 它不写 fromSlot、不进 997 唤醒名单、不占格位，所以**不再有**「已G/已H」这种来源格角标。
+    // 为什么删：v1.2~v1.5 把「已行动」状态借住在这块区里，才需要来源格角标；现在已行动＝field 上 r=1，
+    // 两种卡各有自己的角标（field 用 .badge-done，这里用 .badge-sideways），再留着来源格角标只会误导。
     const b = document.createElement('span');
-    if (isDoneTapped(c)) {
-      b.className = 'fromslot-badge badge-done';
-      b.textContent = '已' + (c.fromSlot || '?');   // 中文：已行动（原日文缩写成「済」）
-      b.title = '「已行动」状态（规则 499-506）：支付 [T] 或攻击后，离场即丢失；可唤醒归位（规则 990/997）';
-    } else {
-      b.className = 'fromslot-badge badge-sideways';
-      b.textContent = '横';
-      b.title = '横置（规则 144-145）：只是被横着摆放（多为卡效造成），不代表已行动，也没有来源格可归位';
-    }
+    b.className = 'fromslot-badge badge-sideways';
+    b.textContent = '横置';
+    b.title = '横置（规则 144-145）：只是被横着摆放（多为卡效「横に置く」造成），'
+      + '与「已行动」状态无关（499-506），没有来源格、也不能唤醒';
     // right:auto 是必须的：.badge-done/.badge-sideways 在 CSS 里写了 right:2px，
     // 与这里的 inline left 同时生效 + width:auto → 盒子被拉伸成整行宽（实测 390px / 326px）。
     b.style.cssText = `left:${left - (chh-cw)/2}px;top:${top + (chh-cw)/2 - 14}px;right:auto`;
@@ -1150,7 +1152,7 @@ function attachDrag(el, ids, fc) {
     // 三路分流，顺序不能颠倒：格位 ⊂ 场地容器矩形，先判格位才不会把落点退化成容器空白
     const hit = slotAt(st.x, st.y);
     if (hit) {
-      // 只报格位：host / fromSlot 一律由服务端反查写入，前端不许自选（契约 §7.0）
+      // 只报格位：host 由服务端反查写入，前端不许自选（契约 §7.0）
       op({op:'move', ids:d.ids, zone:'field', dstSeat:hit.seat, slot:hit.slot});
       return;
     }
@@ -1238,34 +1240,26 @@ function peekCardMenu(c, zone, from) {
 // 我方视角下第一个可用格位：**按层分别算可用集合**，不是找「完全空白的格」。
 // 四种层的可用条件互不相同，弄混会把卡送到一个必然被破棄的落点上：
 //   area  → 该格还没有场地卡（无角色也能贴，0250 NOTES 596）
-//   char  → 该格还没有角色（含「角色已横置，仍占着 fromSlot」）
+//   char  → 该格还没有角色
 //   item  → 该格**必须有**角色、且该角色名下道具未满 —— 挑空格等于让服务端以「无角色」把它破棄
 //   other → 不占任何层，任何格都行
+// 只扫 field：横置区里的卡不占格位（v1.6，docs/13 §3.2），以前那条「角色横置后仍占原格」的 fromSlot 折算已删除。
 // 算不出就返回 null，调用方改为不带 slot，把选择权完整交回服务端（服务端权威）。
 function firstEmptySlotForMySeat(layer) {
   const zs = S && S.zones ? S.zones[mySeat()] : null;
-  const field = (zs && zs.field) || [], tapped = (zs && zs.tapped) || [];
+  const field = (zs && zs.field) || [];
   const hasChar = new Set(), hasArea = new Set(), itemOf = {};
   for (const c of field) {
     if (!c.slot) continue;
     if (c.layer === 'char' || !c.layer) hasChar.add(c.slot);   // 无 layer 的旧数据按角色处理
     else if (c.layer === 'area') hasArea.add(c.slot);
   }
-  // 横置中的角色仍占原格，否则会把新角色指到一个看着空、实则被占的格上
-  for (const c of tapped) if (c.fromSlot) hasChar.add(c.fromSlot);
   // 统计每个「宿主位置」已挂的道具数，宿主位置以角色所在格为准。
-  // 注意必须连横置区一起扫：宿主横置时道具也跟着搬去了 tapped，漏扫会让前端
-  // 误判该格「还有空位」，指过去后服务端同样以「道具已满」破棄——虽然结局和
-  // 不带 slot 的兜底一致，但能提前给出正确的目标格，避免无谓的损卡与困惑。
+  // 道具永远跟着宿主在 field 上（[T] 只是原地旋转，不搬家），所以只需扫 field。
   for (const c of field) {
     if (c.layer !== 'item' || c.host == null) continue;
     const host = field.find(x => x.i === c.host);
     if (host && host.slot) itemOf[host.slot] = (itemOf[host.slot] || 0) + 1;
-  }
-  for (const c of tapped) {
-    if (c.layer !== 'item' || c.host == null) continue;
-    const host = tapped.find(x => x.i === c.host);
-    if (host && host.fromSlot) itemOf[host.fromSlot] = (itemOf[host.fromSlot] || 0) + 1;
   }
   for (const s of SLOTS) {
     if (layer === 'area'  && !hasArea.has(s)) return s;
@@ -1282,9 +1276,9 @@ function emptySlotMenu(p, slot) {
   if (!S || !S.zones || !S.zones[p]) return;
   const zs = S.zones[p];
   const inSlot = (zs.field || []).filter(c => c.slot === slot);
-  // 横置区里的角色仍占原格（服务端 slotCharAnywhere 同判据）：不去重就会「已有角色」却还能再上一个
-  const hasChar = inSlot.some(c => (c.layer || 'char') === 'char')
-    || (zs.tapped || []).some(c => (c.layer || 'char') === 'char' && c.fromSlot === slot);
+  // 只看 field：角色支付 [T] 后原地 r=1、仍在原格，所以「这一格有没有角色」与 r 无关；
+  // 横置区里的卡不占格位（v1.6），以前按 fromSlot 折算的兜底已删除 —— 留着会让空格永远「已有角色」。
+  const hasChar = inSlot.some(c => (c.layer || 'char') === 'char');
   const hasArea = inSlot.some(c => c.layer === 'area');
   const hand = (zs.hand || []).map(c => ({ c, layer: c.layer || layerOf(c.c) }));
   const opts = [
@@ -1335,25 +1329,37 @@ function fieldCardMenu(p, c) {
     const mk=(l,f,tip,cls)=>{const x=document.createElement('button');x.className='mitem'+(cls?' '+cls:'');x.textContent=l;if(tip)x.title=tip;x.onclick=()=>{closeModal();f();};b.appendChild(x);};
     if (isMine(p)) {
       mk(c.f?'翻到背面':'翻到正面', ()=>op({op:'flip', ids:[c.i]}));
-      // ── [T] 使用代价支付（规则 1282-1296）── 758/9728 张卡带 [T]，这是最高频的一步，
-      // 之前只能靠「手动搬去「已行动」区」模拟，玩家根本找不到。现在走专用 op:'pay'，由服务端按 1289 校验。
-      // 出现条件：自己的卡 + 在场地上 + 角色。非角色（道具/场地/事件）与已在「已行动」区的卡不给这一项：
-      // 规则 1286 的対象限定「宣言された特殊能力を持つ角色卡」，1289 更明确排除未行动でないキャラ，
-      // 给一个必被拒的按钮只会制造「点了没反应」的困惑（服务端拒了也是 rev 不变 + warn，界面反馈很弱）。
-      // fieldCardMenu 只由 renderField 调用 ⇒ 这里的卡必然在 field（=未行动），无需再判 zone。
-      if (c.layer === 'char' || c.layer == null) {
-        mk('支付 [T]（使用代价 · 规则 1282-1296）',
-           ()=>op({op:'pay', ids:[c.i]}),
-           '对象必须是「未行动」状态的角色卡（规则 1289）：拥有已宣言特殊能力的角色改为「已行动」状态（规则 1286/1292）。非未行动角色不能指定，服务端会拒绝且不改 rev',
-           'mitem-pay');   // 样式钩子：交给样式代理 D 做视觉区分，无对应 CSS 时与普通 .mitem 完全一致
+      // ── [T] 使用代价支付（规则 1282-1296）── 758/9728 张卡带 [T]，这是最高频的一步。
+      // v1.6 起支付＝**原地旋转**：卡留在原格、r=1，道具也留在原地，所以这里不再有「搬去某区」的分支。
+      // 分流只看 r（＝是否已行动，规则 499-506）：
+      //   r=0 → 「支付 [T]」（op:'pay'，服务端按 1289 校验）
+      //   r=1 → 「唤醒」（op:'wakeup'，规则 990/994/997）：同回合同一角色一次，超出服务端按 997 拒
+      // fieldCardMenu 只由 renderField 调用 ⇒ 这里的卡必然在 field，无需再判 zone。
+      if (isCharCard(c)) {
+        if (c.r === 1) {
+          mk('唤醒（取消已行动 · 规则 997）',
+             ()=>op({op:'wakeup', ids:[c.i]}),
+             '把「已行动」恢复为「未行动」（规则 990/994/997）：同回合内同一角色只能唤醒一次，'
+             + '超出时服务端按 997 拒绝且不改 rev。这不是 rotate —— rotate 只改摆放方向，不解除规则状态');
+        } else {
+          mk('支付 [T]（使用代价 · 规则 1282-1296）',
+             ()=>op({op:'pay', ids:[c.i]}),
+             '对象必须是「未行动」状态的角色卡（规则 1289）：支付后该角色**原地**转为「已行动」（转 90°，规则 1286/1292），'
+             + '卡不离开场地格、道具也不搬走。服务端拒绝时 rev 不变',
+             'mitem-pay');   // 样式钩子：交给样式代理 D 做视觉区分，无对应 CSS 时与普通 .mitem 完全一致
+        }
       }
-      // 只有角色能进「已行动」区（服务端对非角色卡一律破棄）；layer 缺失按旧数据放行
-      if (c.layer === 'char' || c.layer == null) {
-        // 文案用规则原词：把「横置」和「「已行动」状态」分开，玩家才不会以为把卡横过来就等于已行动
-        if (c.r) mk('取消横置', ()=>op({op:'rotate', ids:[c.i]}));
-        // 手动搬运：给「卡效要求把角色横出去」这类非代償场景留的口子；[T] 代償请走上面的 op:'pay'
-        else mk('→ 「已行动」区（手动）', ()=>op({op:'move', ids:[c.i], zone:'tapped', dstSeat:p}),
-                '手动把角色放进「已行动」区（服务端不做 1289 校验）。支付 [T] 代償请改用「支付 [T]」');
+      // 非角色（道具/场地/事件）的 r=1 只是摆放方向（规则 144-145），保持 rotate 手动取消；
+      // 角色的 r=1 是规则状态，服务端会拒绝 rotate（提示走唤醒），所以对角色隐藏这一项。
+      if (c.r === 1 && !isCharCard(c)) {
+        mk('取消横置', ()=>op({op:'rotate', ids:[c.i]}), '横置只是摆放方向（规则 144-145），转回来不影响任何规则状态');
+      }
+      // 手动横放：给「卡效要求把卡横出去」这类场景留的口子（任意 layer 都能放，横置区不挑层）。
+      // 已行动（r=1）的卡不给这一项：[T] 代償的状态不能靠搬运来「伪装解除」，也不能顺手把它扔进横置区。
+      if (c.r !== 1) {
+        mk('→ 横置区（手动 · 卡效横放）', ()=>op({op:'move', ids:[c.i], zone:'tapped', dstSeat:p}),
+           '把卡横着放进横置区（卡效「横に置く」的暂存区，与「已行动」无关：规则 144-145 vs 499-506）。'
+           + '支付 [T] 代償请改用「支付 [T]」—— 那个才产出「已行动」状态');
       }
       mk('→ 手牌', ()=>op({op:'move', ids:[c.i], zone:'hand'}));
       mk('→ 我方卡组顶', ()=>op({op:'move', ids:[c.i], zone:'deck', where:'top'}));
@@ -1372,29 +1378,27 @@ function fieldCardMenu(p, c) {
     if (me.seat==='1' || me.seat==='2') mk('↩ 撤销上一步', ()=>doUndo());
   });
 }
-// 横置区卡片菜单：解除横置只带 zone:'field'，归位格由服务端读 fromSlot 决定（契约 §7.0）
+// 横置区卡片菜单（v1.6，docs/13 §5）：这里只有**普通搬运**（回场上 / 回手牌 / 回墓地），
+// 没有「唤醒」、也没有「归位到 X」——因为横置区里的卡既不是「已行动」、也没有来源格（服务端不写 fromSlot）。
+// 为什么删掉唤醒：唤醒（990/997）作用对象是「已行动のキャラ」＝field 上 r=1 的角色；横置区的卡连格位都不占，
+// 给它一个「唤醒」按钮只会让玩家以为横着的卡都能摇回原格（老版本正是这么误导的）。
 function tappedCardMenu(p, c) {
-  const back2 = c.fromSlot || '?';
-  // 横置区里有两种卡（S1）：已行动角色（有来源格 / 可归位）与 仅横置的卡（无来源格 / 不可归位）。
-  // 标题必须如实区分，否则玩家会以为「横着的卡都能摇醒回原格」—— 服务端对无 fromSlot 的卡只会补空位，点了会错位。
-  const kind = isDoneTapped(c)
-    ? `${p==='2'?'2P':'1P'} 已行动 · 来自 ${esc(back2)}`
-    : `${p==='2'?'2P':'1P'} 横置（非已行动 · 无来源格）`;
+  // 标题写死「横置区（卡效横置暂存）」并显式声明与已行动无关：否则玩家会沿用旧口径把这块区当成「已行动区」，
+  // 以为横着的卡能摇醒回原格（v1.6 起横置区的卡没有来源格，也没有唤醒）。
+  const kind = `${p==='2'?'2P':'1P'} 横置区（卡效横置暂存 · 与「已行动」无关）`;
   modal(`<h3>${c.c?esc(cname(c.c)):'??'}（${kind}）</h3>`, b=>{
     const mk=(l,f)=>{const x=document.createElement('button');x.className='mitem';x.textContent=l;x.onclick=()=>{closeModal();f();};b.appendChild(x);};
     if (isMine(p)) {
-      // 规则 990/997：唤醒 = 把已行动的角色恢复为未行动（原文「已行动→未行动」），
-      // 归位格由服务端读 fromSlot 决定。（「抽牌」是 1002 的抽牌步骤，与本项无关 —— v1.3 术语纠错）
-      // 只有「角色 + 有来源格」才给这一项：仅横置的卡没有来源格，给了就是误导（服务端只会补空位）。
-      if (isDoneTapped(c)) mk(`唤醒（恢复为未行动 · 归位到 ${esc(back2)}）`, ()=>op({op:'move', ids:[c.i], zone:'field', dstSeat:p}));
-      else mk('→ 场上（自动补空格位）', ()=>op({op:'move', ids:[c.i], zone:'field', dstSeat:p}));
+      // 「回场上」＝普通 move，落格由服务端补空位（角色离场即丢失已行动状态：0229 / 499-506）。
+      // 这不是唤醒 —— 唤醒只对 field 上 r=1 的角色有意义，入口在卡片自己的场地菜单里。
+      mk('→ 场上（自动补空格位）', ()=>op({op:'move', ids:[c.i], zone:'field', dstSeat:p}),
+         '普通搬运：服务端挑我方第一个可用格位。横置区不记来源格，所以没有「归位」这回事');
       mk('→ 手牌', ()=>op({op:'move', ids:[c.i], zone:'hand', dstSeat:p}));
       mk('→ 墓地', ()=>op({op:'move', ids:[c.i], zone:'trash'}));
       mk('加标记…', ()=>markerMenu(p, c));
       mk('公开给对手…', ()=>revealMenu(p, c));
-      // 规则 990/997：同一次唤醒里同一角色不能归位两次，必须结束回合才解锁 —— 入口就放在这里，
-      // 否则玩家会发现「第二张摇不醒」却找不到重置开关（服务端已拒绝且 rev 不变，界面零反馈＝像卡了）
-      mk('回合结束（重置唤醒计数）', ()=>op({op:'turnEnd'}));
+      // 「回合结束（重置唤醒计数）」也一并删除：唤醒计数只约束 field 上的已行动角色，
+      // 与横置区无关；重置入口在回合面包屑的「回合结束（交棒）」处（rules.js buildBar）。
     } else {
       mk('→ 墓地', ()=>op({op:'move', ids:[c.i], zone:'trash'}));
     }
@@ -1405,7 +1409,7 @@ function tappedCardMenu(p, c) {
 function stackMenu(p, onto) {
   const my = S.zones[p];
   const opts = [];
-  // 'tapped' 必须显式列出（它不在服务端 ZONES 常量里）：漏了横置中的角色就无法作为叠放源/目标被列出
+  // 'tapped' 必须显式列出（它不在服务端 ZONES 常量里）：漏了横置区里的卡就无法作为叠放源/目标被列出
   for (const zn of ['field','hand','deck','trash','exile','tapped'])
     (my[zn]||[]).forEach(card => { if (card.i !== onto.i) opts.push({zn, card}); });
   modal(`<h3>叠放到：${onto.c?esc(cname(onto.c)):'??'}（共 ${opts.length} 张可选，点选要叠上的卡）</h3>
@@ -1454,13 +1458,27 @@ function addMarkerBadges(d, relx, rely, m, cw) {
     d.appendChild(b); i++;
   }
 }
-// h 默认 CH：场地卡各层尺寸不同（道具 44×62 等），角标要按实际高度贴底
-// 横置角标「横」：r=1 但不在「已行动」区 = 玩家手动把卡转了 90°，这只是**标记**（规则 144-145），
-// 不代表「已行动」状态，所以角标不给来源格字母，避免与 .badge-done 混淆
+// h 默认 CH：场地卡各层尺寸不同（道具 44×62 等），角标要按实际高度贴底。
+// 「横置」角标：field 上的**非角色**把卡转了 90°（规则 144-145 纯摆放方向），不代表「已行动」；
+// 角色的 r=1 一律走 addDoneBadge，二者互斥（见 drawFieldCard 的 if/else），所以不会同时出现。
 function addRotateBadge(d, relx, rely, h) {
-  const b = document.createElement('div'); b.className='rotate-badge badge-sideways'; b.textContent='横';
-  b.title = '横置（仅摆放方向，不代表已行动）';
-  b.style.left = (relx + 2) + 'px'; b.style.top = (rely + (h || CH) - 20) + 'px';
+  const b = document.createElement('div'); b.className='rotate-badge badge-sideways'; b.textContent='横置';
+  b.title = '横置（仅摆放方向，规则 144-145，不代表「已行动」）';
+  // right:auto 硬要求：CSS 里 .badge-sideways 有 right:2px，与内联 left 同时生效会把盒子拉成整行宽
+  b.style.cssText = `left:${relx + 2}px;top:${rely + (h || CH) - 20}px;right:auto`;
+  d.appendChild(b);
+}
+// 「已行动」角标（规则 499-506）：field 上 layer=char 且 r=1。
+// 它与 .pay-t 的落点分开：.pay-t 钉右上角，本角标钉右下角（贴卡缘、translateX(-100%) 收回自身宽度），
+// 否则 r=1 的卡右上角还有一枚 .pay-t-off，两枚会叠成一坨。
+// 定位契约（L-U21）：内联写了 left 就必须同时写 right:auto；用 translateX(-100%) 贴卡右缘，
+// 这样不依赖角标自身宽度，也就不必写死 width（写死 width 会在文案变长时裁字）。
+function addDoneBadge(d, relx, rely, w, h) {
+  const b = document.createElement('div'); b.className='badge-done'; b.textContent = '已行动';
+  b.title = '「已行动」状态（规则 499-506）：支付 [T] 或攻击后转为已行动，卡仍留在原格；'
+    + '离场即丢失。唤醒可恢复为未行动（规则 990/997，同回合每个角色一次）';
+  b.style.cssText = `right:auto;left:${relx + (w || CW) - 2}px;top:${rely + (h || CH) - 20}px;`
+    + 'transform:translateX(-100%)';
   d.appendChild(b);
 }
 // addRevealBadge 随 isRevealed 一并移除：无 revealedIds 数据源时无法判定，避免显示错误状态
