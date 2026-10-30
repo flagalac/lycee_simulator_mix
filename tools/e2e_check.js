@@ -102,6 +102,92 @@ function curlStatus(url, method, body) {
 const DIRTY = /Fatal error|Parse error|Notice|Warning|Deprecated|Stack trace|<br\s*\/?>/;
 const cleanOK = (x) => !!x.json && !DIRTY.test(x.txt);
 
+/* ─────────── PHP 源码级扫描工具（W-01 术语断言用）───────────
+   为什么必须扫源码而不是扫响应：术语错误只在**特定分支被拒时**才吐给用户（secret.warn 的 msg），
+   一次 HTTP 跑测很难同时命中所有分支；而源码扫描能把「用户可见文案池」整个摊开逐条判。 */
+// ① 去注释：状态机逐字符走，字符串内部的 // # /* 一律不当注释（否则会把文案里的符号吃掉）
+function phpStripComments(src) {
+  let out = '', i = 0, st = 'code';
+  while (i < src.length) {
+    const c = src[i], c2 = src.slice(i, i + 2);
+    if (st === 'code') {
+      if (c2 === '/*') { st = 'blk'; i += 2; continue; }
+      if (c2 === '//' || c === '#') { st = 'lin'; i += (c2 === '//' ? 2 : 1); continue; }
+      if (c === "'" || c === '"') { st = c; out += c; i++; continue; }
+      out += c; i++; continue;
+    }
+    if (st === "'" || st === '"') {
+      if (c === '\\') { out += src.slice(i, i + 2); i += 2; continue; }
+      if (c === st) { st = 'code'; out += c; i++; continue; }
+      out += c; i++; continue;
+    }
+    if (st === 'blk') { if (c2 === '*/') { st = 'code'; i += 2; } else i++; continue; }
+    if (c === '\n') { st = 'code'; out += c; }   // 'lin'
+    i++;
+  }
+  return out;
+}
+// ② 括号配对：openIdx 指向 '(' 或 '['，返回匹配闭括号下标（-1 = 找不到）
+function phpMatch(src, openIdx) {
+  const open = src[openIdx], close = open === '(' ? ')' : ']';
+  let d = 0;
+  for (let i = openIdx; i < src.length; i++) {
+    const c = src[i];
+    if (c === "'" || c === '"') {                       // 跳过字符串字面量
+      const q = c; i++;
+      while (i < src.length) { if (src[i] === '\\') { i += 2; continue; } if (src[i] === q) break; i++; }
+      continue;
+    }
+    if (c === open) d++;
+    else if (c === close) { d--; if (d === 0) return i; }
+  }
+  return -1;
+}
+// ③ 从 PHP 片段里抽出全部字符串字面量的**内容**（不含引号）
+function phpLiterals(s) {
+  const out = [];
+  const re = /'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"/g;
+  let m; while ((m = re.exec(s))) out.push(m[0].slice(1, -1));
+  return out;
+}
+// ④ 「用户可见文案池」= addLog() 的实参 + secret.warn 里 'msg' => 的值。
+//    只取这两处：它们是唯一会原样吐给玩家（日志面板 / toast）的字符串。
+//    返回两套：
+//      lits  = 逐条字面量（判「某条文案里混了什么词」最精确）
+//      exprs = 每次调用的全部字面量**连起来**的整句（PHP 日志多半是 'A' . $n . 'B' 拼出来的，
+//              单看任一片都拼不出完整句子 —— 只看 lits 会让「抽牌日志必须含抽牌」永远为假）
+function phpUserVisibleStrings(src) {
+  const code = phpStripComments(src);
+  const lits = [], exprs = [];
+  let m;
+  const reLog = /addLog\s*\(/g;
+  while ((m = reLog.exec(code))) {
+    const end = phpMatch(code, m.index + m[0].length - 1);
+    if (end < 0) continue;
+    const one = phpLiterals(code.slice(m.index, end + 1));
+    if (!one.length) continue;
+    lits.push(...one); exprs.push(one.join(''));
+  }
+  const reMsg = /'msg'\s*=>/g;
+  while ((m = reMsg.exec(code))) {
+    let d = 0, end = -1;
+    for (let i = m.index + m[0].length; i < code.length; i++) {
+      const c = code[i];
+      if (c === "'" || c === '"') {                     // 跳过字符串
+        const q = c; i++;
+        while (i < code.length) { if (code[i] === '\\') { i += 2; continue; } if (code[i] === q) break; i++; }
+        continue;
+      }
+      if (c === '[' || c === '(') d++;
+      else if (c === ']' || c === ')') { if (d === 0) { end = i; break; } d--; }
+    }
+    if (end < 0) continue;
+    const one = phpLiterals(code.slice(m.index + m[0].length, end + 1));   // 不含 'msg' 这个键名字面量
+    if (!one.length) continue;
+    lits.push(...one); exprs.push(one.join(''));
+  }
+  return { lits, exprs };
+}
 /* ─────────── jsdom 页面工厂 ─────────── */
 const INDEX = fs.readFileSync(path.join(ROOT, 'web', 'index.html'), 'utf8')
   .replace(/<script[\s\S]*?<\/script>/g, '');
@@ -716,7 +802,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   chk('B-14', '信息隐藏：我方盖伏卡 → 对手 c=null', '对手视角 c 为 null',
     `P2 见 P1 field[0]=${JSON.stringify(st2.zones['1'].field[0])}`, st2.zones['1'].field[0].c === null);
   st1 = await op(RID, T1, '', [{ op: 'rotate', ids: [fid] }]);
-  chk('B-15', 'op:rotate 横向き（物理旋转）', 'r=1', `r=${st1.zones['1'].field[0].r}`, st1.zones['1'].field[0].r === 1);
+  chk('B-15', 'op:rotate 横置（物理旋转）', 'r=1', `r=${st1.zones['1'].field[0].r}`, st1.zones['1'].field[0].r === 1);
   st1 = await op(RID, T1, '', [{ op: 'rotate', ids: [fid] }]);
 
   // stack
@@ -894,7 +980,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     !!junk && junk.rev > 0 && !junk.err, 'move 目标区非法 → break；marker 空文本 → break；roll n<2 → clamp 2');
 
   /* ---------- G. 越权与输入校验（T1/T1b 回归，封堵 P0 越权盲区） ---------- */
-  section('G · 越权与输入校验（跨座位偷牌/翻面/横向き/删标记 + 脏输入）');
+  section('G · 越权与输入校验（跨座位偷牌/翻面/横置/删标记 + 脏输入）');
   {
     const rmC = await mkRoom('QA-越权回归房', '');
     const j2 = await srvPost('join', { player: 'P2c', room: rmC.room, pass: '' });
@@ -1225,7 +1311,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const rOn = (fd(s1, CH[2]) || {}).r;                 // 正对照：rotate 后确实 r=1
     s1 = await O1([{ op: 'move', ids: [ID[CH[2]]], zone: 'hand' }]);
     const h9 = (s1.zones['1'].hand || []).find(c => c.c === CH[2]);
-    chk('S-09', '角色移出场地 → r 复位为 0（0229 500 行：不在场上即失去横向き信息）',
+    chk('S-09', '角色移出场地 → r 复位为 0（0229 500 行：不在场上即失去横置信息）',
       `场上 rotate 后 r=1，移到手牌后 r=0 且 slot/fromSlot 被清除`,
       `场上 r=${rOn} → 手牌=${JSON.stringify(h9)}`,
       rOn === 1 && !!h9 && h9.r === 0 && h9.slot === undefined && h9.fromSlot === undefined);
@@ -1300,10 +1386,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       && /6 格已满/.test((sf.log || []).slice(-3).map(l => l.m).join(' | ')));
   }
 
-  /* ---------- T. 独立行動済み区（docs/09 §6 的 T-01~T-07） ---------- */
-  section('T · 独立行動済み区（真实 HTTP 双座位）');
+  /* ---------- T. 独立已行动区（docs/09 §6 的 T-01~T-07） ---------- */
+  section('T · 独立已行动区（真实 HTTP 双座位）');
   {
-    const rmT = await mkRoom('QA-行動済み房', '');
+    const rmT = await mkRoom('QA-已行动房', '');
     const jT = await srvPost('join', { player: 'P2t', room: rmT.room, pass: '' });
     const RT = rmT.room, TT2 = jT.json.token;
     const O1 = ops => op(RT, rmT.token, '', ops);
@@ -1324,7 +1410,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     t = await O1([{ op: 'move', ids: [TID[TIT[0]]], zone: 'field', slot: 'G' }]);
     t = await O1([{ op: 'move', ids: [TID[TAR[0]]], zone: 'field', slot: 'G' }]);
 
-    /* T-01 ~ T-03 一次「变为行動済み」同时验证三条连带语义 */
+    /* T-01 ~ T-03 一次「变为已行动」同时验证三条连带语义 */
     t = await O1([{ op: 'move', ids: [TID[TCH[0]]], zone: 'tapped' }]);
     const tc = tp(t).find(c => c.c === TCH[0]);
     chk('T-01', '角色 field→tapped：slot=tapped、fromSlot=G、r=1、f=true（公开区）',
@@ -1333,9 +1419,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       !!tc && tc.slot === 'tapped' && tc.fromSlot === 'G' && tc.r === 1 && tc.f === true && tc.layer === 'char'
       && !fl(t).find(c => c.c === TCH[0]));
     const ti = tp(t).find(c => c.c === TIT[0]);
-    // v1.2（S1）：道具跟着宿主一起横过来，但它在横置区**只是横向き**，不再继承宿主的 fromSlot ——
-    // fromSlot 是「ウォームアップ归位坐标」，只属于角色；道具若也带上，就会被误判成可归位的角色。
-    chk('T-02', '道具跟着角色一起进行動済み区（§6.3①；v1.2：道具只带横向き，不带 fromSlot）',
+    // v1.2（S1）：道具跟着宿主一起横过来，但它在横置区**只是横置**，不再继承宿主的 fromSlot ——
+    // fromSlot 是「唤醒归位坐标」，只属于角色；道具若也带上，就会被误判成可归位的角色。
+    chk('T-02', '道具跟着角色一起进已行动区（§6.3①；v1.2：道具只带横置，不带 fromSlot）',
       `tapped 里有 ${TIT[0]}，host 仍是 ${TID[TCH[0]]}，r=1、layer=item、无 fromSlot`,
       JSON.stringify(ti),
       !!ti && ti.host === TID[TCH[0]] && ti.r === 1 && ti.layer === 'item' && ti.fromSlot === undefined
@@ -1346,91 +1432,94 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       `field 的 G 格=${JSON.stringify(fl(t).filter(c => c.slot === 'G'))}；tapped=${JSON.stringify(tp(t).map(c => c.c))}`,
       !tp(t).some(c => c.layer === 'area') && !!ta && ta.slot === 'G' && ta.layer === 'area');
 
-    /* T-04 行動済み中的角色仍占原格 */
+    /* T-04 已行动中的角色仍占原格 */
     t = await O1([{ op: 'move', ids: [TID[TCH[1]]], zone: 'field', slot: 'G' }]);
-    chk('T-04', '行動済み中的角色仍占用原格：往 G 上第二个角色 → 进 trash（§6.3③）',
+    chk('T-04', '已行动中的角色仍占用原格：往 G 上第二个角色 → 进 trash（§6.3③）',
       `${TCH[1]} 进墓地；G 格 field 里没有角色；tapped 里的原角色不受影响`,
       `trash=${JSON.stringify(tr(t).map(c => c.c))}；G 格角色=${fl(t).filter(c => c.slot === 'G' && c.layer === 'char').length}；tapped=${JSON.stringify(tp(t).map(c => c.c))}；日志=${logs(t)}`,
       !!tr(t).find(c => c.c === TCH[1]) && fl(t).filter(c => c.slot === 'G' && c.layer === 'char').length === 0
       && !!tp(t).find(c => c.c === TCH[0]) && /已有角色/.test(logs(t)));
 
-    /* T-05 ウォームアップ（解除行動済み）：不带 slot，由服务端按 fromSlot 归位 */
+    /* T-05 唤醒（解除已行动）：不带 slot，由服务端按 fromSlot 归位 */
     t = await O1([{ op: 'move', ids: [TID[TCH[0]]], zone: 'field' }]);
     const b1 = fl(t).find(c => c.c === TCH[0]);
     const b2 = fl(t).find(c => c.c === TIT[0]);
-    chk('T-05', 'ウォームアップ（不带 slot）→ 按 fromSlot 归位到 G，r=0、fromSlot 清除、道具跟回',
-      `角色回 G 且 r=0/无 fromSlot；道具同回 G 且 host 不变；行動済み区清空`,
+    chk('T-05', '唤醒（不带 slot）→ 按 fromSlot 归位到 G，r=0、fromSlot 清除、道具跟回',
+      `角色回 G 且 r=0/无 fromSlot；道具同回 G 且 host 不变；已行动区清空`,
       `角色=${JSON.stringify(b1)}；道具=${JSON.stringify(b2)}；tapped=${JSON.stringify(tp(t).map(c => c.c))}`,
       !!b1 && b1.slot === 'G' && b1.r === 0 && b1.fromSlot === undefined
       && !!b2 && b2.slot === 'G' && b2.host === TID[TCH[0]] && b2.r === 0 && b2.fromSlot === undefined
       && tp(t).length === 0);
 
-    /* T-06 v1.2（S1）：非角色卡进横置区 = 卡效造成的「横向き」，不再破棄
-       规则 144-145 横向き 的主语是「カード」（任意卡）；2228 更是把墓地里的角色横着放。
+    /* T-06 v1.2（S1）：非角色卡进横置区 = 卡效造成的「横置」，不再破棄
+       规则 144-145 横置 的主语是「カード」（任意卡）；2228 更是把墓地里的角色横着放。
        旧实现「只有角色才能进横置区、其它一律破棄」会白白吃掉被卡效横出去的道具/场地/事件卡。 */
     t = await O1([{ op: 'move', ids: [TID[TAR[0]]], zone: 'tapped' }]);
     const tar6 = tp(t).find(c => c.c === TAR[0]);
-    chk('T-06', '非角色卡进横置区 → 保留为「横向き」（不再破棄，规则 144-145 / 2228）',
-      `${TAR[0]} 留在 tapped（layer=area、r=1、无 fromSlot）、不进墓地，日志含「横向き」且不含「行動済み」`,
+    chk('T-06', '非角色卡进横置区 → 保留为「横置」（不再破棄，规则 144-145 / 2228）',
+      `${TAR[0]} 留在 tapped（layer=area、r=1、无 fromSlot）、不进墓地，日志含「横置」且不含「已行动」`,
       `tapped=${JSON.stringify(tar6)}；trash=${JSON.stringify(tr(t).map(c => c.c))}；日志=${logs(t)}`,
       !!tar6 && tar6.layer === 'area' && tar6.r === 1 && tar6.fromSlot === undefined
-      && !tr(t).find(c => c.c === TAR[0]) && /横向き/.test(logs(t)) && !/行动済み|行動済み/.test(logs(t).split('横向き')[1] || ''),
-      '行動済み 只属于场上的角色（0229 499-506）；横向き 是任意卡的通用摆放状态，两者不能混为一谈');
+      && !tr(t).find(c => c.c === TAR[0]) && /横置/.test(logs(t)) && !/行动済み|已行动/.test(logs(t).split('横置')[1] || ''),
+      '已行动 只属于场上的角色（0229 499-506）；横置 是任意卡的通用摆放状态，两者不能混为一谈');
 
-    /* T-07 sanitize 覆盖 tapped + undo 还原行動済み状态 */
+    /* T-07 sanitize 覆盖 tapped + undo 还原已行动状态 */
     t = await O1([{ op: 'move', ids: [TID[TCH[0]]], zone: 'tapped' }]);
     const v2 = await V2();
     const seenT = (v2.zones['1'].tapped || []).find(c => c.c === TCH[0]);
     const snapT = JSON.stringify(tp(t).map(c => ({ i: c.i, c: c.c, slot: c.slot, layer: c.layer, host: c.host, fromSlot: c.fromSlot, r: c.r })));
-    const nTappedBefore = tp(t).length;      // v1.2 起横置区还可能留着横向き的场地卡，别写死 2
-    t = await O1([{ op: 'move', ids: [TID[TCH[0]]], zone: 'trash' }]);   // 从行動済み区破坏掉
+    const nTappedBefore = tp(t).length;      // v1.2 起横置区还可能留着横置的场地卡，别写死 2
+    t = await O1([{ op: 'move', ids: [TID[TCH[0]]], zone: 'trash' }]);   // 从已行动区破坏掉
     t = await O1([{ op: 'undo' }]);
     const backT = JSON.stringify(tp(t).map(c => ({ i: c.i, c: c.c, slot: c.slot, layer: c.layer, host: c.host, fromSlot: c.fromSlot, r: c.r })));
-    chk('T-07', 'sanitize 覆盖 tapped（对端可见）+ undo 后行動済み状态完全还原',
+    chk('T-07', 'sanitize 覆盖 tapped（对端可见）+ undo 后已行动状态完全还原',
       `P2 视角能读到 tapped 里的卡号与 fromSlot；撤销「破坏」后 tapped 逐字段还原`,
       `P2 见=${JSON.stringify(seenT)}；还原一致=${backT === snapT}（${backT}）`,
       !!seenT && seenT.c === TCH[0] && seenT.fromSlot === 'G' && backT === snapT && tp(t).length === nTappedBefore);
 
-    /* ── T-08 / T-09：v1.2 S1 语义分离 + S4 ウォームアップ「同一角色不能两次」（规则 997）── */
-    // 先把这一格清空，避免前面的残留状态干扰（warmup 名单是本回合累计的）
+    /* ── T-08 / T-09：v1.2 S1 语义分离 + S4 唤醒「同一角色不能两次」（规则 997）── */
+    // 先把这一格清空，避免前面的残留状态干扰（wakeup 名单是本回合累计的）
     t = await O1([{ op: 'turnEnd' }]);
     const nonChar = tp(t).find(c => c.layer === 'area') || tp(t).find(c => c.layer !== 'char');
-    chk('T-08', '横置区两类卡语义分离：角色有 fromSlot（行動済み），其它层只有横向き',
+    chk('T-08', '横置区两类卡语义分离：角色有 fromSlot（已行动），其它层只有横置',
       '角色 fromSlot 落在 G..L；非角色卡的 fromSlot 必须是 undefined（前端据此只给「横」角标、不给归位菜单）',
       `角色=${JSON.stringify(tp(t).find(c => c.layer === 'char'))}；非角色=${JSON.stringify(nonChar)}`,
       /^[G-L]$/.test(String((tp(t).find(c => c.layer === 'char') || {}).fromSlot || ''))
       && !!nonChar && nonChar.fromSlot === undefined && nonChar.r === 1,
-      '反推「卡横着就是行動済み」是错的：卡效横出去的卡（2228）不产生行動済み');
+      '反推「卡横着就是已行动」是错的：卡效横出去的卡（2228）不产生已行动');
 
-    // 第一次归位（记录进 warmup）→ 再横置 → 第二次归位必须被拒
+    // 第一次归位（记录进 wakeup）→ 再横置 → 第二次归位必须被拒
     const revPre = t.rev;
     t = await O1([{ op: 'move', ids: [TID[TCH[0]]], zone: 'tapped' }]);
-    t = await O1([{ op: 'move', ids: [TID[TCH[0]]], zone: 'field' }]);          // 第 1 次ウォームアップ
+    t = await O1([{ op: 'move', ids: [TID[TCH[0]]], zone: 'field' }]);          // 第 1 次唤醒
     const warm1 = !!fl(t).find(c => c.c === TCH[0] && c.slot === 'G');
     t = await O1([{ op: 'move', ids: [TID[TCH[0]]], zone: 'tapped' }]);
     const revB = t.rev;
     const blocked = await O1([{ op: 'move', ids: [TID[TCH[0]]], zone: 'field' }]);   // 第 2 次 → 应被拒
     const warns = (blocked.secret && blocked.secret.warn) || [];
-    chk('T-09', '同一角色在一次ウォームアップ中不能归位两次（规则 997）',
+    chk('T-09', '同一角色在一次唤醒中不能归位两次（规则 997）',
       '第 2 次归位被拒：rev 不变、卡仍在横置区、返回 secret.warn 指明 997',
       `第1次归位=${warm1}；rev ${revB}→${blocked.rev}；卡仍在 tapped=${!!tp(blocked).find(c => c.c === TCH[0])}；warn=${JSON.stringify(warns)}`,
       warm1 && blocked.rev === revB && !!tp(blocked).find(c => c.c === TCH[0])
       && warns.some(v => v.op === 'move' && Array.isArray(v.ids) && v.ids.includes(TID[TCH[0]]) && /997/.test(v.msg || '')),
-      '997：「１回のウォームアップで同じキャラを２回指定することはできません」');
+      '997：「１回の抽牌で同じキャラを２回指定することはできません」');
 
     const afterEnd = await O1([{ op: 'turnEnd' }]);
     const okEnd = await O1([{ op: 'move', ids: [TID[TCH[0]]], zone: 'field' }]);
-    chk('T-10', 'turnEnd 重置ウォームアップ计数后，同一角色可再次归位',
+    // v1.3 P0-1 术语更正：turnEnd 日志现在是「回合结束，**唤醒**计数重置」。
+    // 唤醒（990/994/997）= 已行动→未行动（归位）；抽牌（1002/1005）= 抽 2 张，是两个手順。
+    // 判定条件本身（turnEnd 后同一张卡能再次归位、回到原格、r=0）一字未动，只同步术语。
+    chk('T-10', 'turnEnd 重置唤醒计数后，同一角色可再次归位',
       'turnEnd 写日志；之后同一张卡归位成功（回到 G、r=0）',
       `turnEnd 日志=${logs(afterEnd, 1)}；归位后=${JSON.stringify(fl(okEnd).find(c => c.c === TCH[0]))}`,
-      /ウォームアップ/.test(logs(afterEnd, 1))
+      /唤醒/.test(logs(afterEnd, 1))
       && !!fl(okEnd).find(c => c.c === TCH[0] && c.slot === 'G' && c.r === 0),
       '只清自己座位：替对手清等于帮他违规多摇一次');
     void revPre;
   }
 
   /* ---------- V. v1.2 横置区通用化（S1）+ turnEnd 座位隔离（S4） ----------
-     编号另起 V 段而不是续在 T 段后面：T-01~T-10 是 v1.1 的「独立行動済み区」整体验收，
+     编号另起 V 段而不是续在 T 段后面：T-01~T-10 是 v1.1 的「独立已行动区」整体验收，
      V 段是 v1.2 才落地的语义分离与回合隔离，分开编号才能一眼看出是哪一轮的需求在红。 */
   section('V · v1.2 横置区通用化与 turnEnd 座位隔离（真实 HTTP 双座位）');
   {
@@ -1453,24 +1542,24 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     v = await O1([{ op: 'move', ids: [VID[VCH]], zone: 'field', slot: 'G' }]);
     v = await O1([{ op: 'move', ids: [VID[VIT]], zone: 'field', slot: 'G' }]);
 
-    /* V-01 非角色卡进横置区 = 仅横向き（T-06 已覆盖 area，这里补 item 与 other） */
+    /* V-01 非角色卡进横置区 = 仅横置（T-06 已覆盖 area，这里补 item 与 other） */
     v = await O1([{ op: 'move', ids: [VID[VIT]], zone: 'tapped' }]);
     const vIt = tp(v).find(c => c.c === VIT);
     const lgIt = logs(v, 2);                       // 日志要当场取：下一次 move 会把它挤出尾部
     v = await O1([{ op: 'move', ids: [VID[VEV]], zone: 'tapped' }]);
     const vEv = tp(v).find(c => c.c === VEV);
     const lgEv = logs(v, 2);
-    chk('V-01', '非角色卡进横置区（item / other）→ 保留为「横向き」，不破棄、无 fromSlot',
+    chk('V-01', '非角色卡进横置区（item / other）→ 保留为「横置」，不破棄、无 fromSlot',
       `道具 ${VIT} 与事件 ${VEV} 都留在 tapped（layer 分别为 item/other、r=1、fromSlot=undefined）`
-      + '、都不进墓地；两条日志都含「横向き」且都不含「行動済み」',
+      + '、都不进墓地；两条日志都含「横置」且都不含「已行动」',
       `道具=${JSON.stringify(vIt)}；事件=${JSON.stringify(vEv)}；`
       + `trash=${JSON.stringify(tr(v).map(c => c.c))}；日志(道具)=${lgIt}；日志(事件)=${lgEv}`,
       !!vIt && vIt.layer === 'item' && vIt.r === 1 && vIt.fromSlot === undefined
       && !!vEv && vEv.layer === 'other' && vEv.r === 1 && vEv.fromSlot === undefined
       && !tr(v).find(c => c.c === VIT) && !tr(v).find(c => c.c === VEV)
-      && /横向き/.test(lgIt) && !/行动済み|行動済み/.test(lgIt)
-      && /横向き/.test(lgEv) && !/行动済み|行動済み/.test(lgEv),
-      'T-06 只测了 area；三类非角色层（area/item/other）都必须只是横向き —— 旧实现「非角色一律破棄」会吃掉卡效横出去的道具与事件卡（规则 144-145 / 2228）');
+      && /横置/.test(lgIt) && !/行动済み|已行动/.test(lgIt)
+      && /横置/.test(lgEv) && !/行动済み|已行动/.test(lgEv),
+      'T-06 只测了 area；三类非角色层（area/item/other）都必须只是横置 —— 旧实现「非角色一律破棄」会吃掉卡效横出去的道具与事件卡（规则 144-145 / 2228）');
 
     /* V-02 横置区里的非角色卡（拿不出 fromSlot）仍能回到场上，不被当成非法卡破棄 */
     const trBeforeV2 = tr(v).length;
@@ -1484,10 +1573,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       !!itBack && itBack.layer === 'item' && !!itBack.slot && itBack.r === 0 && itBack.fromSlot === undefined
       && !!evBack && evBack.layer === 'other' && !!evBack.slot
       && tr(v).length === trBeforeV2 && !tp(v).some(c => c.c === VIT || c.c === VEV),
-      '「解除横向き」与「ウォームアップ归位」共用同一条 move → field；服务端若拿 fromSlot 当必填，'
+      '「解除横置」与「唤醒归位」共用同一条 move → field；服务端若拿 fromSlot 当必填，'
       + '没有来源格的卡就会被破棄 —— 卡效横出去的卡将再也回不了场');
 
-    /* V-03 turnEnd 只清自己座位：P1 结束后，P2 的ウォームアップ计数必须原封不动 */
+    /* V-03 turnEnd 只清自己座位：P1 结束后，P2 的唤醒计数必须原封不动 */
     const P2CH = 'CH-2002';
     let v2 = await O2([{ op: 'init', cards: [P2CH] }]);
     v2 = await O2([{ op: 'draw', n: 1 }]);
@@ -1526,19 +1615,342 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const p2Ok = await p2Back();
     const okP2Ok = !!fl(p2Ok, '2').find(c => c.c === P2CH && c.slot === 'G' && c.r === 0);
 
-    chk('V-03', 'turnEnd 只清自己座位：P1 结束后 P2 的ウォームアップ计数不受影响',
+    chk('V-03', 'turnEnd 只清自己座位：P1 结束后 P2 的唤醒计数不受影响',
       'P1 结束回合后自己可再次归位；P2 没结束回合，其第 2 次归位仍被拒（rev 不变、卡仍在横置区、warn 含 997）；'
       + 'P2 自己 turnEnd 后才解锁',
       `P1：第1次归位=${okP1First} → 第2次被拒=${okP1Blocked} → turnEnd 后归位=${okP1After}；`
       + `P2：第1次归位=${okP2First} → 第2次被拒=${okP2Blocked1} → P1 turnEnd 后仍被拒=${okP2Still}`
       + `（rev ${revP2Before}→${p2Still.rev}，warn=${JSON.stringify(p2Warn)}）→ P2 turnEnd 后归位=${okP2Ok}`,
       okP1First && okP1Blocked && okP1After && okP2First && okP2Blocked1 && okP2Still && okP2Ok,
-      'turnEnd 若清双方名单，等于替对手违规多摇一次ウォームアップ（规则 997 的「同一次不能两次」会被绕过）；'
+      'turnEnd 若清双方名单，等于替对手违规多摇一次唤醒（规则 997 的「同一次不能两次」会被绕过）；'
       + '反过来若连自己都不清，玩家将永远摇不醒第二张');
   }
 
-  /* ---------- L. v1.0 布局 / 行動済み / 旧房间兼容 ---------- */
-  section('L · v1.0 布局、行動済み与旧房间兼容');
+  /* ---------- W. v1.3：术语更正 / 抽牌 / [T] 代償 / 回合流程 / 旧房间兼容 / sanitize ----------
+     另起 W 段而不是续在 V 段后面：V 段是 v1.2 的横置区语义分离，
+     W 段全部是 v1.3 才落地的需求（P0-1 术语更正 + P1 回合流程 + P1-B 代償 + 旧房间兼容），
+     分开编号才能一眼看出是哪一轮的需求在红。 */
+  section('W · v1.3 术语、抽牌抽牌、[T] 代償与回合流程（真实 HTTP + 源码扫描）');
+  {
+    /* ── W-01 术语：源码级双向扫描 ────────────────────────────── */
+    {
+      const apiSrc = fs.readFileSync(path.join(ROOT, 'server', 'api.php'), 'utf8');
+      const { lits, exprs } = phpUserVisibleStrings(apiSrc);
+      const BACK = /归位|未行动に戻す|已行动→未行动/;
+      const badWarm = Array.from(new Set(lits.concat(exprs).filter(s => BACK.test(s) && s.includes('抽牌'))));
+      const wakeBack = lits.filter(s => BACK.test(s) && s.includes('唤醒'));
+      const drawWarm = exprs.filter(s => s.includes('抽牌') && /抽|抽牌/.test(s));
+      chk('W-01', 'P0-1 术语更正（源码级双向扫描）：归位只写唤醒，抽牌只写抽牌',
+        'api.php 的用户可见文案池（addLog 实参 + secret.warn 的 msg）里：'
+        + '① 讲「归位 / 未行动に戻す」的文案一律不得出现「抽牌」；'
+        + '② 至少有一条归位文案写的是「唤醒」；'
+        + '③ 至少有一条抽牌文案写的是「抽牌」，且抽牌文案不混讲归位',
+        `文案池 ${lits.length} 条字面量 / ${exprs.length} 条整句；①违规=${JSON.stringify(badWarm)}；`
+        + `②归位用唤醒 ${wakeBack.length} 条${wakeBack.length ? '（如 ' + JSON.stringify(wakeBack[0]) + '）' : ''}；`
+        + `③抽牌用抽牌=${JSON.stringify(drawWarm)}`,
+        lits.length > 0 && exprs.length > 0 && badWarm.length === 0 && wakeBack.length >= 1
+        && drawWarm.length >= 1 && drawWarm.every(s => !BACK.test(s)),
+        '只查「抽牌日志含抽牌」是恒真的废断言（那条一直是对的）；'
+        + '反方向「归位文案不得再写抽牌」才是本轮要守的 —— v1.2 出事正是把两者叫反了，'
+        + '而 rotate 被拒时吐给玩家的那条 msg 最容易漏改（它只在特定分支才出现，跑测很难撞上）');
+    }
+
+    /* ── W-02 {op:'warmup'} 抽牌：普通 2 / 先攻第 1 回合 1 / 卡组不足如实报 ── */
+    {
+      const rmW = await mkRoom('QA-warmup抽牌', '');
+      const jW = await srvPost('join', { player: 'P2w', room: rmW.room, pass: '' });
+      const RW = rmW.room, TW2 = jW.json.token;
+      const O1 = ops => op(RW, rmW.token, '', ops);
+      const O2 = ops => op(RW, TW2, '', ops);
+      const H = (st, p) => (st.zones[p || '1'].hand || []).length;
+      const D = (st, p) => (st.zones[p || '1'].deck || []).length;
+      const lg = st => ((st.log || []).slice(-1)[0] || {}).m || '';
+      const DECK10 = ['CH-4001', 'CH-4002', 'CH-4003', 'CH-4004', 'CH-4005',
+        'CH-4006', 'CH-4007', 'CH-4008', 'CH-4009', 'CH-4010'];
+
+      let w2 = await O1([{ op: 'init', cards: DECK10 }]);
+      const h0 = H(w2);
+      w2 = await O1([{ op: 'warmup' }]);                 // first=0 → 非先攻 → 请求 2 张
+      const nNormal = H(w2) - h0, dNormal = D(w2), logNormal = lg(w2);
+
+      // 规则 1011：先攻プレイヤーの 1 回合目だけ 1 枚。先攻复用猜拳结果 $r['first']，turn.no 仍为 1
+      await O1([{ op: 'janken', choice: 1 }]);           // 石
+      const jk = await O2([{ op: 'janken', choice: 2 }]); // 剪 → P1 胜 → first='1'
+      const firstOK = !!jk && jk.first === '1';
+      const noOK = (jk.turn || {}).no === 1;
+      const h1 = H(w2);
+      w2 = await O1([{ op: 'warmup' }]);
+      const nFirst = H(w2) - h1, logFirst = lg(w2);
+
+      // 卡组不足：P2 把 5 张牌堆抽到只剩 1 张再 warmup（P2 非先攻 → 请求 2 张）
+      let w2b = await O2([{ op: 'init', cards: ['CH-5001', 'CH-5002', 'CH-5003', 'CH-5004', 'CH-5005'] }]);
+      w2b = await O2([{ op: 'draw', n: 4 }]);
+      const p2Deck = D(w2b, '2'), p2HandBefore = H(w2b, '2');
+      w2b = await O2([{ op: 'warmup' }]);
+      const nShort = H(w2b, '2') - p2HandBefore, p2DeckAfter = D(w2b, '2'), logShort = lg(w2b);
+
+      chk('W-02', '{op:"warmup"} 抽牌：普通回合 2 张 / 先攻第 1 回合 1 张（规则 1011）/ 卡组不足如实报实际张数',
+        'first=0 时抽 2（日志含「抽牌」+「抽 2 张」）；'
+        + '猜拳定先攻且 turn.no=1 时抽 1（规则 1011）；'
+        + '牌堆只剩 1 张时实际只进手牌 1 张，且日志写明「实际 1 张」而非谎报抽了 2',
+        `普通：hand ${h0}→${H(w2)}（+${nNormal}）、deck=${dNormal}、日志=${JSON.stringify(logNormal)}；`
+        + `先攻首回合：first=${jk && jk.first} turn.no=${(jk.turn || {}).no}、+${nFirst}、日志=${JSON.stringify(logFirst)}；`
+        + `不足：P2 deck ${p2Deck}→${p2DeckAfter}、hand ${p2HandBefore}→${H(w2b, '2')}（+${nShort}）、日志=${JSON.stringify(logShort)}`,
+        nNormal === 2 && dNormal === 8 && /抽牌/.test(logNormal) && /抽 2 张/.test(logNormal)
+        && firstOK && noOK && nFirst === 1 && /抽 1 张/.test(logFirst)
+        && p2Deck === 1 && nShort === 1 && p2DeckAfter === 0 && /实际 1 张/.test(logShort),
+        '抽牌数是官方明文（1005 = 2 枚 / 1011 = 先攻 1 回合目 1 枚）；'
+        + '卡组不足却一律写「抽 2 张」会让玩家以为真的进了两张 —— 与 case draw 同款的「如实记录」铁律');
+    }
+
+    /* ── W-03 {op:'pay'} 成功路径（规则 1282-1296）────────────── */
+    {
+      const rmP = await mkRoom('QA-pay代償', '');
+      let p3 = await op(rmP.room, rmP.token, '', [{ op: 'init', cards: ['CH-6001', 'IT-6001', 'AR-6001'] }]);
+      p3 = await op(rmP.room, rmP.token, '', [{ op: 'draw', n: 3 }]);
+      const ID = {};
+      for (const c of p3.zones['1'].hand) ID[c.c] = c.i;
+      await op(rmP.room, rmP.token, '', [{ op: 'move', ids: [ID['CH-6001']], zone: 'field', slot: 'G' }]);
+      p3 = await op(rmP.room, rmP.token, '', [{ op: 'move', ids: [ID['IT-6001']], zone: 'field', slot: 'G' }]);
+      const revBefore = p3.rev;
+      p3 = await op(rmP.room, rmP.token, '', [{ op: 'pay', ids: [ID['CH-6001']] }]);
+      const tp3 = p3.zones['1'].tapped || [], fl3 = p3.zones['1'].field || [];
+      const ch3 = tp3.find(c => c.c === 'CH-6001');
+      const it3 = tp3.find(c => c.c === 'IT-6001');
+      const log3 = ((p3.log || []).slice(-1)[0] || {}).m || '';
+      chk('W-03', '{op:"pay"} 成功：未行动角色 → 已行动（fromSlot 记录原格、r=1、道具连带搬运）',
+        '角色进 tapped：slot="tapped"、fromSlot="G"、r=1、layer="char"、f=true，且 field 里已无它；'
+        + '身上的道具跟着一起横置（host 不变、r=1、无 fromSlot）；日志同时含「支付 [T]」与「已行动」',
+        `角色=${JSON.stringify(ch3)}；道具=${JSON.stringify(it3)}；field=${JSON.stringify(fl3.map(c => c.c))}；`
+        + `rev ${revBefore}→${p3.rev}；日志=${JSON.stringify(log3)}`,
+        !!ch3 && ch3.slot === 'tapped' && ch3.fromSlot === 'G' && ch3.r === 1 && ch3.layer === 'char' && ch3.f === true
+        && !fl3.some(c => c.c === 'CH-6001')
+        && !!it3 && it3.host === ID['CH-6001'] && it3.r === 1 && it3.fromSlot === undefined
+        && p3.rev > revBefore
+        && /支付 \[T\]/.test(log3) && /已行动/.test(log3),
+        '1292「未行动のキャラ１体を已行动状態にします」：fromSlot 决定之后能否唤醒归位，'
+        + '丢了它就是「永远回不了场的已行动」；道具不跟着走则违反 0229 513 的连动');
+    }
+
+    /* ── W-04 {op:'pay'} 四条前置校验各自被拒（rev 不变 + msg 含 1289 + 状态未变）── */
+    {
+      const rm4 = await mkRoom('QA-pay校验', '');
+      const j4 = await srvPost('join', { player: 'P2pay', room: rm4.room, pass: '' });
+      const R4 = rm4.room, T42 = j4.json.token;
+      const O1 = ops => op(R4, rm4.token, '', ops);
+      const O2 = ops => op(R4, T42, '', ops);
+      let s4 = await O1([{ op: 'init', cards: ['CH-7001', 'CH-7002', 'IT-7001', 'AR-7001'] }]);
+      s4 = await O1([{ op: 'draw', n: 4 }]);
+      const ID = {};
+      for (const c of s4.zones['1'].hand) ID[c.c] = c.i;
+      await O1([{ op: 'move', ids: [ID['CH-7001']], zone: 'field', slot: 'G' }]);
+      await O1([{ op: 'move', ids: [ID['CH-7002']], zone: 'field', slot: 'I' }]);
+      await O1([{ op: 'move', ids: [ID['IT-7001']], zone: 'field', slot: 'I' }]);   // 挂在 CH-7002 上
+      await O1([{ op: 'move', ids: [ID['AR-7001']], zone: 'field', slot: 'H' }]);
+      await O1([{ op: 'pay', ids: [ID['CH-7001']] }]);   // CH-7001 付掉 → 进横置区（供 ② 用；道具跟走但挂在 CH-7002 上）
+      let s42 = await O2([{ op: 'init', cards: ['CH-8001'] }]);
+      s42 = await O2([{ op: 'draw', n: 1 }]);
+      const oppId = (s42.zones['2'].hand || [])[0].i;
+      await O2([{ op: 'move', ids: [oppId], zone: 'field', slot: 'G' }]);            // 供 ① 用
+
+      const snap = st => JSON.stringify({
+        f: (st.zones['1'].field || []).map(c => [c.i, c.slot, c.r, c.layer]),
+        t: (st.zones['1'].tapped || []).map(c => [c.i, c.r, c.fromSlot]),
+        o: (st.zones['2'].field || []).map(c => [c.i, c.slot, c.r]),
+      });
+      const probe = async (label, ids) => {
+        const b = await state(R4, rm4.token, '');
+        const r = await O1([{ op: 'pay', ids }]);
+        const warns = ((r.secret || {}).warn) || [];
+        return {
+          label, revSame: r.rev === b.rev, stateSame: snap(r) === snap(b),
+          hit1289: warns.some(w => w.op === 'pay' && /1289/.test(w.msg || '')),
+          msgs: warns.map(w => (w.msg || '').slice(0, 60)),
+        };
+      };
+      const c1 = await probe('①对手的卡', [oppId]);
+      const c2 = await probe('②已在横置区', [ID['CH-7001']]);
+      const c3 = await probe('③非角色-area', [ID['AR-7001']]);
+      const c3b = await probe('③非角色-item', [ID['IT-7001']]);
+      const c4 = await probe('④不存在/脏 id', [999999]);
+      const all = [c1, c2, c3, c3b, c4];
+      const fmt = a => a.map(x => `${x.label}:rev不动=${x.revSame}/状态不变=${x.stateSame}/含1289=${x.hit1289}`).join('；');
+      chk('W-04', '{op:"pay"} 四条前置校验：对手卡 / 已行动 / 非角色 / 脏 id 各自被拒',
+        '①对手场上角色 ②已在横置区(1289) ③非角色(area 与 item 各一条) ④不存在的 id —— '
+        + '每一条都必须：rev 不变 + 桌面状态逐字段不变 + secret.warn 的 msg 含「1289」',
+        `${fmt(all)}；msg=${JSON.stringify(all.map(x => x.msgs))}`,
+        all.length === 5 && all.every(x => x.revSame && x.stateSame && x.hit1289),
+        '四条被拒路径共用同一个 warn 前缀（规则 1286/1289），但**分流点不同**：'
+        + '若某条没被挡住（例如把对手的卡按成已行动），对手会直接失去攻击与能力使用资格 —— 是能让人输掉的状态变更');
+    }
+
+    /* ── W-05 phaseNext / turnPass ─────────────────────────────── */
+    {
+      const rm5 = await mkRoom('QA-回合流程', '');
+      const j5 = await srvPost('join', { player: 'P2turn', room: rm5.room, pass: '' });
+      const R5 = rm5.room, T52 = j5.json.token;
+      const O1 = ops => op(R5, rm5.token, '', ops);
+      const O2 = ops => op(R5, T52, '', ops);
+      const TP = st => st.turn || {};
+      let s5 = await O1([{ op: 'init', cards: ['CH-9001'] }]);
+      s5 = await O1([{ op: 'draw', n: 1 }]);
+      const cid5 = (s5.zones['1'].hand || [])[0].i;
+      await O1([{ op: 'move', ids: [cid5], zone: 'field', slot: 'G' }]);
+
+      const p0 = TP(await state(R5, rm5.token, '')).phase;
+      const p1 = TP(await O1([{ op: 'phaseNext' }])).phase;
+      const a2 = await O1([{ op: 'phaseNext' }]);
+      const p2 = TP(a2).phase;
+      const revEnd = a2.rev;
+      const a3 = await O1([{ op: 'phaseNext' }]);                  // end 之后再点 → 被拒
+      const w3 = ((a3.secret || {}).warn) || [];
+      const endBlocked = a3.rev === revEnd && TP(a3).phase === 'end'
+        && w3.some(x => x.op === 'phaseNext' && /结束阶段/.test(x.msg || ''));
+
+      const revNtp = a3.rev;
+      const ntp = await O2([{ op: 'turnPass' }]);                  // 非 TP 交棒 → 被拒
+      const wN = ((ntp.secret || {}).warn) || [];
+      const ntpBlocked = ntp.rev === revNtp && TP(ntp).tp === '1' && TP(ntp).no === 1
+        && wN.some(x => x.op === 'turnPass' && /只有 TP 能交棒/.test(x.msg || ''));
+
+      // wakeup 名单清空：先造出「自己已经不能再二次归位」→ turnPass →「又能归位了」
+      await O1([{ op: 'move', ids: [cid5], zone: 'tapped' }]);
+      const back1 = await O1([{ op: 'move', ids: [cid5], zone: 'field' }]);
+      const wake1 = !!(back1.zones['1'].field || []).find(c => c.i === cid5 && c.slot === 'G' && c.r === 0);
+      await O1([{ op: 'move', ids: [cid5], zone: 'tapped' }]);
+      const revPre = (await state(R5, rm5.token, '')).rev;
+      const back2 = await O1([{ op: 'move', ids: [cid5], zone: 'field' }]);   // 第 2 次 → 997 拒
+      const wake2Blocked = back2.rev === revPre && !!(back2.zones['1'].tapped || []).find(c => c.i === cid5);
+
+      const beforePass = await state(R5, rm5.token, '');
+      const passed = await O1([{ op: 'turnPass' }]);
+      const tA = TP(passed);
+      const back3 = await O1([{ op: 'move', ids: [cid5], zone: 'field' }]);
+      const wake3 = !!(back3.zones['1'].field || []).find(c => c.i === cid5 && c.slot === 'G' && c.r === 0);
+
+      chk('W-05', 'phaseNext 推进 start→main→end（end 后再点被拒）；turnPass 只 TP 可用且 no++/tp 切换/phase 回 start/wakeup 清空',
+        'phaseNext 三次调用后停在 end，第 4 次被拒（rev 不变、phase 仍为 end、warn 提结束阶段）；'
+        + 'NTP 发起 turnPass 被拒（rev 不变、tp/no 不动、warn 提「只有 TP 能交棒」）；'
+        + 'TP 交棒后 turn.no 比交棒前 +1、tp 切给对手、phase 回 start；'
+        + '并用「第 1 次归位成功 → 第 2 次被拒 → 交棒后又成功」间接验证 wakeup 名单确实被清空',
+        `phase ${p0}→${p1}→${p2}→（再点）${TP(a3).phase}；end再点被拒=${endBlocked}（rev ${revEnd}→${a3.rev}）；`
+        + `NTP交棒被拒=${ntpBlocked}（rev ${revNtp}→${ntp.rev}）；`
+        + `交棒前 turn=${JSON.stringify(TP(beforePass))} → 交棒后 turn=${JSON.stringify(tA)}；`
+        + `归位：第1次=${wake1}、第2次被拒=${wake2Blocked}、交棒后=${wake3}`,
+        p0 === 'start' && p1 === 'main' && p2 === 'end' && endBlocked && ntpBlocked
+        && tA.no === TP(beforePass).no + 1 && tA.tp === '2' && tA.phase === 'start'
+        && wake1 && wake2Blocked && wake3,
+        '「下一阶段」越界推进会造出官方不存在的第四阶段；让 NTP 也能交棒等于允许对手在自己回合里强行推进回合；'
+        + '交棒不清 wakeup 名单则新回合第一张角色会被 997 误拒');
+    }
+
+    /* ── W-06 旧房间兼容（turn 键缺失 + 老键 warmup）───────────── */
+    {
+      const rm6 = await mkRoom('QA-v13旧房', '');
+      const f6 = path.join(ROOT, 'server', 'rooms', rm6.room + '.json');
+      let s6 = await op(rm6.room, rm6.token, '', [{ op: 'init', cards: ['CH-9501'] }]);
+      s6 = await op(rm6.room, rm6.token, '', [{ op: 'draw', n: 1 }]);
+      const cid6 = (s6.zones['1'].hand || [])[0].i;
+      await op(rm6.room, rm6.token, '', [{ op: 'move', ids: [cid6], zone: 'field', slot: 'G' }]);
+      await op(rm6.room, rm6.token, '', [{ op: 'move', ids: [cid6], zone: 'tapped' }]);
+      // 手工退化成 v1.2 落盘形状：没有 turn 键，名单用老键 'warmup'（且里面**已经有**这张卡）
+      const old = JSON.parse(fs.readFileSync(f6, 'utf8'));
+      delete old.turn;
+      delete old.wakeup;
+      old.warmup = { '1': [cid6], '2': [] };
+      fs.writeFileSync(f6, JSON.stringify(old), 'utf8');
+
+      const raw6 = await srvGetText('state', { room: rm6.room, token: rm6.token, pass: '', rev: 0 });
+      const v6 = raw6.json || {};
+      const turnLazy = JSON.stringify(v6.turn || null);
+      // 老键的值必须被读到：名单里已经有这张卡 → 第一次归位就该被 997 拒
+      const blocked1 = await op(rm6.room, rm6.token, '', [{ op: 'move', ids: [cid6], zone: 'field' }]);
+      const wB1 = ((blocked1.secret || {}).warn) || [];
+      const oldKeyRead = !!blocked1.zones['1'].tapped.find(c => c.i === cid6)
+        && wB1.some(x => x.op === 'move' && /997/.test(x.msg || ''));
+      // turnEnd 后归位成功 → 再横置 → 第二次归位仍被拒（计数没归零）
+      await op(rm6.room, rm6.token, '', [{ op: 'turnEnd' }]);
+      const ok1 = await op(rm6.room, rm6.token, '', [{ op: 'move', ids: [cid6], zone: 'field' }]);
+      const firstOK = !!(ok1.zones['1'].field || []).find(c => c.i === cid6 && c.slot === 'G' && c.r === 0);
+      await op(rm6.room, rm6.token, '', [{ op: 'move', ids: [cid6], zone: 'tapped' }]);
+      const revPre6 = (await state(rm6.room, rm6.token, '')).rev;
+      const blocked2 = await op(rm6.room, rm6.token, '', [{ op: 'move', ids: [cid6], zone: 'field' }]);
+      const wB2 = ((blocked2.secret || {}).warn) || [];
+      const secondBlocked = blocked2.rev === revPre6
+        && !!blocked2.zones['1'].tapped.find(c => c.i === cid6)
+        && wB2.some(x => x.op === 'move' && /997/.test(x.msg || ''));
+
+      chk('W-06', '旧房间兼容：turn 键缺失时懒补默认值，老键 warmup 的值被读入且归位计数不归零',
+        '① act=state 返回干净 JSON（无 Notice 污染）；'
+        + '② turn 被懒补成 {no:1,tp:"1",phase:"start"}；'
+        + '③ wakeup 与 warmup 都不下发（私密）；'
+        + '④ 老键 warmup 里已有的名单被读到（第一次归位即被 997 拒），turnEnd 后归位成功、再横置后第二次归位仍被拒',
+        `①clean=${cleanOK(raw6)}；②turn=${turnLazy}；`
+        + `③下发 wakeup=${Object.prototype.hasOwnProperty.call(v6, 'wakeup')} warmup=${Object.prototype.hasOwnProperty.call(v6, 'warmup')}；`
+        + `④老键读入=${oldKeyRead}（warn=${JSON.stringify(wB1.map(x => x.msg))}）；归位成功=${firstOK}；`
+        + `第二次被拒=${secondBlocked}（warn=${JSON.stringify(wB2.map(x => x.msg))}）`,
+        cleanOK(raw6) && turnLazy === JSON.stringify({ no: 1, tp: '1', phase: 'start' })
+        && !Object.prototype.hasOwnProperty.call(v6, 'wakeup')
+        && !Object.prototype.hasOwnProperty.call(v6, 'warmup')
+        && oldKeyRead && firstOK && secondBlocked,
+        '这是本轮最典型的静默失效区：老房间落盘的是旧键，只认新键的话「本回合已唤醒过谁」会**静默归零**，'
+        + '玩家能把同一角色违规连摇两次且不报错、不写日志；turn 键缺失则会在 act=state 直接 Notice 污染 JSON（观战/对手视角一起炸）');
+    }
+
+    /* ── W-07 handAdjust ─────────────────────────────────────── */
+    {
+      const rm7 = await mkRoom('QA-手牌调整', '');
+      const D7 = ['CH-A001', 'CH-A002', 'CH-A003', 'CH-A004', 'CH-A005',
+        'CH-A006', 'CH-A007', 'CH-A008', 'CH-A009', 'CH-A010'];
+      let s7 = await op(rm7.room, rm7.token, '', [{ op: 'init', cards: D7 }]);
+      s7 = await op(rm7.room, rm7.token, '', [{ op: 'draw', n: 10 }]);
+      const handB = (s7.zones['1'].hand || []).length, trashB = (s7.zones['1'].trash || []).length;
+      s7 = await op(rm7.room, rm7.token, '', [{ op: 'handAdjust' }]);
+      const handA = (s7.zones['1'].hand || []).length, trashA = (s7.zones['1'].trash || []).length;
+      const logA = ((s7.log || []).slice(-1)[0] || {}).m || '';
+      const s7b = await op(rm7.room, rm7.token, '', [{ op: 'handAdjust' }]);
+      const handC = (s7b.zones['1'].hand || []).length, trashC = (s7b.zones['1'].trash || []).length;
+      const logB = ((s7b.log || []).slice(-1)[0] || {}).m || '';
+      chk('W-07', '{op:"handAdjust"}：手牌 >7 弃置到 7（墓地增加对应张数）；≤7 时不动且日志报「无需弃置」',
+        '10 张手牌调整后手牌恰为 7、墓地 +3、日志写明「弃置 3 张」；'
+        + '再调整一次（已 ≤7）手牌与墓地张数都不变，日志写明「无需弃置」',
+        `调整前 hand=${handB}/trash=${trashB} → 调整后 hand=${handA}/trash=${trashA}，日志=${JSON.stringify(logA)}；`
+        + `再调整 hand=${handC}/trash=${trashC}，日志=${JSON.stringify(logB)}`,
+        handB === 10 && handA === 7 && trashA === trashB + 3 && /手牌调整/.test(logA) && /弃置 3 张/.test(logA)
+        && handC === 7 && trashC === trashA && /无需弃置/.test(logB),
+        '规则 1055-1060 手牌调整是 7 枚上限；弃置张数必须与墓地增量对得上（少一张 = 卡凭空消失，多一张 = 卡被复制）；'
+        + '无需调整时不写日志的话，玩家按了按钮没有任何反馈会以为按钮坏了');
+    }
+
+    /* ── W-08 sanitize 双向：turn 必须下发 / wakeup·warmup 必须不下发 ── */
+    {
+      const rm8 = await mkRoom('QA-sanitize方向', '');
+      const j8 = await srvPost('join', { player: 'P2san', room: rm8.room, pass: '' });
+      const rawOpp = await srvGetText('state', { room: rm8.room, token: j8.json.token, pass: '', rev: 0 });
+      const rawOwn = await srvGetText('state', { room: rm8.room, token: rm8.token, pass: '', rev: 0 });
+      const vO = rawOpp.json || {}, vM = rawOwn.json || {};
+      const diskTxt = fs.readFileSync(path.join(ROOT, 'server', 'rooms', rm8.room + '.json'), 'utf8');
+      // 非空性护栏：磁盘上确实存着 wakeup，才谈得上「被剔除」；否则下面的断言是恒真的废断言
+      const onDisk = /"wakeup"/.test(diskTxt);
+      const turnOK = st => !!st.turn && st.turn.no === 1 && st.turn.tp === '1' && st.turn.phase === 'start';
+      const noSecret = st => !Object.prototype.hasOwnProperty.call(st, 'wakeup')
+        && !Object.prototype.hasOwnProperty.call(st, 'warmup');
+      chk('W-08', 'sanitize 双向：turn 是公开信息必须下发，wakeup / warmup 是私密必须不下发',
+        '对手视角与本人视角的 state 都含 turn={no:1,tp:"1",phase:"start"}；'
+        + '两个视角都**不含** wakeup 键、也不含老键 warmup；响应原文里搜不到这两个词；'
+        + '非空性护栏：房间 JSON 磁盘原文里确实有 "wakeup"（证明是被剔除而不是压根没这个键）',
+        `对手视角 turn=${JSON.stringify(vO.turn)}；本人视角 turn=${JSON.stringify(vM.turn)}；`
+        + `无 wakeup=${noSecret(vO)}/${noSecret(vM)}；无 warmup=${!Object.prototype.hasOwnProperty.call(vO, 'warmup')}/${!Object.prototype.hasOwnProperty.call(vM, 'warmup')}；`
+        + `原文命中=${/wakeup|warmup/.test(rawOpp.txt)}；磁盘含 wakeup=${onDisk}`,
+        turnOK(vO) && turnOK(vM) && noSecret(vO) && noSecret(vM)
+        && !/wakeup|warmup/.test(rawOpp.txt) && !/wakeup|warmup/.test(rawOwn.txt) && onDisk,
+        'turn 若被误删，对手看不到「现在是谁的回合/什么阶段」，阶段条会整条收起（P1-A 的静默失效）；'
+        + '反过来 wakeup 名单若下发，等于白送对手「本回合我已摇醒过谁」这条情报');
+    }
+  }
+
+  /* ---------- L. v1.0 布局 / 已行动 / 旧房间兼容 ---------- */
+  section('L · v1.0 布局、已行动与旧房间兼容');
   {
     const zr = JSON.parse(w.eval('JSON.stringify(ZR)'));
     const d1 = zr['1'].deck, f1 = zr['1'].field, d2 = zr['2'].deck, f2 = zr['2'].field;
@@ -1563,8 +1975,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     chk('L-04', '双方六区矩形两两不重叠（含 hand/tapped）', '12 个矩形无正面积交叠，且每座位恰好只有六个合法区',
       `区键正确=${zoneKeysOK}；冲突=${clashes.join(',') || '无'}`, zoneKeysOK && clashes.length === 0);
 
-    // L-09 竖栏只剩「卡组 + 墓地 + 行動済み」：v1.1 起手牌/除外搬走，竖栏必须只剩这三个，
-    // 且 deck 与 trash 是「同 x 同宽的上下两格」——竖排两格才叫竖栏，横排会让竖栏变成两列、挤掉行動済み。
+    // L-09 竖栏只剩「卡组 + 墓地 + 已行动」：v1.1 起手牌/除外搬走，竖栏必须只剩这三个，
+    // 且 deck 与 trash 是「同 x 同宽的上下两格」——竖排两格才叫竖栏，横排会让竖栏变成两列、挤掉已行动。
     const colZones = ['deck', 'trash', 'tapped'];
     const colOut = {};
     for (const p of ['1', '2']) {
@@ -1577,12 +1989,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     // 纵向分离 = 一格的 bottom ≤ 另一格的 top（两座位上下顺序恰好相反，故允许任一方向）
     const vertSep = ['1', '2'].every(p => zr[p].deck[1] + zr[p].deck[3] <= zr[p].trash[1]
       || zr[p].trash[1] + zr[p].trash[3] <= zr[p].deck[1]);
-    chk('L-09', '竖栏只剩「卡组 + 墓地 + 行動済み」，deck/trash 为同宽上下两格',
+    chk('L-09', '竖栏只剩「卡组 + 墓地 + 已行动」，deck/trash 为同宽上下两格',
       '1P 三区 x > field 右边界；2P 三区 x+w < field.x；deck 与 trash 同 x 同宽、deck.h === trash.h 且纵向分离',
       `1P竖栏=${colOut['1'].join(',') || '无'}（field右界=${f1[0] + f1[2]}）；2P竖栏=${colOut['2'].join(',') || '无'}（field.x=${f2[0]}）；`
       + `同x同宽=${sameCol}；等高=${sameH}（1P ${zr['1'].deck[3]}/${zr['1'].trash[3]}，2P ${zr['2'].deck[3]}/${zr['2'].trash[3]}）；纵向分离=${vertSep}`,
       colOutOK && sameCol && sameH && vertSep,
-      '行動済み是「已行动/被卡效横出去的卡」的独立暂存区（规则 499-506），不是场地的一部分，必须留在竖栏里');
+      '已行动是「已行动/被卡效横出去的卡」的独立暂存区（规则 499-506），不是场地的一部分，必须留在竖栏里');
 
     // L-10 手牌/除外搬到原本留空的对称空角：1P→左下空角，2P→右上空角
     const cornerOK = p => ['hand', 'exile'].every(zn => {
@@ -1617,7 +2029,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     sl = await op(rmL.room, rmL.token, '', [{ op: 'move', ids: [cid], zone: 'field', slot: 'G' }]);
     sl = await op(rmL.room, rmL.token, '', [{ op: 'move', ids: [cid], zone: 'tapped' }]);
     const done = sl.zones['1'].tapped.find(c => c.i === cid);
-    chk('L-06', '未行動角色 move→tapped 成功', '卡离开 field，进入 tapped 且 fromSlot=G、r=1',
+    chk('L-06', '未行动角色 move→tapped 成功', '卡离开 field，进入 tapped 且 fromSlot=G、r=1',
       `field含卡=${sl.zones['1'].field.some(c => c.i === cid)}；tapped=${JSON.stringify(done)}`,
       !!done && !sl.zones['1'].field.some(c => c.i === cid) && done.fromSlot === 'G' && done.slot === 'tapped' && done.r === 1);
 
@@ -1625,14 +2037,14 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const rejected = await op(rmL.room, rmL.token, '', [{ op: 'rotate', ids: [cid] }]);
     const afterRotate = rejected.zones['1'].tapped.find(c => c.i === cid);
     const warns = (rejected.secret && rejected.secret.warn) || [];
-    chk('L-05', '行動済み区的卡执行 rotate 被拒绝', 'rev 不变、r 保持 1，并返回 secret.warn 指明 rotate 与实例 id',
+    chk('L-05', '已行动区的卡执行 rotate 被拒绝', 'rev 不变、r 保持 1，并返回 secret.warn 指明 rotate 与实例 id',
       `rev ${revBeforeRotate}→${rejected.rev}；r=${afterRotate && afterRotate.r}；warn=${JSON.stringify(warns)}`,
       rejected.rev === revBeforeRotate && !!afterRotate && afterRotate.r === 1
-      && warns.some(v => v.op === 'rotate' && Array.isArray(v.ids) && v.ids.includes(cid) && /行動済み/.test(v.msg || '')));
+      && warns.some(v => v.op === 'rotate' && Array.isArray(v.ids) && v.ids.includes(cid) && /已行动/.test(v.msg || '')));
 
     const warmed = await op(rmL.room, rmL.token, '', [{ op: 'move', ids: [cid], zone: 'field' }]);
     const back = warmed.zones['1'].field.find(c => c.i === cid);
-    chk('L-07', 'ウォームアップ（tapped→field）按 fromSlot 归位', '回到 G、r=0、fromSlot 清除，tapped 不再含该卡',
+    chk('L-07', '唤醒（tapped→field）按 fromSlot 归位', '回到 G、r=0、fromSlot 清除，tapped 不再含该卡',
       `field=${JSON.stringify(back)}；tapped=${JSON.stringify(warmed.zones['1'].tapped)}`,
       !!back && back.slot === 'G' && back.r === 0 && back.fromSlot === undefined
       && !warmed.zones['1'].tapped.some(c => c.i === cid));
@@ -1882,7 +2294,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     chk('D-01', '回归：桌面卡拖拽 handler 挂载', 'pointerdown/up 已绑定（代码+实测 attachDrag）',
       `桌面 .cardimg ${dragImgs.length} 个，均含拖拽画布`, dragImgs.length > 0);
     const rot = w.eval('(()=>{ S.zones["1"].field.push({i:9001,c:window.__c1,f:true,slot:"I",layer:"char",r:1}); renderTable(); const im=Array.from(document.querySelectorAll("#table .cardimg")).find(x=>x.dataset.cardid==="9001"); const b=document.querySelector(".badge-sideways"); return {rot:im.className, tf:im.style.transform, badge:b&&b.textContent}; })()');
-    chk('D-02', '回归：手动横向き（rotate 90° +「横」角标）', '卡图 rotated + rotate(90deg)，并有 badge-sideways「横」',
+    chk('D-02', '回归：手动横置（rotate 90° +「横」角标）', '卡图 rotated + rotate(90deg)，并有 badge-sideways「横」',
       `class=${rot.rot} transform=${rot.tf} 角标=${rot.badge}`,
       /rotated/.test(rot.rot) && /rotate\(90deg\)/.test(rot.tf) && rot.badge === '横');
     const fd = w.eval('(()=>{ const im=Array.from(document.querySelectorAll("#table .cardimg")).find(x=>x.classList.contains("facedown")); return {cls:im.className, src:im.getAttribute("src").slice(0,20)}; })()');

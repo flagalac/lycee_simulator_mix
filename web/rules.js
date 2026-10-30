@@ -26,7 +26,7 @@
   // 故 G/J 同列、H/K 同列、I/L 同列。两位玩家点对称，所以「我左列」正对「对方右列」。
   const COL_OF = { G: 0, H: 1, I: 2, J: 0, K: 1, L: 2 };
 
-  // ══ S2 · 同オーダー / 隣接 / 同列 判定 ══════════════════════════
+  // ══ S2 · 同序列 / 相邻 / 同列 判定 ══════════════════════════
   // 几何依据：rule/lycee_verture_rule_text_all.txt 635-687「配置例Ｂ」的 4 行 × 3 列
   //   ＡＢＣ 相手のＤＦ ／ ＤＥＦ 相手のＡＦ ／ ＧＨＩ 自分のＡＦ ／ ＪＫＬ 自分のＤＦ
   // 即：屏幕自上而下 = 相手DF / 相手AF / 自分AF / 自分DF，左右 3 列共用同一组「列」。
@@ -42,7 +42,7 @@
   //   场上卡 → c.slot
   //   横置区角色 → c.fromSlot 折算（规则上仍视为占有原格；app.js firstEmptySlotForMySeat
   //   判「格是否被占」用的也是同一条判据）
-  //   横置区里非角色的卡（仅横向き、无 fromSlot）→ null，不参与格位关系判定
+  //   横置区里非角色的卡（仅横置、无 fromSlot）→ null，不参与格位关系判定
   function fieldRefOf(f) {
     const c = f.c || {};
     if (f.zone === 'field') return knownSlot(c.slot) ? { seat: f.seat, slot: c.slot } : null;
@@ -63,9 +63,9 @@
     const col = COL_OF[slot], row = ROW_OF[slot], foe = foeSeat(seat);
     const mine = (r, c) => ({ seat, slot: SLOT_GRID[r][c] });
     const theirs = (r, c) => ({ seat: foe, slot: SLOT_GRID[r][2 - c] });   // 镜像：我的第 c 列对敌第 2-c 列
-    // 同オーダー（660-673）：持有者视角同一行的另两格（ABC/DEF/GHI/JKL 各为一行）
+    // 同序列（660-673）：持有者视角同一行的另两格（ABC/DEF/GHI/JKL 各为一行）
     for (const s of SLOT_GRID[row]) if (s !== slot) res.order.push({ seat, slot: s });
-    // 隣接（684-687「前後左右１マス」）：不含对角、不含自身。
+    // 相邻（684-687「前後左右１マス」）：不含对角、不含自身。
     //   左/右：同行相邻列（到边就没有）；AF 行的前方跨过中线到对方 AF 行，DF 行的后方是桌外。
     if (col > 0) res.adj.push(mine(row, col - 1));
     if (col < 2) res.adj.push(mine(row, col + 1));
@@ -115,10 +115,23 @@
       '<button id="ruleSort" class="rule-btn" hidden>整理</button>';
     const top = $('#topbar');
     if (top) top.appendChild(bar);
+    buildTurnBar(top);
     const chk = $('#ruleChk');
     if (chk) { chk.checked = enabled; chk.onchange = e => setEnabled(e.target.checked); }
     const sort = $('#ruleSort');
     if (sort) sort.onclick = doSort;
+  }
+
+  // P1-A 面包屑容器：只建一次（不随 700ms 重绘反复插入），靠 hidden + innerHTML 全量重写保持幂等。
+  // 刻意不打 data-rules-dom 标记：clearInjected(document) 会把它整个删掉，
+  // 而 clearAll 只是「隐藏」，两者语义不同 —— 容器必须常驻才能被下次 update 复用。
+  function buildTurnBar(top) {
+    if (!top || $('#turnBar')) return;
+    const tb = document.createElement('span');
+    tb.id = 'turnBar';
+    tb.className = 'turn-bar';
+    tb.hidden = true;
+    top.appendChild(tb);
   }
 
   function setEnabled(v) {
@@ -141,14 +154,26 @@
       if (d) d.hidden = true;
       if (s) s.hidden = true;
     }
+    clearTurnBar();
   }
   function hideRel() { const r = $('#ruleRel'); if (r) { r.hidden = true; r.innerHTML = ''; } }
+  // P1-A：关闭辅助 / 离开桌面时面包屑条整体收起并清空（不许残留任何注入内容）
+  function clearTurnBar() {
+    const tb = $('#turnBar');
+    if (!tb) return;
+    tb.hidden = true; tb.innerHTML = ''; turnBarKey = null;
+  }
 
   // 状态指纹：用于同一状态的重复触发早退（BLOCKER-1 附带）
   // 含 renderSeq —— 保证 renderTable 重建 DOM 后一定会重画角标（否则会被重渲染抹掉）
   function stateKey(S, seat) {
     const parts = [renderSeq, uiEpoch, dismissed.size, turnOverride || '-', seat,
       S.first || '-', (S.log || []).length];
+    // P1：回合/阶段只来自 S.turn，服务端改了它却没动任何卡时也必须重画面包屑
+    // （否则「交棒后阶段变了但界面没变」）。wakeup 是私密名单，只取长度避免指纹泄露信息。
+    parts.push('T:' + (S.turn ? `${S.turn.no || 0}|${S.turn.tp || '-'}|${S.turn.phase || '-'}` : '-'));
+    const wk = S.wakeup || {};
+    parts.push('W:' + ((wk['1'] || []).length) + ':' + ((wk['2'] || []).length));
     const zp = S.zones || {};
     for (const p of ['1', '2']) {
       const z = zp[p] || {};
@@ -190,6 +215,7 @@
       if (s) s.hidden = !isPlayer;
     }
     updateTurn(S);
+    updateTurnBar(S, seat, isPlayer);   // P1-A：回合・阶段面包屑（只认 S.turn，绝不猜）
     updateDeck(S, seat);
     updateAssist(S, seat);
   }
@@ -219,6 +245,100 @@
     el.onclick = () => { turnOverride = (cur === '1') ? '2' : '1'; touchUI(); update(true); };
   }
 
+  // ══ P1-A · 回合／フェイズ 面包屑条（规则 944-1065）══════════
+  // 事实来源只有 S.turn（冻结契约）。既有的 turnOverride（#ruleTurn「点此切换」，本地手动覆盖）
+  // 继续只喂老指示器；两者一旦冲突，**一律以 S.turn.tp 为准** —— 本条从不读 turnOverride，
+  // 也不从日志猜回合（猜错会把「下一阶段」发给错误的一方，比不显示更糟）。
+  function turnInfo(S) {
+    const t = S && S.turn;
+    if (!t || typeof t !== 'object') return null;
+    const tp = (t.tp === '1' || t.tp === '2') ? t.tp : null;
+    if (!tp) return null;
+    const no = Number(t.no);
+    return {
+      no: (no > 0 ? Math.floor(no) : 0),
+      tp,
+      phase: Object.prototype.hasOwnProperty.call(PHASE_ZH, t.phase) ? t.phase : null,
+    };
+  }
+
+  // 交棒权限：优先用 LyceeApp.canTurnPass（另一个代理 B 负责导出），
+  // 但它可能还没上线 / 抛错 / 返回非布尔 —— 任何一种都静默兜底到 S.turn.tp === me.seat，
+  // 绝不因为缺这个函数而报错或把按钮永久置灰。
+  function canTurnPass(S, seat) {
+    const fn = (window.LyceeApp && typeof window.LyceeApp.canTurnPass === 'function')
+      ? window.LyceeApp.canTurnPass : null;
+    if (fn) { try { const r = fn(); if (typeof r === 'boolean') return r; } catch (e) { /* 走兜底 */ } }
+    const t = turnInfo(S);
+    return !!(t && t.tp === seat);
+  }
+
+  function opSend(o) { const fn = lyceeOp(); if (fn) fn(o); }
+
+  let turnBarKey = null;    // 上次写入 #turnBar 的完整 HTML：内容未变就不重画（幂等且保焦点）
+  function updateTurnBar(S, seat, isPlayer) {
+    const tb = $('#turnBar');
+    if (!tb) return;
+    const t = turnInfo(S);
+    // 服务端还没下发 S.turn（旧房间 / 未开局）：不臆测、不注入，整条收起。
+    if (!t) { clearTurnBar(); return; }
+
+    const isTP = !!isPlayer && t.tp === seat;
+    const tpCls = isTP ? 'turn-tp' : 'turn-ntp';
+    const sideTxt = isPlayer ? (isTP ? '自己的回合' : '对手的回合') : '观战';
+    const phases = PHASES.map(p =>
+      `<span class="turn-phase${t.phase === p.k ? ' turn-phase-cur' : ''}" data-phase="${p.k}">${esc(p.zh)}</span>`
+    ).join('<span class="turn-arrow">→</span>');
+
+    // 待办提示（スタートフェーズの抽牌，強制）。只提示、绝不自动抽牌：点了才发 op。
+    let todo = '';
+    if (isTP && t.phase === 'start') {
+      const n = (t.no === 1 && S.first === seat) ? 1 : 2;   // 規則 1011：先攻の１回合目は1 张
+      todo =
+        `<span class="turn-todo" title="${esc(RULE_WARMUP + DISCLAIMER)}">` +
+        `抽牌：从卡组抽 ${n} 枚抽牌（強制）</span>` +
+        `<button type="button" id="btnWarmup" class="turn-btn" title="${esc(
+          '执行抽牌（只有点击时才抽，绝不自动执行）｜' + RULE_WARMUP + DISCLAIMER)}">` +
+        `抽牌（${n} 枚）</button>`;
+    }
+
+    // 下一阶段：只有 TP 且不在最终阶段时可用
+    let nxDis = '', nxT = '';
+    if (!isPlayer) { nxDis = ' disabled'; nxT = '观战者不能推进阶段｜' + RULE_TURN + DISCLAIMER; }
+    else if (!isTP) { nxDis = ' disabled'; nxT = '非回合玩家（对手的回合）不能推进阶段，只有 TP 可以｜' + RULE_TP + DISCLAIMER; }
+    else if (!t.phase) { nxDis = ' disabled'; nxT = '阶段未知（S.turn.phase 不是 start/main/end）｜' + RULE_TURN + DISCLAIMER; }
+    else if (t.phase === 'end') { nxDis = ' disabled'; nxT = '结束阶段是最后一个阶段；要结束回合请用「回合结束（交棒）」｜' + RULE_ENDPH + DISCLAIMER; }
+    else { nxT = '推进到下一阶段（开始 → 主要 → 结束 → 回合结束时）｜' + RULE_TURN + DISCLAIMER; }
+
+    // 回合结束（交棒）：只有 TP 可用（canTurnPass 未导出时按 S.turn.tp 兜底）
+    let psDis = '', psT = '';
+    if (!isPlayer) { psDis = ' disabled'; psT = '观战者不能结束回合｜' + RULE_PASS + DISCLAIMER; }
+    else if (!canTurnPass(S, seat)) { psDis = ' disabled'; psT = '只有 TP（自己的回合）可以交棒｜' + RULE_TP + '／' + RULE_PASS + DISCLAIMER; }
+    else { psT = '结束回合并变更 TP（TP 变更＝新回合开始）｜' + RULE_PASS + DISCLAIMER; }
+
+    const html =
+      `<span class="turn-no">回合 <b>${t.no || '-'}</b></span>` +
+      `<span class="turn-sep">│</span>` +
+      `<span class="${tpCls}" title="${esc(RULE_TP + DISCLAIMER)}">TP：${t.tp}P（${esc(sideTxt)}）</span>` +
+      `<span class="turn-sep">│</span>` +
+      `<span class="turn-phases" title="${esc(RULE_TURN + DISCLAIMER)}">${phases}</span>` +
+      todo +
+      `<button type="button" id="btnPhaseNext" class="turn-btn"${nxDis} title="${esc(nxT)}">下一阶段</button>` +
+      `<button type="button" id="btnTurnPass" class="turn-btn"${psDis} title="${esc(psT)}">回合结束（交棒）</button>`;
+
+    if (html === turnBarKey) return;      // 幂等：内容一致就不重写（避免 700ms 轮询反复打断按钮焦点）
+    turnBarKey = html;
+    tb.hidden = false;
+    tb.innerHTML = html;
+    // 首发即绑 handler：innerHTML 一落地立刻挂上，不存在「先插入后绑定」的空窗（死按钮扫描据此通过）
+    const b1 = $('#btnPhaseNext');
+    if (b1) b1.onclick = e => { e.stopPropagation(); if (b1.disabled) return; opSend({ op: 'phaseNext' }); };
+    const b2 = $('#btnTurnPass');
+    if (b2) b2.onclick = e => { e.stopPropagation(); if (b2.disabled) return; opSend({ op: 'turnPass' }); };
+    const b3 = $('#btnWarmup');
+    if (b3) b3.onclick = e => { e.stopPropagation(); if (b3.disabled) return; opSend({ op: 'warmup' }); };
+  }
+
   // 卡组剩余张数预警
   function updateDeck(S, seat) {
     const n = (S.zones[seat] && S.zones[seat].deck) ? S.zones[seat].deck.length : 0;
@@ -235,13 +355,33 @@
   const REL_KINDS = ['order', 'adj', 'col'];
   const REL_CLS = { order: 'rel-order', adj: 'rel-adj', col: 'rel-col' };
   const REL_TITLE = {
-    order: '同オーダー（规则 660-673）：效果使用者视角的同一行（AF 3 格 / DF 3 格）',
-    adj:   '隣接（规则 684-687）：前后左右各 1 格，不含对角、不含自身',
+    order: '同序列（规则 660-673）：效果使用者视角的同一行（AF 3 格 / DF 3 格）',
+    adj:   '相邻（规则 684-687）：前后左右各 1 格，不含对角、不含自身',
     col:   '同列（规则 640-658）：与对面点对称对位的列（对方 AF・DF 两格）',
   };
-  const REL_LABEL = { order: '同オーダー', adj: '隣接', col: '同列' };   // 顶栏图例的短标签
+  const REL_LABEL = { order: '同序列', adj: '相邻', col: '同列' };   // 顶栏图例的短标签
   const REL_RULE  = { order: '规则 660-673', adj: '规则 684-687', col: '规则 640-658' };
   const DISCLAIMER = '（辅助提示，仅供参考，不代替裁定）';
+
+  // ══ P1 · 回合／フェイズ・使用代价（规则行号随文案一起下发，便于玩家自查）══
+  const PHASES = [
+    { k: 'start', zh: '开始' },
+    { k: 'main',  zh: '主要' },
+    { k: 'end',   zh: '结束' },
+  ];
+  const PHASE_ZH = { start: '开始', main: '主要', end: '结束' };
+  const RULE_TURN   = '规则 944-953 回合进行：回合开始时 → 开始阶段 → 主要阶段 → 结束阶段 → 回合结束时';
+  const RULE_TP     = '规则 958-960 TP＝当前回合玩家（自己的回合）／NTP＝非回合玩家（对手的回合）';
+  const RULE_PASS   = '规则 980 TP 变更即视为新回合开始';
+  const RULE_ENDPH  = '规则 1062-1065 结束阶段的开始/结束时';
+  const RULE_WARMUP = '规则 1002-1011 抽牌：从卡组抽 2 张（强制）。先攻玩家第 1 回合只抽 1 张';
+  const RULE_PAY_T  = '规则 1282-1296 使用代价 [T]';
+  const RULE_PAY_TGT = '规则 1286 支付 [T] 的对象必须是拥有已宣言特殊能力的角色卡';
+  const RULE_PAY_NG = '规则 1289 处于「已行动」状态的角色卡不能被指定';
+  // 冻结 class 名（P1，交样式代理 D）：
+  //   #turnBar / .turn-no / .turn-sep / .turn-tp / .turn-ntp / .turn-phases /
+  //   .turn-phase / .turn-phase-cur / .turn-arrow / .turn-todo / .turn-btn /
+  //   .pay-t / .pay-t-off / .pay-t-ico
 
   // 选中的卡来自 app.js 私有的 `selected`，只能从 DOM 上的 .cardimg.sel 反读。
   // 注意：app.js 只在 renderTable 时把 selected 写回 class，所以本层追随的是「已渲染出来的选中态」，
@@ -326,12 +466,22 @@
     const b = document.createElement('div');
     b.className = 'rule-badge ' + cls;
     b.dataset.rulesDom = '1';
-    b.style.left = im.style.left;
+    // ⚠️ 必须把 right 置成 auto，否则「CSS right:2px + 内联 left」同时生效且 width:auto
+    //   → 盒子被左右两边同时钉住而拉伸（实测 [T] 角标宽 702px，正好是场地行宽，
+    //     整条可点、吃掉底下所有拖拽起点）。只有 width 非 auto 时 right 才会被忽略，
+    //    style.css 旧注释写的「ltr 下 right 会被忽略」是错的。
+    // 用 translateX(-100%) 贴到卡图右缘：不依赖角标自身宽度，也就不需要写死 width。
+    const cx = parseFloat(im.style.left) || 0;
+    const cw = parseFloat(im.style.width) || 0;
+    b.style.right = 'auto';
+    b.style.left = (cw ? cx + cw - 2 : cx) + 'px';
     b.style.top = im.style.top;
+    b.style.transform = 'translateX(-100%)';
     if (title) b.title = title;
     b.innerHTML = html;
     if (onClick) b.onclick = onClick;
     zone.appendChild(b);
+    return b;      // P1-B：调用方要按角标类型微调定位 / pointer-events
   }
 
   function findCardObj(S, cardid) {
@@ -378,6 +528,20 @@
       addCostBadge(im, f.c.c, cd, S, seat);
     }
 
+    // 1b) [T] 使用代价角标（P1-B）：场地 / 「已行动」区里效果文带 [T] 的角色卡。
+    //     只标角色（规则 1286 の対象＝角色卡）；其余 cost 图标（属性 / [0] / [ダッシュ] 等）
+    //     维持 addCostBadge 的既有装饰行为，本轮不动。
+    for (const im of imgs) {
+      const cardid = im.dataset && im.dataset.cardid; if (!cardid) continue;
+      const f = findCardObj(S, cardid); if (!f) continue;
+      if (f.zone !== 'field' && f.zone !== 'tapped') continue;
+      if (!f.c || f.c.c == null) continue;                  // 盖伏 / 对手侧未公开：无卡号可查
+      const cd = cards[f.c.c]; if (!cd) continue;
+      if (String(cd.t || '').toUpperCase() !== 'CH') continue;
+      if (!hasTapCost(cd)) continue;                        // 效果文里没有 [T] 就不画
+      addPayTBadge(im, f, cd, seat);
+    }
+
     // 2) 战斗浮窗：我方场地 CH 与对方场地 CH 处于「同列」时显示 AP ▸ DP
     //    官方布局两位玩家点对称：我的 G(左) 正对着对方的 I(右)，故 mine + theirs === 2 即同列
     for (const m of myFieldCH) {
@@ -392,6 +556,49 @@
     // 3) S2 关系高亮：放在最后 —— 它要在本次重绘之后把 class 重新写到全新的 .slot-cell 上，
     //    顺序颠倒也没问题（两者互不相干），但写在这里保证「重绘刚发生」时一定会重画。
     applyRelations(S, seat);
+  }
+
+  // ── P1-B · [T] 使用代价角标（规则 1282-1296）──────────────────
+  // [T] 不在卡数据的 cost（登場費用）里，只出现在 eff（特殊能力效果文）中，故按效果文匹配。
+  const hasTapCost = cd => /\[T\]/.test(cd && cd.eff ? String(cd.eff) : '');
+  // 角色层判定与 app.js:39 isDoneTapped 同口径：layer 明确为 char，或无 layer 的旧数据
+  const isCharCard = c => !!(c && (c.layer === 'char' || c.layer == null));
+
+  function addPayTBadge(im, f, cd, seat) {
+    const id = f.c.i;
+    // 可支付＝自己的卡 ＋ 在 field（「已行动」区的角色已经不是未行动状态）＋ 角色层
+    const mine = f.seat === seat;
+    const onField = f.zone === 'field';
+    const canPay = mine && onField && isCharCard(f.c);
+    let why = '';
+    if (!canPay) {
+      if (!mine) why = '对手的角色不能作为 [T] 的支付对象（只能是自己的角色／' + RULE_PAY_TGT + '）';
+      else if (!onField) why = '这个角色已是「已行动」状态（' + RULE_PAY_NG + '）';
+      else why = '[T] 的对象只能是角色卡（' + RULE_PAY_TGT + '）';
+    }
+    const title = canPay
+      ? '支付 [T]（使用代价 · ' + RULE_PAY_T + '，对象必须是未行动的角色｜' + RULE_PAY_NG + '）｜' + DISCLAIMER
+      : '[T] 使用代价（' + RULE_PAY_T + '）：' + why + '｜' + DISCLAIMER;
+    const b = addBadge(im, 'pay-t' + (canPay ? '' : ' pay-t-off'), '<span class="pay-t-ico">[T]</span>', title,
+      canPay ? (e => {
+        // 铁律：角标可点时必须阻断冒泡，否则会吃掉卡片拖拽 / 触发区的右键菜单
+        e.stopPropagation(); e.preventDefault();
+        opSend({ op: 'pay', ids: [id] });
+      }) : null);
+    if (!b) return;
+    // .rule-badge 基类是 pointer-events:none；这里显式写内联样式，
+    // 保证样式代理 D 的 CSS 还没落地时也不会吃掉拖拽（不可点的仍保持 none）。
+    b.style.pointerEvents = canPay ? 'auto' : 'none';
+    if (canPay) {
+      b.style.cursor = 'pointer';
+      b.setAttribute('role', 'button');
+      b.onpointerdown = e => e.stopPropagation();     // 别把按下传给容器（拖拽 / 菜单）
+    } else {
+      b.setAttribute('aria-disabled', 'true');
+    }
+    // 与战斗浮窗（贴卡图左上角）错开：本角标压在卡图底部，避免互相遮挡
+    const h = parseFloat(im.style.height);
+    if (h > 0) b.style.top = ((parseFloat(im.style.top) || 0) + Math.max(0, h - 16)).toFixed(1) + 'px';
   }
 
   // 费用可支付性启发式：我方场上“正面且未横置”的卡提供属性，逐个匹配 cost 序列
@@ -554,5 +761,6 @@
     onState, setEnabled, isEnabled,
     slotsRelated,          // S2 判定：({state}, seat, slot) => {order,adj,col}
     fieldRefOf,            // 卡 → 名义占格（含横置区 fromSlot 折算）
+    turnInfo,              // P1-A：S → {no,tp,phase} | null（只认 S.turn，不猜）
   });
 })();

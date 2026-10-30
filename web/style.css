@@ -117,7 +117,13 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 .zone{position:absolute;border:1.5px dashed #4a5568;border-radius:10px;background:#1b222b99}
 .zone .zlabel{position:absolute;top:2px;left:8px;font-size:11px;color:#8fa0b5;pointer-events:none}
 .zone .zcount{position:absolute;top:2px;right:8px;font-size:12px;color:var(--acc2);font-weight:700;pointer-events:none}
-.pile{position:relative}
+/* ⚠️ 这里**不能**写 .pile{position:relative}：
+   .zone 与 .pile 是同一个元素（app.js: className='zone pile'），两者同权重(0,1,0)，
+   后出现的 .pile 会把 .zone 的 position:absolute 覆盖成 relative ——
+   元素退回文档流，left/top 变成「相对静态位置」的偏移，于是三个堆叠在流里再各自位移，
+   表现就是「卡组/墓地/行动区全重合在一起」。卡图的定位上下文由 .zone 的 absolute 本身提供，
+   根本不需要 relative。v1.1 引入、v1.3 由 Master 肉眼发现（jsdom 不做布局，测试永远抓不到）。 */
+.zone.pile{position:absolute}
 /* v1.1：卡组/墓地/除外改成竖栏里的宽格子（400×130/140），卡图挪到右下角 —— 居中会压住快捷条与计数 */
 .pile img{position:absolute;right:10px;bottom:8px;width:72px;height:100px;object-fit:cover;border-radius:5px;box-shadow:0 0 0 1px #000,0 2px 6px #0009}
 .cardimg{position:absolute;width:84px;height:118px;border-radius:6px;box-shadow:0 2px 8px #000a;cursor:grab;user-select:none;touch-action:none}
@@ -337,9 +343,13 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 .pile-btn:disabled{opacity:.4;color:var(--tx2);border-color:var(--line);cursor:not-allowed}
 .pile-btn:disabled:hover{background:rgba(27,34,43,.92);border-color:var(--line)}
 
-/* ═══════════ 角标：行動済み / 横向き（两者必须一眼可分）═══════════
+/* ═══════════ 角标：已行动 / 横置（两者必须一眼可分）═══════════
    定位与既有 .marker-badge 同族：absolute + pointer-events:none（不挡拖拽）。
-   right/top 只是缺省落点（右上角标），app.js 若内联 left/top，ltr 下 right 会被忽略。 */
+   right/top 只是缺省落点（右上角标）。
+   ⚠️ 纠正一句曾误导很久的注释：并不是「内联 left 会让 right 失效」。
+   CSS 2.1 §10.3.7：absolute 元素若 left/right 同时有值且 width:auto，
+   盒子会被**两边同时钉住而拉伸**（实测 [T] 角标被拉成 702px 整行宽、已行动角标 390px）。
+   所以凡是内联写 left 的地方，都必须同时写 right:auto —— app.js 与 rules.js 的 addBadge 都已这样处理。 */
 /* 行動済み＝规则状态（支付 [T] / 攻击，官方 499-506）：实心强调色 + 描边，最醒目 */
 .badge-done{position:absolute;right:2px;top:2px;z-index:31;pointer-events:none;
   padding:0 5px;border-radius:4px;border:1px solid #0009;
@@ -405,3 +415,97 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
   font-size:13px;font-weight:700;letter-spacing:1px;border-radius:12px;padding:2px 14px;
   box-shadow:0 3px 12px #000a;white-space:nowrap}
 #specVeil .spec-sub{font-size:11px;color:var(--tx2);text-shadow:0 1px 4px #000c;white-space:nowrap}
+
+/* ═══════════ v1.3 §12-A 回合・阶段面包屑条 #turnBar ═══════════
+   DOM 由 rules.js（代理 C）产出 —— 本层**不知道**它挂在哪、内部还有几层子元素，
+   故只按冻结的 id/class 写「看得出来」，绝不给容器写 fixed/absolute 定位
+   （挂点未知，一写定位就可能盖住 #logPanel 或把顶栏撑成第二行）。
+   ── 形态 ──
+   顶栏内一行 ≤28px 的小胶囊条：顶栏越高 #tableWrap（flex:1）越小，故高度必须压住。
+   浅底深字：底 var(--tx)（浅灰白）/ 字 var(--bg)（深色），
+   与 §S2 的 .rule-rel-chip 同一口径，才不会在暗色顶栏里冒出一块深色面板。 */
+#turnBar{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;
+  max-width:min(560px,46vw);min-width:0;margin:0;padding:2px 8px;
+  border:1px solid var(--line);border-radius:12px;background:rgba(232,234,240,.05);
+  font-size:11px;line-height:1.5;vertical-align:middle}
+#turnBar[hidden]{display:none}
+/* 四种 chip 共用一枚胶囊：pointer-events:none 是硬要求 ——
+   它们是纯指示器，能接收事件就会挡住顶栏按钮（本项目反复踩过） */
+.turn-phase,.turn-tp,.turn-ntp,.turn-todo{flex:0 1 auto;min-width:0;
+  display:inline-block;padding:1px 8px;border-radius:10px;border:1px solid var(--line);
+  background:var(--tx);color:var(--bg);font-size:11px;font-weight:700;
+  line-height:1.5;white-space:nowrap;pointer-events:none}
+/* 已过 / 未到：只降透明度，底色仍是浅底（不退回深色） */
+.turn-pre{opacity:.42}
+.turn-post{opacity:.62}
+/* 当前阶段：强调色描边(--acc) + 淡底(--acc2) + 深字 + 外圈光晕，四处同时变 → 一眼定位。
+   刻意不把背景做成实心 --acc：那条留给 .turn-todo（强制待办），两者必须分得开 */
+.turn-phase-cur{background:var(--acc2);border:2px solid var(--acc);font-weight:800;opacity:1;
+  box-shadow:0 0 0 2px rgba(232,84,63,.18)}
+/* TP / NTP（规则 958/960）：自ターン vs 相手ターン 靠**底色**区分，
+   不能只靠文字 —— 两个片假名标签在快速扫视时很容易看反 */
+.turn-tp{background:var(--acc2);border-color:var(--acc)}
+.turn-ntp{background:var(--tx2)}
+/* ウォームアップ 待办条（规则 1005 抽 2 / 1007「強制」）：实心强调色 + 白字 + 2px 描边。
+   它是「还没做的强制项」而不是 3 秒消失的 toast —— 故不加任何 opacity 过渡/动画，
+   常驻到玩家点了按钮、服务端回执成功才由 JS 收起 */
+.turn-todo{background:var(--acc);border:2px solid var(--acc);color:#fff;font-weight:800;
+  box-shadow:0 0 0 2px rgba(232,84,63,.22),0 2px 8px rgba(232,84,63,.3)}
+/* 面包屑里的非 chip 零件（rules.js 实产：ターン N / │ / → / 阶段组）。
+   它们不是状态指示，故不加底色，只做弱化与不换行；全部 pointer-events:none */
+.turn-no,.turn-sep,.turn-arrow{flex:0 0 auto;white-space:nowrap;pointer-events:none}
+.turn-no{font-weight:700;color:var(--tx)}
+.turn-no b{color:var(--acc2)}
+.turn-sep{color:var(--tx2);opacity:.5}
+.turn-arrow{color:var(--tx2);font-size:10px;padding:0 1px;opacity:.8}
+/* 阶段组：三个 chip + 两个 → 必须保持单行（换行的箭头会让人读错顺序） */
+.turn-phases{display:inline-flex;align-items:center;gap:3px;flex-wrap:nowrap;min-width:0;pointer-events:none}
+/* 观战态整条弱化：三个按钮已由 rules.js / extras.js 置 disabled，这里只让面包屑一起退到背景 */
+#turnBar.turn-spec{opacity:.6}
+
+/* 三个回合操作按钮：统一小尺寸（顶栏已有 8 个按钮，再加三个必须更矮更窄）。
+   id 选择器 + .turn-btn 并列 —— 这三个按钮由 rules.js 注入时带 class，本层兜底注入时也有 class，
+   两条路都要有样式，故按「谁都可能建」写全 */
+#btnPhaseNext,#btnTurnPass,#btnWarmup,.turn-btn{height:20px;min-width:0;padding:0 7px;margin:0;
+  display:inline-flex;align-items:center;justify-content:center;
+  font-size:11px;line-height:1;white-space:nowrap;border-radius:5px;
+  background:var(--tx);color:var(--bg);border:1px solid var(--line);cursor:pointer}
+#btnPhaseNext:hover,#btnTurnPass:hover,#btnWarmup:hover,.turn-btn:hover{background:var(--acc2);border-color:var(--acc);color:var(--bg)}
+#btnPhaseNext:active,#btnTurnPass:active,#btnWarmup:active,.turn-btn:active{transform:translateY(1px)}
+/* 置灰态：中灰底(var(--tx2)，非深色面板) + 降透明 + grayscale + not-allowed，
+   与可用态「实心浅底 + 深字」差异明显。既有 `#topbar button:disabled` 的 opacity/.4 仍生效 */
+#btnPhaseNext:disabled,#btnTurnPass:disabled,#btnWarmup:disabled,.turn-btn:disabled{
+  background:var(--tx2);color:var(--bg);border-color:var(--line);
+  opacity:.5;cursor:not-allowed;filter:grayscale(1)}
+
+/* ═══════════ v1.3 §12-B [T] 代償支付角标（规则 1282-1296）══════════
+   DOM 由 app.js / rules.js 注入，本层只写样式；落点与 .badge-done 同族（右上角）。
+   ⚠️ pointer-events:auto + cursor:pointer 是硬要求：它是**唯一可点**的角标，
+      拖拽冲突由注入方的 stopPropagation 解决，绝不能靠 pointer-events:none 图省事
+      （那样它就彻底点不动了；其它角标写 none 是因为它们不吃事件、要放拖拽过去）。
+   尺寸 min-width:20px / height:18px：只占卡图右上角一小块，
+   不压住卡名 / 费用 / AP-DP 这些主体信息。 */
+.pay-t{position:absolute;right:2px;top:2px;z-index:32;
+  display:inline-flex;align-items:center;justify-content:center;
+  min-width:20px;height:18px;padding:0 4px;
+  background:var(--acc2);color:var(--bg);border:1px solid var(--acc);border-radius:4px;
+  font-size:11px;font-weight:700;line-height:1;white-space:nowrap;
+  box-shadow:0 1px 4px #000a;
+  pointer-events:auto;cursor:pointer}
+.pay-t:hover{background:var(--acc);color:#fff}
+/* 按下反馈不能用 transform：定位靠内联 transform:translateX(-100%) 贴卡右缘，改 translateY 会把它弹回左边 */
+.pay-t:active{filter:brightness(.92)}
+/* 不可用态（已在横置区＝行動済み，规则 1289 禁止再支付）：
+   浅珊瑚底(--acc2) → 中灰底(--tx2)，再叠 opacity + grayscale，与可用态一眼可分。
+   ⚠️ 仍然 pointer-events:auto：置灰也要能悬浮，才看得到 title 里写的拒绝原因 */
+.pay-t-off{background:var(--tx2);color:var(--bg);border-color:var(--line);
+  opacity:.5;box-shadow:none;cursor:default;filter:grayscale(1)}
+.pay-t-off:hover{background:var(--tx2);color:var(--bg);border-color:var(--line)}
+
+/* 窄屏：顶栏本就 flex-wrap:wrap，这里只保证面包屑自己能压缩，
+   绝不固定宽度把顶栏撑爆（顶栏一折行，fixed 定位的 #logPanel 就会被压住） */
+@media (max-width:1100px){
+  #turnBar{max-width:100%;font-size:10px;padding:1px 6px;gap:4px}
+  .turn-phase,.turn-tp,.turn-ntp,.turn-todo{font-size:10px;padding:0 6px}
+  #btnPhaseNext,#btnTurnPass,#btnWarmup{font-size:10px;padding:0 5px}
+}

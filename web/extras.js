@@ -317,7 +317,104 @@
     v.hidden = !spec;
   }
 
-  function updateS5() { updateUndoBtn(); updateVeil(); }
+  /* ══════════ ⑥ v1.3 §12-A 回合・阶段按钮（兜底注入 + 状态同步 + 观战门禁）══════════
+     契约：面包屑 `#turnBar` / `.turn-phase` 等 DOM 由 rules.js（代理 C）产出；
+     本层只负责「三个按钮一定存在」+「置灰判定」+「观战门禁」，样式一律在 style.css。
+     ⚠️ 2026-10-30 现场结论：rules.js（代理 C）已完整落地 #turnBar 与这三个按钮
+       （含带规则行号的 title、以及「エンドフェーズ 不能再推进」等阶段级 disabled 判定）。
+       rules.js 在 index.html 里排在 extras.js **之前**，故 C 在场时本层**完全退让**：
+       不新建、不改它的 disabled、更不覆写它的 title（那会抹掉规则出处）。
+       只有 C 缺席（未加载 / 被禁用 / 只建了容器没画按钮）时本层才兜底接管，
+       接管范围用 data-extras-turn 标记限定在自己建的按钮上。
+     ── 绝不自动 warmup ──
+     Master 2026-10-30 裁决：抽牌 ＝ 提示 + 一键。本层只给按钮绑 click，
+     不监听 turnPass / phaseNext / 轮询回调去代劳抽牌（规则 1007 的「強制」约束的是玩家
+     不能跳过，不是软件必须代抽）。 */
+  const TURN_BTNS = [
+    { id: 'btnPhaseNext', text: '下一阶段 ▸', op: 'phaseNext',
+      tip: '宣布进入下一阶段（开始→主要→结束）。不是裁决器，对手有异议仍走手动' },
+    { id: 'btnTurnPass', text: '回合结束', op: 'turnPass',
+      tip: 'TP 交棒给对手、回合数 +1（规则 980/983）' },
+    { id: 'btnWarmup', text: '抽牌', op: 'warmup',
+      tip: '开始阶段的强制手顺：从卡组抽 2 张（先攻第 1 回合抽 1，规则 1005/1011）—— 需手动点，不会自动抽' },
+  ];
+  // lyceeOp() 复用 ④ 段（S5-a 撤销）已有的封装，不重复声明
+
+  // 容器同样是「存在就用」：C 若已建 #turnBar，按钮就挂进它那条面包屑里，不另起一条
+  function ensureTurnBar() {
+    const exist = document.getElementById('turnBar');
+    if (exist) return exist;
+    const top = $('#topbar');
+    if (!top) return null;                       // 顶栏在 index.html 里静态存在，取不到说明不在桌面页
+    const bar = document.createElement('span');
+    bar.id = 'turnBar';
+    bar.className = 'turn-bar';
+    top.appendChild(bar);
+    return bar;
+  }
+  function ensureTurnBtns() {
+    // C 在场判据：它每帧都重写 #turnBar.innerHTML，其中 btnPhaseNext / btnTurnPass 是常驻的。
+    // 只要它们在，本层一个都不建 —— 否则下一帧就被 innerHTML 重写抹掉，来回抖动。
+    if (document.getElementById('btnPhaseNext') || document.getElementById('btnTurnPass')) return;
+    const bar = ensureTurnBar();
+    if (!bar) return;
+    for (const d of TURN_BTNS) {
+      if (document.getElementById(d.id)) continue;          // 已存在（谁建的都算）→ 不重复造
+      const b = document.createElement('button');
+      b.id = d.id; b.type = 'button';
+      b.className = 'turn-btn';
+      b.dataset.extrasTurn = '1';                           // 本层自建标记：接管范围只限这些
+      b.textContent = d.text;
+      b.dataset.tip = d.tip;
+      b.title = d.tip;
+      b.onclick = e => { e.stopPropagation(); if (b.disabled) return; const op = lyceeOp(); if (op) op({ op: d.op }); };
+      bar.appendChild(b);
+    }
+  }
+
+  // 置灰判定：S.turn.tp === me.seat 才可推进/交棒（契约冻结）；观战位一律置灰。
+  // ⚠️ state.turn 缺失（旧房间 / 服务端尚未上线）时**也置灰**并写明原因：
+  //    宁可让人看到「服务端未下发回合状态」，也不要让按钮在注定失败时亮着。
+  function updateTurnUI() {
+    if (!document.querySelector('[data-extras-turn]')) ensureTurnBtns();   // C 缺席 → 兜底注入一次
+    // 只接管本层自建的按钮；C 在场时 owned 为空 → 直接返回，一个 DOM 属性都不碰
+    const owned = [];
+    for (const d of TURN_BTNS) {
+      const b = document.getElementById(d.id);
+      if (b && b.dataset.extrasTurn === '1') owned.push({ d, b });
+    }
+    if (!owned.length) return;
+    const S = getState(), me = getMe();
+    const screen = $('#tableScreen');
+    const inTable = !!screen && !screen.hidden;
+    const isPlayer = !!me && (me.seat === '1' || me.seat === '2');
+    const turn = (S && S.turn) || null;
+    const tp = turn && turn.tp;
+    const isTp = !!tp && isPlayer && tp === me.seat;
+    const phase = turn && turn.phase;
+    for (const { d, b } of owned) {
+      if (!b.classList.contains('turn-btn')) b.classList.add('turn-btn');
+      let on = isTp;
+      if (d.op === 'warmup') on = on && phase === 'start';   // 只有开始阶段 才有抽牌
+      const disabled = !inTable || !on;
+      // 只在变化时写：#topbar 上有 MutationObserver 监听 disabled，无条件赋值会自激
+      if (b.disabled !== disabled) b.disabled = disabled;
+      const tip = !disabled ? d.tip
+        : !isPlayer ? '观战者无法操作（回合・阶段的推进由 1P/2P 玩家执行）'
+        : !turn ? '服务端尚未下发回合状态（state.turn），暂不可用'
+        : !isTp ? '只有回合玩家（TP）才能推进阶段 / 交棒'
+        : '抽牌 只在开始阶段 执行';
+      if (b.title !== tip) b.title = tip;
+    }
+    const bar = document.getElementById('turnBar');
+    if (bar) {
+      if (bar.hidden === inTable) bar.hidden = !inTable;
+      const spec = inTable && !!me && !isPlayer;
+      if (bar.classList.contains('turn-spec') !== spec) bar.classList.toggle('turn-spec', spec);
+    }
+  }
+
+  function updateS5() { updateUndoBtn(); updateVeil(); updateTurnUI(); }
 
   /* ══════════ ③ 卡组 tile 右键菜单：删除 1 张 / 删除此卡全部（N）══════════ */
   let MENU = null;
@@ -419,6 +516,7 @@
     update: () => { badgeKeyLast = null; updateBadges(); updateS5(); },
     hideTip, isTipOpen, closeMenu,
     removeCopies, tileCid, tileCount,
-    undoDepth, updateUndoBtn, updateVeil      // S5：供 QA / 其他层自查（纯读 + 幂等重画）
+    undoDepth, updateUndoBtn, updateVeil,      // S5：供 QA / 其他层自查（纯读 + 幂等重画）
+    updateTurnUI, ensureTurnBtns               // v1.3 §12-A：回合按钮的注入与置灰判定
   };
 })();
