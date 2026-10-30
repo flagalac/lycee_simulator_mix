@@ -1,0 +1,25 @@
+# 拒止对 server/store_data/ 的直接 HTTP 访问（docs/14 Phase 1）。
+# 这里存的是**用户资产**：bcrypt 密码摘要、会话 token（拿到即等同登录）、卡组内容。
+# 业务层只在 api.php 里经 store.php 读写，静态层一律不该碰。
+#
+# 与 server/rooms/.htaccess 同一套理由：php -S 不读 .htaccess，本地开发的唯一防线是
+# server/router.php（前缀白名单只放行 /web/ 与 /server/api.php，实测 403）；
+# 本文件是部署到 Apache、且 web root 恰为仓库根时的兜底。
+#
+# 语法兼容 Apache 2.4（Require）与 2.2（Order/Deny）。
+
+<IfModule mod_authz_core.c>
+    Require all denied
+</IfModule>
+<IfModule !mod_authz_core.c>
+    Order deny,allow
+    Deny from all
+</IfModule>
+
+# 保险丝：某些面板只在主配置里开了 AllowOverride，子目录继承回来的 allow 会盖掉上面的规则。
+# 这里 .txt 也要挡 —— users_idx/ 是用户名→uid 的明文索引，等于一份可枚举的账号表。
+<IfModule mod_authz_core.c>
+    <FilesMatch "\.(json|txt)$">
+        Require all denied
+    </FilesMatch>
+</IfModule>

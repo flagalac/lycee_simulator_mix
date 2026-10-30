@@ -12,6 +12,13 @@
 <!-- ═══════════ 大厅 ═══════════ -->
 <div id="lobby" class="screen">
   <h1>Lycee Simulator <span class="mix">Mix</span></h1>
+  <!-- 账号状态条（docs/14 Phase 1）：auth.js 负责填充/绑定，这里只给固定锚点。
+       未登录也能正常对局 —— 账号只影响「卡组存哪」，不是入场门票。 -->
+  <div id="authBar" class="authbar">
+    <span id="authState">未登录 · 卡组存本机</span>
+    <button id="btnAuthLogin" type="button">登录 / 注册</button>
+    <button id="btnAuthLogout" type="button" hidden>登出</button>
+  </div>
   <!-- 对局优先：默认只显示「联机」，构筑器收进第二个 Tab（状态存 localStorage） -->
   <div class="lobby-tabs" role="tablist" aria-label="大厅视图">
     <button class="lg-tab" id="tabOnline" role="tab" aria-selected="true" aria-controls="paneOnline" data-pane="online">联机</button>
@@ -47,6 +54,8 @@
         <button id="btnDeckSave" class="primary">保存</button>
         <button id="btnExport">导出</button>
         <button id="btnImport">导入</button>
+        <!-- 账号版卡组库（docs/14）：本地 localStorage 仍是离线兜底，登录后多一份云端库 -->
+        <button id="btnDeckLib" type="button" title="打开服务端卡组库（我的卡组 / 公开库，需登录）">☁ 卡组库</button>
       </div>
       <div class="creator">
         <div class="col">
@@ -102,6 +111,7 @@
       <button id="btnDeckSave2" class="primary">保存</button>
       <button id="btnExport2">导出</button>
       <button id="btnImport2">导入</button>
+      <button id="btnDeckLib2" type="button" title="打开服务端卡组库（我的卡组 / 公开库，需登录）">☁ 卡组库</button>
       <span id="creatorHint">选卡组后点「装入」上场</span>
     </div>
     <div class="creator">
@@ -127,6 +137,44 @@
   </div>
 </div>
 
+<!-- ═══════════ 账号弹窗（docs/14 Phase 1）═══════════
+     为什么不复用下面的 #modal：app.js 的 modal() 会接管 #modalBox 内容并在点击遮罩时关闭，
+     两边同时写同一个容器就会互相清空（登录到一半被别的弹窗顶掉）。独立 overlay 最省事。 -->
+<div id="authOverlay" class="overlay" hidden>
+  <div class="authbox" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+    <button id="btnAuthClose" class="close" type="button" aria-label="关闭">✕</button>
+    <h3 id="authTitle">登录 / 注册</h3>
+    <div class="auth-tabs" role="tablist">
+      <button type="button" class="auth-tab" data-mode="login" role="tab" aria-selected="true">登录</button>
+      <button type="button" class="auth-tab" data-mode="register" role="tab" aria-selected="false">注册</button>
+    </div>
+    <label>用户名 <input id="authUser" maxlength="20" autocomplete="username" placeholder="3-20 位字母/数字/下划线"></label>
+    <label>密码 <input id="authPass" type="password" maxlength="72" autocomplete="current-password" placeholder="至少 6 位"></label>
+    <label id="authNickRow" hidden>昵称 <input id="authNick" maxlength="24" placeholder="留空 = 用用户名"></label>
+    <div id="authMsg" class="authmsg" role="status"></div>
+    <div class="row"><button id="btnAuthSubmit" class="primary" type="button">登录</button></div>
+  </div>
+</div>
+
+<!-- ═══════════ 服务端卡组库（docs/14 Phase 1）═══════════ -->
+<div id="deckLibOverlay" class="overlay" hidden>
+  <div class="decklibbox" role="dialog" aria-modal="true" aria-labelledby="deckLibTitle">
+    <button id="btnDeckLibClose" class="close" type="button" aria-label="关闭">✕</button>
+    <h3 id="deckLibTitle">卡组库</h3>
+    <div class="decklib-tabs" role="tablist">
+      <button type="button" class="dl-tab" data-pane="mine" role="tab" aria-selected="true">我的卡组</button>
+      <button type="button" class="dl-tab" data-pane="public" role="tab" aria-selected="false">公开库</button>
+    </div>
+    <div class="decklib-tools">
+      <input id="deckLibSearch" placeholder="按卡组名搜索公开库" maxlength="24">
+      <button id="btnDeckLibSave" class="primary" type="button">把当前构筑存到服务端</button>
+      <button id="btnDeckLibReload" type="button">刷新</button>
+    </div>
+    <div id="deckLibList" class="decklib-list"></div>
+    <div id="deckLibMsg" class="decklib-msg" role="status"></div>
+  </div>
+</div>
+
 <!-- 通用模态 -->
 <div id="modal" hidden><div class="modalbox" id="modalBox"></div></div>
 <div id="jankenPanel" hidden>
@@ -147,5 +195,10 @@
 <script src="extras.js"></script>
 <!-- 构筑器瀑布流卡图视图（列表/瀑布流切换，只读 app.js 渲染结果） -->
 <script src="gallery.js"></script>
+<!-- docs/14 Phase 1：轻量用户系统（登录/注册）+ 服务端卡组库（我的卡组 / 公开库 / 复制）。
+     两者都是独立 IIFE 模块，通过 window.LyceeAuth / window.LyceeDeckLib 暴露能力，
+     不修改 app.js 的内部状态机；只有「装载卡组」会调用 LyceeApp.setDeck 回到构筑器。 -->
+<script src="auth.js"></script>
+<script src="decklib.js"></script>
 </body>
 </html>

@@ -31,3 +31,12 @@ Thumbs.db
 tools/e2e_last_run.log
 tools/e2e_last_report.json
 tools/ui_flow_report.json
+
+# 用户 / 卡组 / 会话数据（docs/14 Phase 1）。含 bcrypt 摘要与会话 token，
+# 与 server/rooms 同一层防线：router.php 白名单已挡住 /server/store_data/**，
+# 这里再确保不会被 git add -A 顺手提交上去。
+# ⚠️ 同样不能用「整目录」规则（`server/store_data/`）：那会连 .htaccess / web.config
+# 这两个**部署兜底**一起吞掉，新克隆的仓库就少了这层防线。逐条忽略 + 显式白名单。
+server/store_data/*
+!server/store_data/.htaccess
+!server/store_data/web.config

@@ -2519,6 +2519,266 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     chk('D-12', '回归：家具清理后无残留报错', 'errors 仍为空', JSON.stringify(errors).slice(0, 300) || '（空）', errors.length === 0);
   }
 
+  /* ---------- U. 用户系统 + 卡组库（docs/14 §10 Phase 1 契约） ----------
+     为什么这组必须「自建自清」：store_data/ 是真实用户资产目录，孤儿账号会永久占死用户名、
+     孤儿公开卡组会污染 browse 列表。所以用户名/卡组名都带本轮随机 tag（二次运行不撞名），
+     收尾按「本轮记录下来的 uid / deckId / token」逐个删 —— 绝不允许通配或整目录删。 */
+  section('U · 用户系统 + 卡组库（docs/14 §10 契约，真实 HTTP）');
+  {
+    // act 与 op 都走 query、其余参数走 body（§10.1）；现有 srvPost 只拼 act，这里补一层 op。
+    // 一律保留 txt：U-01 要证明原文没有 pass_hash，U-07 要证明错误文案不回显用户载荷。
+    const uo = async (act, opName, body, query) => {
+      const u = new URL(API);
+      u.searchParams.set('act', act);
+      u.searchParams.set('op', opName);
+      for (const k in (query || {})) u.searchParams.set(k, query[k]);
+      const r = await fetch(u.toString(), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body || {}),
+      });
+      const txt = await r.text();
+      let j = null; try { j = JSON.parse(txt); } catch (e) { }
+      return { status: r.status, txt, json: j };
+    };
+    const STORE = path.join(ROOT, 'server', 'store_data');
+    const SUBDIRS = ['users', 'users_idx', 'decks', 'sessions'];
+    const listDir = d => { try { return fs.readdirSync(path.join(STORE, d)); } catch (e) { return []; } };
+    const snap = {};                                  // 开工前快照：收尾要证明「除了我建的，一个都没少」
+    for (const d of SUBDIRS) snap[d] = new Set(listDir(d));
+    const made = { uids: [], names: [], decks: [], tokens: [] };   // 精确清理的唯一依据
+    const tag = crypto.randomBytes(4).toString('hex');             // 随机后缀：二次运行不会撞「用户名已被占用」
+    const NA = 'qa_a_' + tag, NB = 'qa_b_' + tag;
+    const PW_A = 'pw-' + tag, PW_B = 'pwb-' + tag;
+    const NAME_A = 'QA组A_' + tag, NAME_A2 = 'QA组A改_' + tag;
+
+    /* ① 注册 */
+    const regA = await uo('user', 'register', { username: NA, password: PW_A, nick: '甲QA' });
+    const rAj = regA.json || {};
+    if (rAj.uid) made.uids.push(rAj.uid);
+    if (rAj.token) made.tokens.push(rAj.token);
+    made.names.push(NA);
+    const uidA = rAj.uid || '', tokA = rAj.token || '';
+    const regShape = regA.status === 200 && rAj.ok === true
+      && /^[a-f0-9]{64}$/.test(tokA) && /^U[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{12}$/.test(uidA)
+      && rAj.username === NA && rAj.nick === '甲QA';
+    chk('U-01', '注册成功：64 位 hex token + uid + 昵称，且响应不回显密码摘要',
+      'HTTP 200；token 匹配 ^[a-f0-9]{64}$；uid = U+12 位 base32；username/nick 回填正确；'
+      + '响应原文既不含 pass_hash 也不含明文密码',
+      `status=${regA.status} token=${tokA.slice(0, 8)}…(${tokA.length}位) uid=${uidA} username=${rAj.username} nick=${rAj.nick}；`
+      + `原文含 pass_hash=${regA.txt.includes('pass_hash')} 含明文密码=${regA.txt.includes(PW_A)}`,
+      regShape && !regA.txt.includes('pass_hash') && !regA.txt.includes(PW_A),
+      '§5：密码只以 password_hash() 摘要落盘；注册即发会话，前端不必再登一次');
+
+    /* ② 重名 + 大小写归一（对照：不是「换个大小写就能再注册一个」） */
+    const dup = await uo('user', 'register', { username: NA.toUpperCase(), password: PW_A });
+    const caseLogin = await uo('user', 'login', { username: NA.toUpperCase(), password: PW_A });
+    const cLj = caseLogin.json || {};
+    if (cLj.token) made.tokens.push(cLj.token);
+    const tokA1 = cLj.token || '';
+    chk('U-02', '重名注册被拒且用户名大小写归一',
+      '同一 username 的大写形式再注册 → 409 且 err 含「已被占用」；大写形式登录成功且 uid 与注册时一致',
+      `重复注册 status=${dup.status} err=${JSON.stringify((dup.json || {}).err)}；`
+      + `大写登录 ok=${cLj.ok} uid=${cLj.uid}（注册时 ${uidA}）`,
+      dup.status === 409 && (dup.json || {}).ok === false && /已被占用/.test((dup.json || {}).err || '')
+      && caseLogin.status === 200 && cLj.uid === uidA && !!tokA1,
+      'users_idx/ 用小写键抢建索引；若漏了 strtolower，QA_X 与 qa_x 会成为两个人，登录端必然对不上号');
+
+    /* ③ 登录：正例 + 防枚举对照（两条失败文案必须逐字符相等） */
+    const loginOK = await uo('user', 'login', { username: NA, password: PW_A });
+    if ((loginOK.json || {}).token) made.tokens.push(loginOK.json.token);
+    const badPw = await uo('user', 'login', { username: NA, password: PW_A + '-wrong' });
+    const noUser = await uo('user', 'login', { username: 'qa_zz_' + tag, password: PW_A + '-wrong' });
+    const e1 = (badPw.json || {}).err || '', e2 = (noUser.json || {}).err || '';
+    chk('U-03', '登录：正确密码成功；错密码与不存在用户返回完全相同的文案（防账号枚举）',
+      '正确密码 → 200/ok/token 64hex；错密码与不存在用户均 401，且 err 字符串 === 且非空',
+      `正确密码 ok=${(loginOK.json || {}).ok} token=${(((loginOK.json || {}).token) || '').length}位；`
+      + `错密码=${JSON.stringify(e1)}(${badPw.status})；不存在用户=${JSON.stringify(e2)}(${noUser.status})；`
+      + `两者 ===：${e1 === e2}`,
+      loginOK.status === 200 && (loginOK.json || {}).ok === true
+      && /^[a-f0-9]{64}$/.test((loginOK.json || {}).token || '')
+      && badPw.status === 401 && noUser.status === 401 && e1 !== '' && e1 === e2,
+      '分开说「用户不存在」/「密码错」等于免费送一套账号枚举接口');
+
+    /* ④ me / logout（含幂等对照：无效 token 也必须 ok） */
+    const meOK = await uo('user', 'me', { token: tokA1 });
+    const mj = meOK.json || {};
+    const out1 = await uo('user', 'logout', { token: tokA1 });
+    const meAfter = await uo('user', 'me', { token: tokA1 });
+    const outIdem1 = await uo('user', 'logout', { token: 'deadbeef'.repeat(8) });   // 格式合法但不存在
+    const outIdem2 = await uo('user', 'logout', { token: 'not-a-token' });           // 格式都不合法
+    chk('U-04', 'me 带 token 正常；logout 后同一 token 立即失效；logout 幂等',
+      'me → ok 且 uid/username/nick 与注册一致；logout 后同 token 再 me → 401；'
+      + '对「64 位 hex 但不存在」与「格式非法」两种 token 再 logout 均 200/ok:true',
+      `me ok=${mj.ok} uid=${mj.uid} username=${mj.username} nick=${mj.nick}；`
+      + `logout=${JSON.stringify(out1.json)}；登出后 me status=${meAfter.status} err=${JSON.stringify((meAfter.json || {}).err)}；`
+      + `幂等 logout：不存在 token=${outIdem1.status}/${JSON.stringify(outIdem1.json)} 非法 token=${outIdem2.status}/${JSON.stringify(outIdem2.json)}`,
+      meOK.status === 200 && mj.ok === true && mj.uid === uidA && mj.username === NA && mj.nick === '甲QA'
+      && (out1.json || {}).ok === true
+      && meAfter.status === 401 && (meAfter.json || {}).ok === false
+      && outIdem1.status === 200 && (outIdem1.json || {}).ok === true
+      && outIdem2.status === 200 && (outIdem2.json || {}).ok === true,
+      '会话只删 sessions/<token>.json；logout 若对无效 token 报错，前端会把「已登出」当成失败而反复重试');
+
+    /* ⑤ 未登录越权（对照：伪造 64 位 token 同样不能顶替） */
+    const mineNo = await uo('deck', 'mine', {});
+    const createNo = await uo('deck', 'create', { name: 'QA越权组_' + tag, cards: [] });
+    const mineFake = await uo('deck', 'mine', { token: 'a'.repeat(64) });
+    chk('U-05', '未登录越权：deck mine/create 一律 401，伪造 token 无效',
+      '不带 token 的 mine 与 create 均 401 且 err 含「未登录」；带 64 位 hex 假 token 的 mine 仍 401',
+      `mine status=${mineNo.status} err=${JSON.stringify((mineNo.json || {}).err)}；`
+      + `create status=${createNo.status} err=${JSON.stringify((createNo.json || {}).err)}；`
+      + `假 token mine status=${mineFake.status}`,
+      mineNo.status === 401 && /未登录/.test((mineNo.json || {}).err || '')
+      && createNo.status === 401 && /未登录/.test((createNo.json || {}).err || '')
+      && mineFake.status === 401,
+      '房间 seat token 与全局 user token 是两套凭证（§5），不能互相顶替');
+
+    /* ⑥ 卡组 CRUD（cards 深比较：不是只看张数） */
+    const cardsA = ['CH-4001', 'CH-4002', 'CH-4003'];
+    const cr = await uo('deck', 'create', { token: tokA, name: NAME_A, cards: cardsA, visibility: 'private' });
+    const d1 = (cr.json || {}).deck || {};
+    const idA = (cr.json || {}).id || '';
+    if (idA) made.decks.push(idA);
+    const mine1 = await uo('deck', 'mine', { token: tokA });
+    const f1 = ((mine1.json || {}).decks || []).find(x => x.id === idA) || null;
+    const cardsA2 = ['CH-4101', 'CH-4102'];
+    const up = await uo('deck', 'update', { token: tokA, id: idA, name: NAME_A2, cards: cardsA2 });
+    const mine2 = await uo('deck', 'mine', { token: tokA });
+    const f2 = ((mine2.json || {}).decks || []).find(x => x.id === idA) || null;
+    chk('U-06', '卡组 CRUD：create（私有）→ mine 可见 → update 改名/改卡 → mine 校验',
+      'create 返回 D+12 位 id、deck.mine=true、owner=昵称、visibility=private、count=3、cards 深相等；'
+      + 'mine 列表里同一 id 的 cards 深相等；update 后 name/cards/count 全部换成新值',
+      `create ok=${(cr.json || {}).ok} id=${idA} mine=${d1.mine} owner=${d1.owner} vis=${d1.visibility} count=${d1.count}；`
+      + `mine#1 命中=${!!f1} cards=${JSON.stringify((f1 || {}).cards)}；`
+      + `update ok=${(up.json || {}).ok}；mine#2 name=${(f2 || {}).name} count=${(f2 || {}).count} cards=${JSON.stringify((f2 || {}).cards)}`,
+      (cr.json || {}).ok === true && /^D[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{12}$/.test(idA)
+      && d1.mine === true && d1.owner === '甲QA' && d1.visibility === 'private' && d1.count === 3
+      && JSON.stringify(d1.cards) === JSON.stringify(cardsA)
+      && !!f1 && JSON.stringify(f1.cards) === JSON.stringify(cardsA)
+      && (up.json || {}).ok === true
+      && !!f2 && f2.name === NAME_A2 && f2.count === 2
+      && JSON.stringify(f2.cards) === JSON.stringify(cardsA2),
+      'cards 必须整体深比较：只比张数会漏掉「改卡但张数没变」这类写入丢失');
+
+    /* ⑦ 卡号白名单（存储型 XSS 的老入口）+ 错误文案不回显载荷 */
+    const XSS = '<img src=x onerror=alert(1)>';
+    const xss = await uo('deck', 'create', { token: tokA, name: 'QA-XSS_' + tag, cards: [XSS] });
+    const mine3 = await uo('deck', 'mine', { token: tokA });
+    const cnt3 = ((mine3.json || {}).decks || []).length;
+    chk('U-07', '卡号白名单：XSS 载荷被拒，且错误文案不回显用户输入',
+      'create → ok:false（400）；err 中不含 <img，也不含 onerror；非法请求没有落库（mine 仍只有 1 个卡组）',
+      `status=${xss.status} err=${JSON.stringify((xss.json || {}).err)}；`
+      + `err 含 <img=${xss.txt.includes('<img')} 含 onerror=${/onerror/i.test(xss.txt)}；mine 卡组数=${cnt3}`,
+      xss.status === 400 && (xss.json || {}).ok === false
+      && !xss.txt.includes('<img') && !/onerror/i.test(xss.txt) && cnt3 === 1,
+      '卡号最终会被前端拼进 innerHTML；错误文案本身也会被渲染，回显载荷等于给一条反射型 XSS 通道');
+
+    /* ⑧ 私有卡组不可见（detail 与 copy 必须给出**同一个** 404，不泄露存在性） */
+    const regB = await uo('user', 'register', { username: NB, password: PW_B, nick: '乙QA' });
+    const rBj = regB.json || {};
+    if (rBj.uid) made.uids.push(rBj.uid);
+    if (rBj.token) made.tokens.push(rBj.token);
+    made.names.push(NB);
+    const tokB = rBj.token || '';
+    const detB = await uo('deck', 'detail', { token: tokB }, { id: idA });
+    const cpB = await uo('deck', 'copy', { token: tokB, id: idA });
+    const mineB0 = await uo('deck', 'mine', { token: tokB });
+    const cntB0 = ((mineB0.json || {}).decks || []).length;
+    chk('U-08', '私有卡组对他人等同不存在：detail / copy 都是 404「卡组不存在」',
+      'B（已登录他人）detail A 的私有组 → 404；B copy 同一 id → 404；两者 err 完全一致；B 的库里没有多出任何卡组',
+      `B 注册 ok=${rBj.ok}；detail status=${detB.status} err=${JSON.stringify((detB.json || {}).err)}；`
+      + `copy status=${cpB.status} err=${JSON.stringify((cpB.json || {}).err)}；B mine 卡组数=${cntB0}`,
+      rBj.ok === true && detB.status === 404 && cpB.status === 404
+      && (detB.json || {}).err === '卡组不存在' && (cpB.json || {}).err === '卡组不存在'
+      && cntB0 === 0,
+      '若 copy 私有组回「无权限」，就等于确认「这个 id 存在」—— 404 才有意义');
+
+    /* ⑨ 公开 + 复制闭环（发布 → 访客可见 → 他人复制 → 计数 +1 → 归属正确） */
+    const pub = await uo('deck', 'publish', { token: tokA, id: idA });
+    const b1 = await uo('deck', 'browse', {}, { q: NAME_A2 });
+    const v1 = ((b1.json || {}).decks || []).find(x => x.id === idA) || null;
+    const cntBefore = v1 ? v1.copy_count : -1;
+    const cp = await uo('deck', 'copy', { token: tokB, id: idA });
+    const idB = (cp.json || {}).id || '';
+    if (idB) made.decks.push(idB);
+    const cpDeck = (cp.json || {}).deck || {};
+    const b2 = await uo('deck', 'browse', {}, { q: NAME_A2 });
+    const v2 = ((b2.json || {}).decks || []).find(x => x.id === idA) || null;
+    const mineB1 = await uo('deck', 'mine', { token: tokB });
+    const mineA1 = await uo('deck', 'mine', { token: tokA });
+    const inB = ((mineB1.json || {}).decks || []).some(x => x.id === idB);
+    const inA = ((mineA1.json || {}).decks || []).some(x => x.id === idB);
+    chk('U-09', '公开 + 复制闭环：访客可浏览（无 owner_uid）、B 复制成功、源 copy_count 0→1、归属不串',
+      'publish 后 visibility=public；访客 browse 能命中该组且 owner=作者昵称、mine=false、响应不含 owner_uid；'
+      + 'B copy → 新 id ≠ 源 id、forked_from=源 id、visibility=private、cards 深相等；'
+      + '再 browse 源 copy_count=1；B mine 有副本、A mine 没有',
+      `publish ok=${(pub.json || {}).ok}/${(pub.json || {}).visibility}；`
+      + `访客 browse 命中=${!!v1} owner=${(v1 || {}).owner} mine=${(v1 || {}).mine} 含owner_uid=${b1.txt.includes('owner_uid')} copy_count=${cntBefore}；`
+      + `copy ok=${(cp.json || {}).ok} 新id=${idB}(≠源:${idB !== idA}) forked_from=${cpDeck.forked_from} vis=${cpDeck.visibility}；`
+      + `复制后 copy_count=${v2 ? v2.copy_count : 'n/a'}；B mine 命中=${inB}；A mine 命中=${inA}`,
+      (pub.json || {}).ok === true && (pub.json || {}).visibility === 'public'
+      && !!v1 && v1.visibility === 'public' && v1.owner === '甲QA' && v1.mine === false
+      && !b1.txt.includes('owner_uid') && cntBefore === 0
+      && (cp.json || {}).ok === true && idB !== '' && idB !== idA
+      && cpDeck.forked_from === idA && cpDeck.visibility === 'private'
+      && JSON.stringify(cpDeck.cards) === JSON.stringify(cardsA2)
+      && !!v2 && v2.copy_count === 1 && inB && !inA,
+      'owner_uid 是内部主键，给出去等于送一份可枚举的账号表；复制自己的组不刷热度，复制他人必须 +1');
+
+    /* ⑩ 落盘检查（密码摘要 / 索引 / 卡组 / 会话四件套） */
+    const uPath = path.join(STORE, 'users', uidA + '.json');
+    const uRaw = fs.existsSync(uPath) ? fs.readFileSync(uPath, 'utf8') : '';
+    const uj = uRaw ? JSON.parse(uRaw) : {};
+    const ph = String(uj.pass_hash || '');
+    const idxPath = path.join(STORE, 'users_idx', NA + '.txt');
+    const idxTxt = fs.existsSync(idxPath) ? fs.readFileSync(idxPath, 'utf8').trim() : '';
+    const dPath = path.join(STORE, 'decks', idA + '.json');
+    const dj = fs.existsSync(dPath) ? JSON.parse(fs.readFileSync(dPath, 'utf8')) : {};
+    const sPath = path.join(STORE, 'sessions', tokA + '.json');
+    const sj = fs.existsSync(sPath) ? JSON.parse(fs.readFileSync(sPath, 'utf8')) : {};
+    chk('U-10', '落盘检查：users/users_idx/decks/sessions 四类文件都已生成，密码为 bcrypt 摘要',
+      'users/<uid>.json 存在且 username 归一；pass_hash 以 $2y$ 开头、长度 > 20、≠ 明文密码，原文不含明文；'
+      + 'users_idx/<name>.txt 内容 = uid；decks/<id>.json 的 owner_uid/cards 正确；sessions/<token>.json 的 uid = uid',
+      `users=${fs.existsSync(uPath)} pass_hash=${ph.slice(0, 7)}…(${ph.length}) 明文命中=${uRaw.includes(PW_A)} username=${uj.username}；`
+      + `idx=${fs.existsSync(idxPath)}(${idxTxt === uidA ? '=uid' : idxTxt})；decks=${fs.existsSync(dPath)}(owner=${dj.owner_uid} cards=${JSON.stringify(dj.cards)})；`
+      + `sessions=${fs.existsSync(sPath)}(uid=${sj.uid})`,
+      fs.existsSync(uPath) && uj.username === NA
+      && /^\$2y\$/.test(ph) && ph.length > 20 && ph !== PW_A && !uRaw.includes(PW_A)
+      && idxTxt === uidA
+      && dj.owner_uid === uidA && JSON.stringify(dj.cards) === JSON.stringify(cardsA2)
+      && sj.uid === uidA,
+      'file_exists 只看「有没有」；长度与 $2y$ 前缀才能证明落的是 bcrypt 而不是明文/占位符');
+
+    /* ⑪ 清理：只删本轮记录的 id，删完自查「我的没剩 / 别人的没少」 */
+    let removed = 0;
+    const del = p => { if (fs.existsSync(p)) { try { fs.unlinkSync(p); removed++; } catch (e) { } } };
+    for (const uid of made.uids) { del(path.join(STORE, 'users', uid + '.json')); del(path.join(STORE, 'users', uid + '.json.lock')); }
+    for (const n of made.names) del(path.join(STORE, 'users_idx', n + '.txt'));
+    for (const id of made.decks) { del(path.join(STORE, 'decks', id + '.json')); del(path.join(STORE, 'decks', id + '.json.lock')); }
+    for (const t of made.tokens) { del(path.join(STORE, 'sessions', t + '.json')); del(path.join(STORE, 'sessions', t + '.json.lock')); }
+
+    const leftover = [];                                  // 我建的还活着 → 清理失败
+    for (const uid of made.uids) if (fs.existsSync(path.join(STORE, 'users', uid + '.json'))) leftover.push('users/' + uid + '.json');
+    for (const n of made.names) if (fs.existsSync(path.join(STORE, 'users_idx', n + '.txt'))) leftover.push('users_idx/' + n + '.txt');
+    for (const id of made.decks) if (fs.existsSync(path.join(STORE, 'decks', id + '.json'))) leftover.push('decks/' + id + '.json');
+    for (const t of made.tokens) if (fs.existsSync(path.join(STORE, 'sessions', t + '.json'))) leftover.push('sessions/' + t + '.json');
+    const collateral = [];                                // 开工前就有的文件现在没了 → 误删他人资产
+    const foreign = [];                                   // 本轮之外新增的文件（并行代理可能在跑），仅提示不判红
+    for (const d of SUBDIRS) {
+      const now = new Set(listDir(d));
+      for (const f of snap[d]) if (!now.has(f)) collateral.push(d + '/' + f);
+      for (const f of now) if (!snap[d].has(f)) foreign.push(d + '/' + f);
+    }
+    chk('U-11', '用例自清：本轮创建的用户/卡组/会话文件全部删除，未动他人文件',
+      '按 uid/deckId/token 精确定点删除后，本轮创建的 4 类文件一个不剩；开工前快照里的文件一个不少；'
+      + '不使用通配/整目录删除',
+      `已删 ${removed} 个（用户 ${made.uids.length}、索引 ${made.names.length}、卡组 ${made.decks.length}、会话 ${made.tokens.length}）；`
+      + `残留=${JSON.stringify(leftover)}；误删=${JSON.stringify(collateral)}；`
+      + `本轮之外新增=${foreign.length ? JSON.stringify(foreign.slice(0, 5)) : '无'}`,
+      leftover.length === 0 && collateral.length === 0,
+      'store_data/ 是真实资产目录：清理必须按 id 白名单删，rm -rf 或 *.json 通配会把别人的账号一起带走');
+  }
+
   /* ---------- 汇总 ---------- */
   console.log('\n══════════ 汇总 ══════════');
   const pass = R.filter(x => x.ok).length, fail = R.filter(x => !x.ok);

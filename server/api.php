@@ -14,6 +14,8 @@ if (!is_dir($ROOMS)) { mkdir($ROOMS, 0777, true); }
 // v1.4：房间 GC（6h 无人使用即删除）。与 tools/clean_rooms.php 共用同一份实现，
 // 避免「API 里一套阈值、CLI 里另一套」—— 那种分叉最后一定会有一边悄悄失准。
 require_once __DIR__ . '/rooms_gc.php';
+// docs/14 Phase 1：用户 / 卡组 / 会话的持久存储。房间状态**不**进这一层（临时态，6h 就被 GC）。
+require_once __DIR__ . '/store.php';
 
 // D1：side（侧边区）是自制区，官方规则里不存在，本次彻底删除。
 // ⚠️ 反向操作（从常量里删元素）比加元素更危险：加漏一处只是静默失效，删漏一处会让老前端仍在发的
@@ -1215,6 +1217,242 @@ function seatByToken(array $r, ?string $token): string {
 /* ---------- actions ---------- */
 $act = $_GET['act'] ?? '';
 $in = body();
+// 用户/卡组用 ?act=user&op=login 这种「act + op 都走 query」的形态：
+// 它们是一次性单发操作（没有房间 ops 那种批量语义），塞进 body 只会让 curl 调试更啰嗦。
+$uop = sstr($_GET['op'] ?? '');
+
+/* ==================== 用户系统 + 卡组库（docs/14 Phase 1）====================
+ * 三条安全底线（任何一条破了都是真漏洞，不是「体验问题」）：
+ *  ① 密码只存 password_hash() 的 bcrypt 摘要，**任何响应都不回显 pass_hash**；
+ *  ② token 只认 POST body，绝不读 query —— URL 会进访问日志 / 浏览器历史 / Referer；
+ *  ③ 卡号入库前过 validCardId() 白名单：卡号最终会被前端拼进 innerHTML，是存储型 XSS 的老入口。
+ */
+
+/** 从 body 里的 token 反查当前用户；失败即 fail（观战/房间 seat token 与这里完全无关） */
+function needAuth(array $in): array
+{
+    $t = trim(sstr($in['token'] ?? ''));
+    $s = $t === '' ? null : store()->getSession($t);
+    if (!$s) fail('未登录或登录已过期，请重新登录', 401);
+    $u = store()->getUserById((string)($s['uid'] ?? ''));
+    if (!$u) fail('未登录或登录已过期，请重新登录', 401);
+    return $u;
+}
+
+/** 卡组名/卡号的统一校验。空名拒、超长拒、卡号必须过白名单 */
+function normDeckName($v): string
+{
+    $n = trim(sstr($v));
+    if ($n === '') fail('卡组名不能为空');
+    if (mb_strlen($n) > 24) fail('卡组名最多 24 个字');
+    return $n;
+}
+function normCards($raw): array
+{
+    if (!is_array($raw)) fail('cards 必须是卡号数组');
+    $out = [];
+    foreach ($raw as $c) {
+        $cid = trim(sstr($c));
+        // 不把用户输入回显进 err：错误文案本身也会被前端渲染，回显等于给了一条反射型 XSS 路径
+        if (!validCardId($cid)) fail('卡号格式不合法（只允许「字母数字-字母数字」，如 CH-1234）');
+        $out[] = $cid;
+    }
+    if (count($out) > DECK_MAX_CARDS) fail('卡组最多 ' . DECK_MAX_CARDS . ' 张');
+    return $out;
+}
+function normVisibility($v): string
+{
+    return sstr($v) === 'public' ? 'public' : 'private';
+}
+
+/** 对外的卡组视图：**剔除 owner_uid**，只给昵称。uid 是内部主键，给出去等于送一份可枚举的账号表 */
+function deckView(array $d, string $viewerUid, string $ownerNick): array
+{
+    $cards = is_array($d['cards'] ?? null) ? array_values(array_map('strval', $d['cards'])) : [];
+    return [
+        'id' => (string)$d['id'],
+        'name' => (string)($d['name'] ?? ''),
+        'cards' => $cards,
+        'count' => count($cards),
+        'visibility' => (($d['visibility'] ?? 'private') === 'public') ? 'public' : 'private',
+        'copy_count' => (int)($d['copy_count'] ?? 0),
+        'forked_from' => isset($d['forked_from']) && $d['forked_from'] !== '' ? (string)$d['forked_from'] : null,
+        'updated_at' => (int)($d['updated_at'] ?? $d['created_at'] ?? 0),
+        'mine' => ((string)($d['owner_uid'] ?? '')) === $viewerUid && $viewerUid !== '',
+        'owner' => $ownerNick,
+    ];
+}
+/** 批量取昵称（公开库列表要显示作者），同一次请求内按 uid 缓存，避免 60 条列表读 60 次盘 */
+function nickOf(string $uid, array &$cache): string
+{
+    if ($uid === '') return '';
+    if (isset($cache[$uid])) return $cache[$uid];
+    $u = store()->getUserById($uid);
+    $cache[$uid] = $u ? (string)($u['nick'] ?? '') : '';
+    return $cache[$uid];
+}
+
+if ($act === 'user') {
+    if ($uop === 'register') {
+        $name = strtolower(trim(sstr($in['username'] ?? '')));
+        if (!preg_match('/^[a-z0-9_-]{3,20}$/', $name)) {
+            fail('用户名只能是 3-20 位字母/数字/下划线/短横线');
+        }
+        $pw = sstr($in['password'] ?? '');
+        if (strlen($pw) < 6) fail('密码至少 6 位');
+        // bcrypt 只取前 72 字节：超长部分静默失效，用户以为设了长密码其实没用 → 直接拒
+        if (strlen($pw) > 72) fail('密码最多 72 字节');
+        $nick = mb_substr(trim(sstr($in['nick'] ?? '')), 0, 24);
+        if ($nick === '') $nick = $name;
+        try {
+            $u = store()->createUser($name, password_hash($pw, PASSWORD_DEFAULT), $nick);
+        } catch (RuntimeException $e) {
+            fail($e->getMessage() === 'USERNAME_TAKEN' ? '用户名已被占用' : '注册失败，请重试', 409);
+        }
+        $tok = store()->createSession($u['uid']);
+        echo json_encode(['ok' => true, 'token' => $tok, 'uid' => $u['uid'],
+                          'username' => $u['username'], 'nick' => $u['nick']], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+    if ($uop === 'login') {
+        $name = strtolower(trim(sstr($in['username'] ?? '')));
+        $pw = sstr($in['password'] ?? '');
+        $u = $name === '' ? null : store()->getUserByName($name);
+        // 「用户名不存在」与「密码错」必须同一个文案：分开说等于送一套账号枚举接口
+        if (!$u || !password_verify($pw, (string)($u['pass_hash'] ?? ''))) {
+            fail('用户名或密码错误', 401);
+        }
+        $tok = store()->createSession($u['uid']);
+        echo json_encode(['ok' => true, 'token' => $tok, 'uid' => $u['uid'],
+                          'username' => $u['username'], 'nick' => $u['nick']], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+    if ($uop === 'logout') {
+        // 幂等：token 无效也回 ok。否则前端无法区分「已经登出」与「登出失败」而反复重试
+        store()->deleteSession(trim(sstr($in['token'] ?? '')));
+        echo json_encode(['ok' => true]); exit;
+    }
+    if ($uop === 'me') {
+        $u = needAuth($in);
+        echo json_encode(['ok' => true, 'uid' => $u['uid'], 'username' => $u['username'],
+                          'nick' => $u['nick']], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+    if ($uop === 'rename') {
+        $u = needAuth($in);
+        $nick = mb_substr(trim(sstr($in['nick'] ?? '')), 0, 24);
+        if ($nick === '') fail('昵称不能为空');
+        store()->updateUser($u['uid'], ['nick' => $nick]);
+        echo json_encode(['ok' => true, 'nick' => $nick], JSON_UNESCAPED_UNICODE); exit;
+    }
+    fail('unknown user op');
+}
+
+if ($act === 'deck') {
+    $cache = [];
+    if ($uop === 'browse') {
+        // 公开浏览：不需要登录（访客也能看，才叫「公开」）。但**只吐公开卡组**，且不带 owner_uid。
+        $list = store()->listPublicDecks(80, sstr($_GET['q'] ?? ''));
+        $out = [];
+        foreach ($list as $d) {
+            $out[] = deckView($d, '', nickOf((string)($d['owner_uid'] ?? ''), $cache));
+        }
+        echo json_encode(['ok' => true, 'decks' => $out], JSON_UNESCAPED_UNICODE); exit;
+    }
+    if ($uop === 'detail') {
+        $d = store()->getDeck(trim(sstr($_GET['id'] ?? ($in['id'] ?? ''))));
+        if (!$d) fail('卡组不存在', 404);
+        $viewer = '';
+        $t = trim(sstr($in['token'] ?? ''));
+        $s = $t === '' ? null : store()->getSession($t);
+        if ($s) $viewer = (string)($s['uid'] ?? '');
+        $isOwner = $viewer !== '' && $viewer === (string)($d['owner_uid'] ?? '');
+        if (($d['visibility'] ?? 'private') !== 'public' && !$isOwner) fail('卡组不存在', 404);  // 私有卡组对他人等同不存在
+        echo json_encode(['ok' => true,
+                          'deck' => deckView($d, $viewer, nickOf((string)($d['owner_uid'] ?? ''), $cache))],
+                         JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    $me = needAuth($in);            // 以下全部需要登录
+    $uid = (string)$me['uid'];
+
+    if ($uop === 'mine') {
+        $out = [];
+        foreach (store()->listUserDecks($uid) as $d) {
+            $out[] = deckView($d, $uid, (string)($me['nick'] ?? ''));
+        }
+        echo json_encode(['ok' => true, 'decks' => $out], JSON_UNESCAPED_UNICODE); exit;
+    }
+    if ($uop === 'create') {
+        if (store()->countUserDecks($uid) >= DECK_MAX_PER_USER) fail('卡组数量已达上限（' . DECK_MAX_PER_USER . ' 个）');
+        $d = store()->createDeck([
+            'owner_uid' => $uid,
+            'name' => normDeckName($in['name'] ?? ''),
+            'cards' => normCards($in['cards'] ?? []),
+            'visibility' => normVisibility($in['visibility'] ?? 'private'),
+            'forked_from' => null,
+            'copy_count' => 0,
+        ]);
+        echo json_encode(['ok' => true, 'id' => $d['id'],
+                          'deck' => deckView($d, $uid, (string)($me['nick'] ?? ''))], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+    if ($uop === 'update' || $uop === 'publish' || $uop === 'unpublish' || $uop === 'delete' || $uop === 'copy') {
+        $id = trim(sstr($in['id'] ?? ''));
+        $src = store()->getDeck($id);
+        if ($src && ($src['owner_uid'] ?? '') !== $uid) {
+            // 别人的卡组：只有 copy 有意义（且必须公开）；其余操作一律按「不存在」处理，不泄露存在性
+            if ($uop !== 'copy' || ($src['visibility'] ?? 'private') !== 'public') {
+                $src = null;
+            }
+        }
+        if (!$src) fail('卡组不存在', 404);
+        $isMine = ($src['owner_uid'] ?? '') === $uid;
+
+        if ($uop === 'delete') {
+            store()->deleteDeck($id);
+            echo json_encode(['ok' => true]); exit;
+        }
+        if ($uop === 'publish' || $uop === 'unpublish') {
+            store()->updateDeck($id, ['visibility' => $uop === 'publish' ? 'public' : 'private']);
+            echo json_encode(['ok' => true, 'id' => $id, 'visibility' => $uop === 'publish' ? 'public' : 'private'],
+                             JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        if ($uop === 'update') {
+            $patch = [];
+            if (array_key_exists('name', $in)) $patch['name'] = normDeckName($in['name']);
+            if (array_key_exists('cards', $in)) $patch['cards'] = normCards($in['cards']);
+            if (array_key_exists('visibility', $in)) $patch['visibility'] = normVisibility($in['visibility']);
+            if (!$patch) fail('没有要改的字段');
+            store()->updateDeck($id, $patch);
+            $fresh = store()->getDeck($id);
+            echo json_encode(['ok' => true, 'deck' => deckView($fresh ?: $src, $uid, (string)($me['nick'] ?? ''))],
+                             JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        // copy：核心功能（docs/14 §0 第 4 条）—— 复制一份进自己的库，源 copy_count++
+        if (store()->countUserDecks($uid) >= DECK_MAX_PER_USER) fail('卡组数量已达上限（' . DECK_MAX_PER_USER . ' 个）');
+        $cards = is_array($src['cards'] ?? null) ? array_values(array_map('strval', $src['cards'])) : [];
+        $name = mb_substr((string)($src['name'] ?? '未命名') . '（副本）', 0, 24);
+        $new = store()->createDeck([
+            'owner_uid' => $uid,
+            'name' => $name,
+            // ⚠️ 复制必须是**深拷贝卡号数组**：直接引用 $src['cards'] 在文件后端下没问题，
+            // 但换 MySQL 后若用同一份 JSON 串写库，任何「就地改副本」都会串改源（先例：房间数组引用）
+            'cards' => $cards,
+            'visibility' => 'private',            // 副本默认私有：是否公开由作者自己决定
+            'forked_from' => $id,
+            'copy_count' => 0,
+        ]);
+        if (!$isMine) store()->incrementCopyCount($id);   // 复制自己的卡组不该给自己刷热度
+        echo json_encode(['ok' => true, 'id' => $new['id'],
+                          'deck' => deckView($new, $uid, (string)($me['nick'] ?? ''))], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+    fail('unknown deck op');
+}
 
 // v1.4 房间 GC：每个请求先扫一遍（内部 5 分钟节流，命中节流窗口时只 stat 一个戳文件）。
 // act=list 强制扫：大厅刷新是人手动触发的、频率低，用户点进来时看到的就是删干净后的列表。

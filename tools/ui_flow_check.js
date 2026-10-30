@@ -31,7 +31,7 @@ const { JSDOM, VirtualConsole } = loadJsdom();
 const INDEX = fs.readFileSync(path.join(WEBDIR, 'index.html'), 'utf8');
 const STYLE = fs.readFileSync(path.join(WEBDIR, 'style.css'), 'utf8');
 const SRC = {};
-for (const f of ['app.js', 'zh.js', 'detail.js', 'rules.js', 'gallery.js', 'extras.js']) SRC[f] = fs.readFileSync(path.join(WEBDIR, f), 'utf8');
+for (const f of ['app.js', 'zh.js', 'detail.js', 'rules.js', 'gallery.js', 'extras.js', 'auth.js', 'decklib.js']) SRC[f] = fs.readFileSync(path.join(WEBDIR, f), 'utf8');
 let CARDS_TXT = null;
 
 /* ────────── 结果收集 ────────── */
@@ -80,6 +80,9 @@ async function boot(o) {
   // 只有显式 o.extras 的用例才按真实顺序插在 app.js 之前。
   if (o.extras) inject(SRC['extras.js']);
   inject(SRC['app.js']); inject(SRC['gallery.js']);
+  // docs/14 Phase 1：账号 + 卡组库两个新模块。默认不注入 —— 既有 98 条断言的观测面
+  // 是在「没有这两个模块」的前提下写的，全量注入会平白多出 authBar 文案变化等噪音。
+  if (o.auth) { inject(SRC['auth.js']); inject(SRC['decklib.js']); }
   const t0 = Date.now();
   while (Date.now() - t0 < 90000) {
     try { if (w.LyceeApp && Object.keys(w.LyceeApp.getCards()).length > 9000) break; } catch (e) { }
@@ -1407,6 +1410,141 @@ function tapOps(w) {
         + '会被两边钉住而拉伸 —— 当时 [T] 角标宽 702px、正好等于场地行宽，整条可点还会吃掉底下所有拖拽起点');
     }
 
+    v.dom.window.close();
+  }
+
+  /* ─────── M. 账号 + 卡组库（docs/14 Phase 1，auth.js / decklib.js）───────
+   * 这一节是**真实链路**：jsdom 里的 fetch 被 boot() 代理到真 php 服务，所以注册 / 建组 / 列表
+   * 走的是同一套 api.php + store.php。跑完必须把自己建的 store 文件删干净（按 uid/token/deckId 点名删，
+   * 绝不按通配删 —— store_data 里可能有真人数据）。 */
+  section('M. 账号 + 卡组库（auth.js / decklib.js）');
+  {
+    const tag = Math.random().toString(36).slice(2, 8);
+    const uname = 'ui_' + tag;
+    const SU = path.join(ROOT, 'server', 'store_data');
+    const cleanup = { uid: '', token: '', decks: [] };
+    const apiJson = async (qs, body) => {
+      const r = await fetch(API + '?' + qs, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body || {}),
+      });
+      let j = null; try { j = await r.json(); } catch (e) { j = null; }
+      return { status: r.status, j };
+    };
+
+    const v = await boot({ auth: true, promptValue: 'UI卡组' });
+    const w = v.w, d = w.document;
+    const A = w.LyceeAuth;
+    const keys = ['token', 'user', 'isLoggedIn', 'open', 'require', 'logout', 'onChange', 'api'];
+    const missing = keys.filter(k => !A || typeof A[k] !== 'function');
+    chk('L-U25', 'auth.js 对外契约（docs/14 §10.4 冻结的 8 个方法）齐全，且与房间会话互不干扰',
+      'window.LyceeAuth 存在且 8 个方法全为 function；初始未登录时 #authState 显示「未登录」、'
+      + 'localStorage 里不得出现房间会话键 lycee_mix_session',
+      `缺方法=${JSON.stringify(missing)}；#authState=${JSON.stringify(txt(w, '#authState'))}；`
+      + `lycee_mix_session=${w.localStorage.getItem('lycee_mix_session') === null ? 'null（正确）' : '存在（错）'}`,
+      !!A && missing.length === 0 && /未登录/.test(txt(w, '#authState'))
+      && w.localStorage.getItem('lycee_mix_session') === null,
+      '登录 token 与房间 seat token 是两套凭证：混用会让「登出」顺手清掉正在进行的对局座位');
+
+    // —— 弹窗：打开 / 切注册 / 昵称行出现 / 关闭 ——
+    click(w, '#btnAuthLogin');
+    await sleep(60);
+    const ovOpen = d.querySelector('#authOverlay').hidden === false;
+    click(w, '.auth-tab[data-mode="register"]');
+    await sleep(60);
+    const nickShown = d.querySelector('#authNickRow').hidden === false;
+    const submitText = txt(w, '#btnAuthSubmit').trim();
+    click(w, '#btnAuthClose');
+    await sleep(60);
+    const ovClosed = d.querySelector('#authOverlay').hidden === true;
+    chk('L-U26', '账号弹窗：点「登录/注册」打开、切到注册显示昵称框并改按钮文案、点 ✕ 关闭',
+      '打开后 #authOverlay 可见；切 register 后 #authNickRow 可见且按钮文案为「注册」；点 ✕ 后隐藏',
+      `打开=${ovOpen} 昵称行=${nickShown} 按钮=${JSON.stringify(submitText)} 关闭=${ovClosed}`,
+      ovOpen && nickShown && submitText === '注册' && ovClosed);
+
+    // —— 真实注册（走 api.php + store.php）——
+    click(w, '#btnAuthLogin'); await sleep(50);
+    click(w, '.auth-tab[data-mode="register"]'); await sleep(30);
+    typeIn(w, '#authUser', uname);
+    typeIn(w, '#authPass', 'pw123456');
+    typeIn(w, '#authNick', 'UI甲');
+    click(w, '#btnAuthSubmit');
+    await sleep(1400);
+    let saved = null; try { saved = JSON.parse(w.localStorage.getItem('lycee_mix_user') || 'null'); } catch (e) { }
+    cleanup.uid = (saved && saved.uid) || ''; cleanup.token = (saved && saved.token) || '';
+    const loggedIn = !!(saved && /^[a-f0-9]{64}$/.test(saved.token || ''));
+    const stateTxt = txt(w, '#authState');
+    chk('L-U27', '真实注册链路：填表→提交→localStorage 落 token→页头切成「☁ 昵称」',
+      'localStorage[lycee_mix_user] 里有 64 位 hex token 与昵称；#authState 含「UI甲」；'
+      + '弹窗自动关闭；#btnAuthLogout 可见、#btnAuthLogin 隐藏',
+      `token=${loggedIn ? '64hex ✓' : JSON.stringify((saved || {}).token)}；#authState=${JSON.stringify(stateTxt)}；`
+      + `弹窗关=${d.querySelector('#authOverlay').hidden === true}；`
+      + `登出键可见=${d.querySelector('#btnAuthLogout').hidden === false}`,
+      loggedIn && /UI甲/.test(stateTxt)
+      && d.querySelector('#authOverlay').hidden === true
+      && d.querySelector('#btnAuthLogout').hidden === false
+      && d.querySelector('#btnAuthLogin').hidden === true);
+
+    // —— 卡组库：把当前构筑存到服务端 → 列表出现 → 角标正确 ——
+    w.LyceeApp.setDeckIntoBuilder(['CH-0001', 'CH-0002', 'CH-0003']);
+    await sleep(120);
+    click(w, '#btnDeckLib');
+    await sleep(900);
+    const libOpen = d.querySelector('#deckLibOverlay').hidden === false;
+    click(w, '#btnDeckLibSave');
+    await sleep(1400);
+    const rows = d.querySelectorAll('#deckLibList .dl-row');
+    const firstRow = rows[0] ? rows[0].textContent : '';
+    const hasName = /UI卡组/.test(firstRow), hasCount = /3 张/.test(firstRow);
+    chk('L-U28', '卡组库：装入构筑器→「把当前构筑存到服务端」→「我的卡组」出现该组（实名 + 张数）',
+      '#deckLibOverlay 打开；点保存后列表至少 1 行，行内文本含卡组名「UI卡组」与「3 张」',
+      `面板开=${libOpen} 行数=${rows.length} 首行=${JSON.stringify(firstRow.slice(0, 60))}`,
+      libOpen && rows.length >= 1 && hasName && hasCount);
+
+    // 记录本轮创建的 deck id，供清理
+    {
+      const r = await apiJson('act=deck&op=mine', { token: cleanup.token });
+      cleanup.decks = (((r.j || {}).decks) || []).map(x => x.id);
+    }
+
+    // —— XSS：卡组名是用户输入，列表必须按文本渲染 ——
+    {
+      const evil = '<img src=x onerror="window.__pwn=1">';
+      const rc = await apiJson('act=deck&op=create', { token: cleanup.token, name: evil.slice(0, 24), cards: ['CH-0001'] });
+      if (rc.j && rc.j.id) cleanup.decks.push(rc.j.id);
+      click(w, '#btnDeckLibReload');
+      await sleep(900);
+      const imgs = d.querySelectorAll('#deckLibList img').length;
+      const lit = /<img/.test(txt(w, '#deckLibList'));
+      chk('L-U29', '卡组名 XSS：服务端存下来的恶意名必须在列表里当**文本**显示（不得生成 <img>）',
+        '#deckLibList 内 <img> 数量为 0，且列表文本里能看到字面量「<img」；window.__pwn 未被置位',
+        `<img> 节点=${imgs} 文本含字面量=${lit} window.__pwn=${w.__pwn === undefined ? 'undefined ✓' : w.__pwn}`,
+        imgs === 0 && lit && w.__pwn === undefined,
+        '这是本项目踩过的 P0（存储型 XSS）：卡组名来自用户输入，任何 innerHTML 拼接都会在对手浏览公开库时执行');
+    }
+
+    // —— 登出 ——
+    click(w, '#btnAuthLogout');
+    await sleep(700);
+    const afterOut = w.localStorage.getItem('lycee_mix_user');
+    const stateAfter = txt(w, '#authState');
+    const libClosed = d.querySelector('#deckLibOverlay').hidden === true;
+    chk('L-U30', '登出：清 token、页头回「未登录」、开着的卡组库自动收起（否则后续每个按钮都是 401）',
+      'localStorage 里 lycee_mix_user 被移除；#authState 含「未登录」；#deckLibOverlay 已关闭',
+      `localStorage=${afterOut === null ? 'null ✓' : '仍存在'}；#authState=${JSON.stringify(stateAfter)}；卡组库关=${libClosed}`,
+      afterOut === null && /未登录/.test(stateAfter) && libClosed);
+
+    // —— 清理：只按本轮拿到的 uid / token / deckId 点名删文件 ——
+    let removed = 0;
+    const del = p => { try { if (fs.existsSync(p)) { fs.unlinkSync(p); removed++; } } catch (e) { } };
+    if (cleanup.uid) del(path.join(SU, 'users', cleanup.uid + '.json'));
+    del(path.join(SU, 'users_idx', uname + '.txt'));
+    if (cleanup.token) del(path.join(SU, 'sessions', cleanup.token + '.json'));
+    for (const id of cleanup.decks) {
+      del(path.join(SU, 'decks', id + '.json'));
+      del(path.join(SU, 'decks', id + '.json.lock'));
+    }
+    console.log(`  （清理本轮 store 文件 ${removed} 个：user=${cleanup.uid || '-'} decks=${cleanup.decks.length}）`);
     v.dom.window.close();
   }
 

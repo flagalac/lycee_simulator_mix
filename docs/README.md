@@ -26,6 +26,7 @@
 | [11-turn-semantics-and-rule-assist-plan.md](11-turn-semantics-and-rule-assist-plan.md) | v1.2 横置区通用化 + 同オーダー/隣接/同列判定 + 空白格右键菜单 | 改判定/桌面交互前必读 |
 | [12-turn-phase-and-cost-payment-plan.md](12-turn-phase-and-cost-payment-plan.md) | v1.3~v1.5 回合/阶段流程 + `[T]` 支付 + 术语中文化 + 抽牌额度；§11 记录 v1.4 抽牌控件去重 | 改回合流程前必读 |
 | [13-tapped-zone-aside-refactor.md](13-tapped-zone-aside-refactor.md) | **v1.6 契约冻结**：`[T]`＝原地旋转 90°、`tapped` 回归「横置区（卡效横放暂存）」、新增 `op wakeup`、v3→v4 迁移 | 动 `[T]`/横置区/唤醒前必读 |
+| [14-user-and-deck-system-plan.md](14-user-and-deck-system-plan.md) | **v2.0 用户系统 + 卡组库**（Phase 1 已交付）：`DataStore` 抽象 + `JsonFileStore`、`act=user`/`act=deck`、公开库与复制；**§10 为已冻结的实施契约**，§7 是 Phase 2 迁 MySQL 的 DDL | 改账号/卡组/存储层前必读 |
 | [../rule/lycee_verture_rule_text_all.txt](../rule/lycee_verture_rule_text_all.txt) | 官方 LYCEE OVERTURE ジャッジ用詳細ルール全文（编号 0001–1600） | 裁定基准 |
 
 ## 模块进度速览（2026-10-26 · v0.7）

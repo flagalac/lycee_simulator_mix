@@ -525,3 +525,116 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
   .turn-phase,.turn-tp,.turn-ntp,.turn-todo{font-size:10px;padding:0 6px}
   #btnPhaseNext,#btnTurnPass,#btnWarmup{font-size:10px;padding:0 5px}
 }
+
+/* ═══════════ docs/14 Phase 1 · 账号条 / 账号弹窗 / 卡组库弹窗 ═══════════
+   作用域纪律（为什么这么写）：
+   - 本节**只追加**，文件上方任何既有规则一个字节都没动（尤其 .zone / .pile / #tableWrap /
+     #logPanel / #creatorOverlay —— 桌面定位是修了一整轮才稳的，改一像素就复发「卡堆全重合」）。
+   - 通用遮罩一律写成 `#authOverlay.overlay` / `#deckLibOverlay.overlay` 的**id+class 双限定**：
+     全仓库只有这两个节点带 class="overlay"（已 grep 确认，JS 也不动态加这个类），
+     双限定后即使以后有人复用 .overlay，也绝不可能误伤 #creatorOverlay / #modal。
+   - 其余选择器全部带 .auth* / .decklib* / .dl-* 前缀，与既有类名无交集。 */
+
+/* 账号条：放在大厅标题下方右侧（#lobby 是 column flex，margin-left:auto 贴右）；
+   未登录时状态字是「淡色」，不抢构筑器的注意力 —— 账号不是入场门票 */
+.authbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 10px auto}
+#authState{font-size:12px;color:var(--tx2)}
+.authbar button{padding:4px 10px;font-size:12px}
+
+/* 通用遮罩（只服务 docs/14 的两个新弹窗，见文件头的作用域说明）
+   z-index：auth 130 > decklib 110 > #creatorOverlay 80 > #modal 60 —— 登录框永远压在最上面，
+   因为 LyceeDeckLib.open() 是「先 require 登录、再开卡组库」的顺序 */
+#authOverlay.overlay,
+#deckLibOverlay.overlay{
+  position:fixed;inset:0;background:#000a;z-index:110;
+  display:flex;align-items:center;justify-content:center;padding:16px;
+}
+#authOverlay.overlay{z-index:130}
+
+/* 弹窗盒：居中 + 最大宽高 + 内部滚动（列表再长也不把弹窗顶出视口） */
+.authbox,.decklibbox{
+  position:relative;display:flex;flex-direction:column;
+  background:var(--panel);border:1px solid var(--line);border-radius:14px;
+  padding:16px 16px 14px;box-shadow:0 12px 40px #000c;
+  max-height:min(88vh,820px);overflow:auto;
+}
+.authbox{width:min(92vw,380px)}
+.decklibbox{width:min(92vw,760px)}
+.authbox h3,.decklibbox h3{margin:0 32px 10px 0;font-size:16px}
+/* 账号表单：用户名字段是 <label>用户名 <input></label>，竖排更好读；.panel label 那套只管构筑面板 */
+.authbox label{display:flex;flex-direction:column;gap:4px;margin:8px 0;font-size:12px;color:var(--tx2)}
+.authbox label input{width:100%}
+
+/* Tab（登录/注册、我的卡组/公开库）：选中态靠 aria-selected，不再另加 .active，
+   避免「视觉选中」和「无障碍选中」两套真相源 */
+.auth-tabs,.decklib-tabs{
+  display:flex;gap:6px;flex-wrap:wrap;
+  margin:0 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line);
+}
+.auth-tab,.dl-tab{
+  background:transparent;border:1px solid transparent;border-radius:8px;
+  padding:5px 14px;font-size:13px;color:var(--tx2);
+}
+.auth-tab:hover,.dl-tab:hover{color:var(--tx);border-color:var(--acc2)}
+.auth-tab[aria-selected="true"],.dl-tab[aria-selected="true"]{
+  background:var(--panel2);border-color:var(--acc);color:var(--tx);font-weight:700;
+}
+
+/* 提示行：接口失败的中文 err 直接落在这里（textContent），红系但不高饱和，和 --acc2 同族 */
+.authmsg,.decklib-msg{
+  min-height:18px;margin-top:8px;font-size:12px;color:var(--acc2);
+  line-height:1.6;word-break:break-word;
+}
+
+/* 工具条：搜索框占满剩余宽度，两个按钮不换行挤压 */
+.decklib-tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+.decklib-tools input{flex:1 1 180px;min-width:0}
+.decklib-tools input:disabled{opacity:.45;cursor:not-allowed}
+
+/* 卡组列表：自身滚动（min-height:0 是 flex 子项能滚动的前提，否则会被内容顶高） */
+.decklib-list{
+  flex:1 1 auto;min-height:0;overflow:auto;
+  background:var(--panel2);border:1px solid var(--line);border-radius:10px;
+  padding:6px;
+}
+.decklib-list .dl-row:last-child{margin-bottom:0}
+.dl-row{
+  display:flex;gap:10px;align-items:center;
+  padding:8px 10px;margin-bottom:6px;
+  background:var(--panel);border:1px solid var(--line);border-radius:8px;
+}
+.dl-row:hover{border-color:var(--acc2)}
+.dl-main{flex:1 1 auto;min-width:0}
+.dl-title{display:flex;align-items:center;gap:6px;min-width:0}
+.dl-name{
+  min-width:0;max-width:100%;font-weight:700;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;   /* 24 字长名不许顶开按钮列 */
+}
+.dl-meta{
+  margin-top:2px;font-size:11px;color:var(--tx2);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.dl-badge{flex:none;font-size:10px;line-height:1.6;padding:0 6px;border-radius:8px;border:1px solid var(--line);color:var(--tx2)}
+.dl-public{background:#1f3a2a;border-color:#2f5a3f;color:#7fd79b}
+.dl-private{background:#2a2f3a;border-color:var(--line);color:var(--tx2)}
+.dl-fork{background:#3a2f4a;border-color:#54406b;color:#d3b4ee}
+
+/* 行内按钮：装入构筑器在最左（最常用）；delete 用暗红描边，避免和 primary 抢眼 */
+.dl-acts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;flex:0 0 auto;max-width:58%}
+.dl-btn{padding:4px 10px;font-size:12px;white-space:nowrap}
+.dl-btn.primary{background:var(--acc);border-color:var(--acc);color:#fff}
+.dl-btn.danger{color:#f0917b;border-color:#6a3a34}
+.dl-btn.danger:hover{background:#4a2622;border-color:var(--acc)}
+.dl-btn:disabled{opacity:.5;cursor:not-allowed}
+
+/* 空态 / 加载中：一行居中引导文案，撑起列表区高度（否则空列表像「坏了」） */
+.dl-empty{padding:34px 12px;text-align:center;font-size:12px;line-height:1.8;color:var(--tx2)}
+
+/* 窄屏：弹窗宽度收敛到 94vw，列表行允许按钮整体换到第二行 */
+@media (max-width:760px){
+  #authOverlay.overlay,#deckLibOverlay.overlay{padding:8px}
+  .authbox,.decklibbox{width:min(94vw,720px);max-height:90vh}
+  .decklib-tools input{flex:1 1 100%}
+  .dl-row{flex-wrap:wrap;align-items:flex-start}
+  .dl-acts{flex:1 1 100%;max-width:100%;justify-content:flex-start}
+}

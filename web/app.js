@@ -1630,6 +1630,15 @@ window.LyceeApp = {
   //   if (LyceeApp.canTurnPass()) → 启用「阶段推进」「交棒」两个按钮，点击发 {op:'phaseNext'} / {op:'turnPass'}
   //   else → 置灰（观战者 seat==='s' 恒为 false；S 未就绪或旧房间无 S.turn 时同样 false）
   canTurnPass: () => !!S && !!S.turn && (me.seat === '1' || me.seat === '2') && S.turn.tp === me.seat,
+  // docs/14 Phase 1：服务端卡组库（decklib.js）只需要「拿当前构筑」与「把某套卡组装进构筑器」两件事。
+  // 故意**不**导出 deckChanged / saveDecks / decks 等内部件：新模块一旦能直接改 localStorage，
+  // 就会绕过 addToDeck 的 99 张上限与 refreshDeckSel 的下拉同步，制造第二个真相源。
+  getDeck: () => [...myDeck()],                 // 当前构筑（卡号数组副本，改它不影响内部状态）
+  setDeckIntoBuilder: list => {                  // 装载：整份替换 + 重绘统计/清单
+    setDeck(Array.isArray(list) ? list : []);
+    deckChanged();
+  },
+  toast,                                          // 统一提示（decklib 的反馈也走它，避免双套 toast 叠在一起）
 };
 
 init();
