@@ -2299,28 +2299,80 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     b.dom.window.close();
   }
 
-  // 6h TTL 归档（代码审查 + 可控实测：临时把 lastActive 改旧）
+  // 6h TTL 直接删除（v1.4 Master 裁决：不再归档，超过 6h 无人使用即删）
   {
     const src = fs.readFileSync(path.join(ROOT, 'server', 'api.php'), 'utf8');
-    const hasTTL = /21600/.test(src) && /lastActive/.test(src) && /_archive/.test(src) && /rename/.test(src);
-    const inLoad = /function loadRoom[\s\S]{0,900}?21600/.test(src);
-    const holdsLock = /function loadRoom[\s\S]{0,900}?rename[\s\S]{0,200}?flock\([\s\S]{0,60}LOCK_UN/.test(src);
-    chk('E-05', '房间 6h TTL 归档逻辑（读码 + 实测）', 'loadRoom 内 21600s 判定 + 持锁 rename 到 _archive',
-      `21600=${/21600/.test(src)} loadRoom内=${inLoad} _archive=${/_archive/.test(src)} 持锁内rename=${holdsLock}`, hasTTL && inLoad && holdsLock);
-    // 实测：改 lastActive 到 7 小时前 → 下次请求应返回房间不存在
+    const gcsrc = fs.existsSync(path.join(ROOT, 'server', 'rooms_gc.php'))
+      ? fs.readFileSync(path.join(ROOT, 'server', 'rooms_gc.php'), 'utf8') : '';
+    const hasTTL = /ROOM_TTL\s*=\s*21600/.test(gcsrc);
+    // 关键锁协议：非阻塞拿锁 → 没人用才动；拿不到（正在对局）就跳过这一轮
+    const nonBlock = /flock\(\$fp,\s*LOCK_EX\s*\|\s*LOCK_NB\)/.test(gcsrc);
+    // Windows 上打不开的句柄删不掉：必须先 rename 到 .trash-*.tmp，解锁后再 unlink
+    const renameFirst = /rename\(\$f,\s*\$tmp\)[\s\S]{0,160}?unlink\(\$tmp\)/.test(gcsrc);
+    const wired = /require_once\s+__DIR__\s*\.\s*'\/rooms_gc\.php'/.test(src) && /gcRooms\(\$ROOMS/.test(src);
+    // 旧行为必须彻底消失：loadRoom 里不许再有任何 rename 归档（注释里提到 _archive 不算，
+    // 只按函数体判 —— 否则「解释我删掉了什么」的那段注释会把断言自己打红）。
+    const loadSeg = (src.match(/function loadRoom[\s\S]*?\n}/) || [''])[0];
+    const noArchive = !!loadSeg && !/rename\(/.test(loadSeg) && !/\$arch\b/.test(loadSeg);
+    const loadPurges = /purgeRoomFile/.test(loadSeg);
+    chk('E-05', '房间 GC：6h 阈值集中在 rooms_gc.php，loadRoom 由归档改为直接删除',
+      'ROOM_TTL=21600 定义在 rooms_gc.php；purge 走「LOCK_EX|LOCK_NB + 先 rename 后 unlink」；'
+      + 'api.php require 该文件并调用 gcRooms；loadRoom 内不再 rename 到 _archive 而是 purgeRoomFile',
+      `21600=${hasTTL} 非阻塞锁=${nonBlock} rename→unlink=${renameFirst} 已接线=${wired} `
+      + `loadRoom 无 _archive=${noArchive} loadRoom 走 purge=${loadPurges}`,
+      hasTTL && nonBlock && renameFirst && wired && noArchive && loadPurges,
+      '归档（rename 到 _archive）只是把垃圾换个目录，磁盘照样涨且从没人捞 —— 故改为删除；'
+      + '锁必须非阻塞：等锁会把一个纯清理动作变成玩家请求的延迟');
+
+    // ① 7 小时无人用 → 请求即删（loadRoom 兜底），且不产生任何归档副本
     const rr = await mkRoom('QA-TTL测试房', '');
     const rf = path.join(ROOT, 'server', 'rooms', rr.room + '.json');
     const j = JSON.parse(fs.readFileSync(rf, 'utf8'));
     j.lastActive = Math.floor(Date.now() / 1000) - 7 * 3600;
     fs.writeFileSync(rf, JSON.stringify(j));
     const afterTTL = await state(rr.room, rr.token, '');
-    const archived = fs.existsSync(path.join(ROOT, 'server', 'rooms', '_archive', rr.room + '.json'));
     const gone = !fs.existsSync(rf);
-    chk('E-06', '6h TTL 归档实测（改 lastActive=7h 前）', '房间被归档到 _archive 且原文件消失',
-      `state=${JSON.stringify(afterTTL).slice(0, 80)}；原文件存在=${fs.existsSync(rf)}；_archive 存在=${archived}`,
-      gone && archived && afterTTL && afterTTL.ok === false);
-    if (fs.existsSync(path.join(ROOT, 'server', 'rooms', '_archive', rr.room + '.json')))
-      fs.unlinkSync(path.join(ROOT, 'server', 'rooms', '_archive', rr.room + '.json'));
+    const archived = fs.existsSync(path.join(ROOT, 'server', 'rooms', '_archive', rr.room + '.json'));
+    const noTrash = fs.readdirSync(path.join(ROOT, 'server', 'rooms'))
+      .filter(f => /^\.trash-.*\.tmp$/.test(f)).length === 0;
+
+    // ② 5 小时无人用 → 必须活着（阈值不能被写成「见旧就删」）
+    const r5 = await mkRoom('QA-TTL边界房', '');
+    const rf5 = path.join(ROOT, 'server', 'rooms', r5.room + '.json');
+    const j5 = JSON.parse(fs.readFileSync(rf5, 'utf8'));
+    j5.lastActive = Math.floor(Date.now() / 1000) - 5 * 3600;
+    fs.writeFileSync(rf5, JSON.stringify(j5));
+    const st5 = await state(r5.room, r5.token, '');
+    const alive5 = fs.existsSync(rf5) && st5 && st5.ok !== false;
+
+    // ③ 轮询保活：2 小时没操作的房间，只要有人在拉 state 就必须续命
+    //    （没有 touchRoom 的话，「两个玩家对着牌桌思考 6 小时」会被误删）
+    const r2 = await mkRoom('QA-TTL保活房', '');
+    const rf2 = path.join(ROOT, 'server', 'rooms', r2.room + '.json');
+    const j2 = JSON.parse(fs.readFileSync(rf2, 'utf8'));
+    j2.lastActive = Math.floor(Date.now() / 1000) - 2 * 3600;
+    fs.writeFileSync(rf2, JSON.stringify(j2));
+    await state(r2.room, r2.token, '');
+    const laAfter = JSON.parse(fs.readFileSync(rf2, 'utf8')).lastActive;
+
+    // ④ act=gc 手动触发：只删过期的，5h 那间必须还在
+    const gcRes = await srvGet('gc', {});
+    const gcOK = !!(gcRes.json && gcRes.json.ok) && fs.existsSync(rf5);
+
+    chk('E-06', '6h TTL 实测：7h 前的房间被删（无归档残留）、5h 的存活、轮询会续命老房间',
+      '① lastActive=7h 前 → 下次请求返回「房间不存在」且文件消失、_archive 里没有副本、不留 .trash 残骸；'
+      + '② lastActive=5h 前 → 房间仍然可用；'
+      + '③ lastActive=2h 前但紧接着拉一次 state → lastActive 被刷新到当前时刻（轮询=在用）；'
+      + '④ act=gc 返回 ok 且不误删 5h 的房间',
+      `①state=${JSON.stringify(afterTTL).slice(0, 60)} 原文件存在=${fs.existsSync(rf)} 归档副本=${archived} 无trash=${noTrash}；`
+      + `②5h 房存活=${alive5}；③lastActive ${new Date(j2.lastActive * 1000).toLocaleString()} → ${new Date(laAfter * 1000).toLocaleString()}（差 ${Math.round(Date.now() / 1000 - laAfter)}s）；`
+      + `④act=gc=${JSON.stringify(gcRes.json).slice(0, 100)} 5h 房仍在=${fs.existsSync(rf5)}`,
+      gone && !archived && !!afterTTL && afterTTL.ok === false && noTrash
+      && alive5
+      && Date.now() / 1000 - laAfter < 10
+      && gcOK,
+      '三个方向都要钉死：删太早 = 正在对局的人被踢；删太晚 = 磁盘无限涨；'
+      + '「6h 没人用」如果只认操作不认轮询，纯观战/长考的对局会在第六小时凭空消失，且无法复现');
   }
 
   /* ---------- D. 回归（前端行为） ---------- */

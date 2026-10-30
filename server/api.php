@@ -11,6 +11,9 @@ header('Cache-Control: no-store');
 
 $ROOMS = __DIR__ . '/rooms';
 if (!is_dir($ROOMS)) { mkdir($ROOMS, 0777, true); }
+// v1.4：房间 GC（6h 无人使用即删除）。与 tools/clean_rooms.php 共用同一份实现，
+// 避免「API 里一套阈值、CLI 里另一套」—— 那种分叉最后一定会有一边悄悄失准。
+require_once __DIR__ . '/rooms_gc.php';
 
 // D1：side（侧边区）是自制区，官方规则里不存在，本次彻底删除。
 // ⚠️ 反向操作（从常量里删元素）比加元素更危险：加漏一处只是静默失效，删漏一处会让老前端仍在发的
@@ -73,13 +76,14 @@ function loadRoom(string $id): ?array {
     // （前端读 state.turn.phase 画阶段条），只在 op 路径补会让观战/对手视角拿到 undefined。
     ensureTurn($r);
     ensureWakeup($r);   // 含老房间 'warmup' → 'wakeup' 的兼容读取
-    // M7：6h 无活动则归档。持锁完成 rename，避免锁外竞态（Windows 允许 rename 已打开句柄的文件）
+    // M7 → v1.4：6h 无活动 = 死房间，**直接删除**。
+    // 旧版是 rename 到 _archive/「归档」，但归档只把垃圾从一个目录搬到另一个，
+    // 磁盘照样涨，而且从来没人去捞 —— Master 2026-10-30 裁决改为删除。
+    // purgeRoomFile 自带 EX|NB 锁：这里必须先解锁释放句柄，否则同一进程的第二次 fopen 拿不到锁。
     $la = (int)($r['lastActive'] ?? time());
-    if (time() - $la > 21600) {
-        $arch = $GLOBALS['ROOMS'] . '/_archive';
-        if (!is_dir($arch)) mkdir($arch, 0777, true);
-        @rename($f, $arch . "/$id.json");
+    if (time() - $la > ROOM_TTL) {
         flock($fp, LOCK_UN); fclose($fp);
+        purgeRoomFile($f);
         return null;
     }
     $r['_fp'] = $fp; // keep locked until saveRoom/unlock
@@ -111,6 +115,13 @@ function saveRoom(array &$r): void {
 }
 function unlockRoom(array $r): void {
     if (isset($r['_fp']) && is_resource($r['_fp'])) { flock($r['_fp'], LOCK_UN); fclose($r['_fp']); }
+}
+// 轮询也算「有人用」。没有这一步，两个玩家开着牌桌各自思考 6 小时没碰牌，
+// 房间就会被 GC 当成死房间删掉 —— 「6h 没人用」的「用」必须包含「在看」。
+// 节流 60s：桌面轮询是 700ms 一次，每次都落盘等于把只读请求变成写放大。
+function touchRoom(array &$r): void {
+    if (time() - (int)($r['lastActive'] ?? 0) < 60) return;
+    saveRoom($r);
 }
 function newRoom(string $name, string $pass): array {
     return [
@@ -1128,12 +1139,28 @@ function seatByToken(array $r, ?string $token): string {
 $act = $_GET['act'] ?? '';
 $in = body();
 
+// v1.4 房间 GC：每个请求先扫一遍（内部 5 分钟节流，命中节流窗口时只 stat 一个戳文件）。
+// act=list 强制扫：大厅刷新是人手动触发的、频率低，用户点进来时看到的就是删干净后的列表。
+gcRooms($ROOMS, ROOM_TTL, $act === 'list');
+
+if ($act === 'gc') {
+    // 供 cron / tools/clean_rooms.php 之外的调用方手动触发；只删过期房间，不接任何 room 参数，
+    // 因此不存在「传个 id 就删谁」的越权面。
+    $g = gcRooms($ROOMS, ROOM_TTL, true);
+    echo json_encode(['ok' => true, 'deleted' => $g['deleted'], 'locked' => $g['locked'],
+                      'scanned' => $g['scanned']], JSON_UNESCAPED_UNICODE); exit;
+}
+
 if ($act === 'list') {
     $list = [];
-    foreach (glob("$ROOMS/*.json") as $f) {
+    foreach (glob("$ROOMS/*.json") ?: [] as $f) {
         $j = json_decode((string)file_get_contents($f), true);
         if (!$j) continue;
-        if (time() - (filemtime($f)) > 86400) { unlink($f); continue; }
+        // 过期房间本轮 GC 可能还没轮到（锁占用/坏文件），一律不列出来 —— 让「大厅里的房间」
+        // 与「还在磁盘上的房间」不再等价，是这次改动的核心语义。
+        $la = (int)($j['lastActive'] ?? 0);
+        if ($la <= 0) $la = (int)@filemtime($f);
+        if (time() - $la > ROOM_TTL) continue;
         $list[] = ['id' => $j['id'], 'name' => $j['name'], 'hasPass' => $j['pass'] !== '',
                    'p1' => $j['players']['1'], 'p2' => $j['players']['2'], 'rev' => $j['rev']];
     }
@@ -1194,6 +1221,7 @@ if ($act === 'state') {
     if (($r['pass'] ?? '') !== '' && $r['pass'] !== sstr($_GET['pass'] ?? '')) { unlockRoom($r); fail('密码错误'); }
     $seat = seatByToken($r, sstr($_GET['token'] ?? ''));
     $rev = (int)($_GET['rev'] ?? 0);
+    touchRoom($r);   // 轮询即「在用」：否则纯观战的房间会被 6h GC 误杀（见 touchRoom 注释）
     if ($rev === $r['rev']) { unlockRoom($r); echo json_encode(['ok' => true, 'same' => true, 'rev' => $rev]); exit; }
     $out = sanitize($r, $seat);
     unlockRoom($r);
