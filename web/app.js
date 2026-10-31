@@ -17,28 +17,31 @@ const CELL_W = 130, CELL_GAP = 10;    // 列节距 = CELL_W + CELL_GAP = 140 →
 const CELL_H = 170, CELL_VGAP = 24;   // 行节距 = CELL_H + CELL_VGAP = 194 → 2*170+24 = 364
 
 // ── zone layout (2P top / 1P bottom) ──────────────────────────
-// 严格点对称：ZR['2'] 的每个矩形都是 ZR['1'] 的点对称（x' = 1600-x-w, y' = 900-y-h）。
-// 于是 1P 的竖栏在格子右边、2P 的在格子左边 —— 各自视角下都在「自己的右手边」。
-// 竖栏（v1.1 起）= 卡组 / 墓地 上下两格 + 横置区，只留这三个；
-// 手牌 与 除外 搬到原本留空的对称位：1P→左下空角，2P→右上空角，两者互为点对称。
-// 横置区（键名仍是 tapped，见 docs/13）**留在竖栏**：它不是场地的一部分，而是卡效「横に置く」的暂存区。
+// v2.3（docs/16）：对称性**拆成两层**，二者必须共存，混用任何一种都会让格位语义错位。
+//   第 1 层 · 区域矩形 = **上下轴镜像**：x 不变，y' = 900 - y - h。
+//        → 双方手牌都在左侧同一条长边的外侧栏、卡组/墓地都在右侧同一列（官方实拍格局），
+//          不再像 v1.0 那样随座位沿对角线漂移。
+//   第 2 层 · 场地格位 = **仍严格点对称**：见 slotRect() 里的 colS / rowS。
+//        → 格子必须「面对面」：1P 的 A 列在左、2P 的 A 列在右（同列/相邻判定依赖 colS）。
+// 布局：左长条=手牌（贴自己那条外边框），右侧竖列=卡组在上 / 墓地在下，
+// 中偏右=场地 3 列 × 2 行，手牌与中线之间的托盘行=横置（左半）+ 除外（右半）。
+// 横置/除外官方实拍里没有（除外是本项目自制）：两者填进托盘行并排，谁也不挤占到中线另一侧。
+// 横置区（键名仍是 tapped，见 docs/13）**不是场地的一部分**，而是卡效「横に置く」的暂存区。
 // 它与「已行动」状态无关 —— 已行动＝场上角色原地 r=1（规则 499-506），横置＝任意卡的摆放方向（规则 144-145）；
-// 卡效里大量「把卡横出去」的效果都落在这里，所以它必须独立存在且紧邻自己的竖栏。
+// 卡效里大量「把卡横出去」的效果都落在这里，所以它必须独立存在且看得见。
 const PILES = ['deck','trash','exile'];   // D1：side 已彻底删除（新几何下桌面放不下第 4 个堆）
-// v1.4：卡组/墓地收窄到 260（400 太宽，内容是「标签+计数+一张卡图+快捷条」，260 刚好），
-// 但**不是简单减宽**——窄了就要贴边：1P 贴桌面右缘(1180+400=1580)、2P 贴桌面左缘(20)，
-// 与竖栏里 400 宽的 横置区**右/左缘对齐**，否则窄块会浮在竖栏中间显得歪。
-// 点对称不变：1P [1320,470,260,130] ↔ 2P [20,300,260,130]（x'=1600-x-w, y'=900-y-h）。
+// 横向预算：10 + 840(左列) + 30 + 420(场地) + 20 + 260(卡组列) + 20 = 1600 ✓
+// 纵向预算：每半场 420 = 230(手牌) + 20(隙) + 170(托盘行)；两半场中缝 40（1P 场顶 470 / 2P 场底 430）✓
+// 卡组/墓地 260 宽、170 高，纵向对齐格行：deck 贴 AF 行、trash 贴 DF 行（相差一个行节距 194）。
 const ZR = {
-  '2': { tapped:[110,20,280,110],   trash:[20,162,260,130],   deck:[20,300,260,130],
-         field:[590,10,420,420],
-         hand:[1030,20,560,150],    exile:[1310,210,280,110] },  // 右上空角 = 1P 手牌/除外的对称位
-  '1': { deck:[1320,470,260,130],   trash:[1320,608,260,130], tapped:[1210,770,280,110],
-         field:[590,470,420,420],
-         exile:[10,580,280,110],    hand:[10,730,560,150] },      // 左下空角 = 2P 手牌/除外的对称位
+  '2': { hand:[10,10,840,230],   tapped:[10,260,410,170],  exile:[430,260,410,170],
+         field:[880,10,420,420],  trash:[1320,38,260,170],  deck:[1320,232,260,170] },
+  '1': { hand:[10,660,840,230],  tapped:[10,470,410,170],  exile:[430,470,410,170],
+         field:[880,470,420,420], deck:[1320,498,260,170],  trash:[1320,692,260,170] },
 };
 // tapped 的显示名 = 「横置区」（docs/13 契约冻结）：这块区域是卡效「横に置く」的横放暂存区，
 // 与「已行动」状态无关（规则 144-145 横置 vs 499-506 已行动）。键名仍叫 tapped 是为了老房间/快照兼容。
+// v2.3 后它搬到了「贴中线」的托盘行左半（不再跟随卡组/墓地所在的右侧竖列）。
 const ZNAME = {deck:'卡组',trash:'墓地',exile:'除外',hand:'手牌',field:'场地',tapped:'横置区'};
 // 卡号前缀 → 层级（与服务端 cardLayer 同规则）；前端只用于渲染与菜单分流，不用于裁决放置
 const layerOf = cid => ({CH:'char', AR:'area', IT:'item'}[String(cid||'').slice(0,2).toUpperCase()] || 'other');
@@ -51,7 +54,9 @@ const isCharCard = c => c.layer === 'char' || c.layer == null;   // 无 layer �
 // 只写 .cardimg 会漏掉角标（角标是 .cardimg 的**兄弟**节点，不是子节点）
 const CARD_DOM_SEL = '.cardimg,.marker-badge,.rule-badge,.fromslot-badge,.badge-done,.badge-sideways,.rotate-badge';
 
-// 某座位某格位的屏幕矩形 [x,y,w,h]（点对称镜像就在下面两行）
+// 某座位某格位的屏幕矩形 [x,y,w,h]
+// 格位仍 **严格点对称**（v2.3 两层契约的第 2 层，docs/16 §3.2）—— 镜像就在下面两行，**两行一个字符都别改**：
+// 上面的 ZR 区域矩形是「上下轴镜像」，这里是「点对称」，两者故意不同，混成任何一种都会让同列/相邻判定错位。
 function slotRect(seat, slot) {
   const [fx, fy, fw, fh] = ZR[seat].field;
   const [col, row] = SLOT_POS[slot];
@@ -940,15 +945,17 @@ function renderHand(t, p, cards) {
   d.innerHTML = `<span class="zlabel">${ZNAME.hand}${p==='2'?' ↑':' ↓'}</span><span class="zcount">${cards.length}</span>`;
   const mine = isMine(p);
   const mode = localStorage.getItem('lycee_hand_arrange') || 'fan';   // fan=扇形 / overlap=重叠
-  const baseY = (h-80)/2 + 6;
+  // v2.3：手牌区 560×150 → 840×230（docs/16 §2.1），卡也从 58×80 放大到 CW×CH(84×118) —— 纵向 230 装得下。
+  const baseY = (h-CH)/2 + 6;
   // 每张至少露出 30px（Master 要求：看不清卡名首字、点不到的叠法等于没放手牌）。
-  // 560 宽下 n=7 得 span=(560-80)/7≈68.6 → 扇形取 62、重叠取 34；n=10 → 扇形 48、重叠 34，都 ≥30。
-  // 下限 30 只有两层作用：n 再大（span 掉到 30 以下）或窗口窄到把 w 压小时兜底；
-  // 重叠模式的旧上限 24 就低于这条线，一并抬到 34（仍明显比扇形的 62 紧），否则「重叠」模式永远不合规。
+  // 840 宽下 n=7 得 span=(840-80)/7≈108.6 → 扇形取 110（旧 560 宽只给得起 62）；
+  // n=10 → 76、n=14 → 54、n=20 → 38，总宽分别 758 / 782 / 800 / 820，都 ≤840 且 ≥30。
+  // 下限 30 只有两层作用：n 大到 span 掉到 30 以下、或窗口窄到把 w 压小时兜底；
+  // 重叠模式的旧上限 34 保持不变（仍明显比扇形的 110 紧），否则「重叠」模式就没有意义了。
   const STEP_MIN = 30;
-  const span = cards.length ? (w-80)/cards.length : 62;
+  const span = cards.length ? (w-80)/cards.length : 110;
   const step = mode==='overlap' ? Math.max(STEP_MIN, Math.min(34, span))
-                                : Math.max(STEP_MIN, Math.min(62, span));
+                                : Math.max(STEP_MIN, Math.min(110, span));
   cards.forEach((c,i)=>{
     const im = document.createElement('img');
     im.src = c.c ? img(c.c) : back;                                  // 含 reveal 公开的手牌显示正面
@@ -956,11 +963,11 @@ function renderHand(t, p, cards) {
     const left = 14 + i*step;
     let top = baseY, rot = 0;
     if (mode==='fan') { const off = i - (cards.length-1)/2; rot = off*3; top = baseY - Math.abs(off)*3; }
-    im.style.cssText = `width:58px;height:80px;left:${left}px;top:${top}px`;
+    im.style.cssText = `width:${CW}px;height:${CH}px;left:${left}px;top:${top}px`;
     if (rot) im.style.transform = `rotate(${rot}deg)`;
     if (mine) { im.dataset.cid=c.c; im.dataset.cardid=c.i; attachDrag(im, [c.i]); }
     d.appendChild(im);
-    if (c.m && typeof c.m === 'object') addMarkerBadges(d, left, top, c.m, 58);
+    if (c.m && typeof c.m === 'object') addMarkerBadges(d, left, top, c.m, CW);
   });
   t.appendChild(d);
 }

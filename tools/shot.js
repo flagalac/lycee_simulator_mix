@@ -119,8 +119,10 @@ async function jsonList() {
     }
     await sleep(300);
 
-    if (opt.js) {
-      await evalJs(`(async () => { ${opt.js} })()`, true);
+    // --js 内联（短脚本）与 --js-file（多行 setup，避免 shell 转义/引号地狱）二选一
+    const setupJs = opt['js-file'] ? fs.readFileSync(opt['js-file'], 'utf8') : (opt.js || '');
+    if (setupJs) {
+      await evalJs(`(async () => { ${setupJs} })()`, true);
       await sleep(jsWait);
     }
 

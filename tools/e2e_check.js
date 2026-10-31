@@ -2091,13 +2091,17 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const d1 = zr['1'].deck, f1 = zr['1'].field, d2 = zr['2'].deck, f2 = zr['2'].field;
     chk('L-01', '1P 卡组区位于格子右边', 'deck.x > field.x + field.w',
       `deck.x=${d1[0]}；field 右边界=${f1[0] + f1[2]}`, d1[0] > f1[0] + f1[2]);
-    chk('L-02', '2P 卡组区位于格子左边', 'deck.x + deck.w < field.x',
-      `deck 右边界=${d2[0] + d2[2]}；field.x=${f2[0]}`, d2[0] + d2[2] < f2[0]);
-    const c1x = d1[0] + d1[2] / 2, c1y = d1[1] + d1[3] / 2;
-    const c2x = d2[0] + d2[2] / 2, c2y = d2[1] + d2[3] / 2;
-    chk('L-03', '1P/2P 卡组中心严格点对称', '中心满足 x2=1600-x1、y2=900-y1',
-      `1P=(${c1x},${c1y})；2P=(${c2x},${c2y})；镜像=(${1600 - c1x},${900 - c1y})`,
-      c2x === 1600 - c1x && c2y === 900 - c1y);
+    // v2.3（docs/16 §3.2）：卡组列不再随座位对角线漂移 —— 双方 deck/trash 都在场地**右侧**同一列。
+    // 旧判据「2P 卡组在格子左边」是点对称的产物，新布局下必然红，换成「两座位同在右侧」。
+    chk('L-02', '2P 卡组区与 1P 同在格子右边（卡组列双方共用右侧）', 'deck.x > field.x + field.w',
+      `deck.x=${d2[0]}；field 右边界=${f2[0] + f2[2]}`, d2[0] > f2[0] + f2[2]);
+    // v2.3（docs/16 §3.2）：区域层的对称从「点对称」降级为「上下轴镜像」—— x 不变、y' = 900 - y - h。
+    // 手牌双方都在左、卡组双方都在右，横向已经同侧，只剩纵向翻转；点对称判据在这里是旧契约，必须换掉。
+    const axisDeck = [d1[0], 900 - d1[1] - d1[3], d1[2], d1[3]];
+    chk('L-03', '1P/2P 卡组区上下轴镜像（x 相同、y2 = 900 - y1 - h1）', 'd2 恰等于 [d1.x, 900-d1.y-d1.h, d1.w, d1.h]',
+      `1P=${JSON.stringify(d1)}；2P=${JSON.stringify(d2)}；轴镜像应为=${JSON.stringify(axisDeck)}；`
+      + `（旧点对称位=${JSON.stringify([1600 - d1[0] - d1[2], 900 - d1[1] - d1[3], d1[2], d1[3]])}）`,
+      JSON.stringify(d2) === JSON.stringify(axisDeck));
 
     const legal = ['deck', 'hand', 'trash', 'exile', 'field', 'tapped'];
     const rects = ['1', '2'].flatMap(p => legal.map(zn => ({ p, zn, r: zr[p][zn] })));
@@ -2110,52 +2114,99 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     chk('L-04', '双方六区矩形两两不重叠（含 hand/tapped）', '12 个矩形无正面积交叠，且每座位恰好只有六个合法区',
       `区键正确=${zoneKeysOK}；冲突=${clashes.join(',') || '无'}`, zoneKeysOK && clashes.length === 0);
 
-    // L-09 竖栏只剩「卡组 + 墓地 + 横置区」：v1.1 起手牌/除外搬走，竖栏必须只剩这三个，
-    // 且 deck 与 trash 是「同 x 同宽的上下两格」——竖排两格才叫竖栏，横排会让竖栏变成两列、挤掉横置区。
-    const colZones = ['deck', 'trash', 'tapped'];
+    // L-09 v2.3（docs/16 §2.1）：右侧那一列只剩「卡组 + 墓地」两块，横置区搬到左侧与除外并排，
+    // 所以竖栏区集合从三个缩到两个；且 deck 与 trash 必须是「同 x 同宽的上下两格」——
+    // 竖排两格才叫竖栏，横排会变成两列、把 260 宽的卡组列挤没。
+    const colZones = ['deck', 'trash'];
     const colOut = {};
     for (const p of ['1', '2']) {
       const f = zr[p].field;
-      colOut[p] = colZones.filter(zn => p === '1' ? zr[p][zn][0] > f[0] + f[2] : zr[p][zn][0] + zr[p][zn][2] < f[0]);
+      colOut[p] = colZones.filter(zn => zr[p][zn][0] > f[0] + f[2]);   // 两座位都在 field 右侧
     }
-    const colOutOK = colOut['1'].length === 3 && colOut['2'].length === 3;
+    const colOutOK = colOut['1'].length === 2 && colOut['2'].length === 2;
     const sameCol = ['1', '2'].every(p => zr[p].deck[0] === zr[p].trash[0] && zr[p].deck[2] === zr[p].trash[2]);
     const sameH = ['1', '2'].every(p => zr[p].deck[3] === zr[p].trash[3]);
     // 纵向分离 = 一格的 bottom ≤ 另一格的 top（两座位上下顺序恰好相反，故允许任一方向）
     const vertSep = ['1', '2'].every(p => zr[p].deck[1] + zr[p].deck[3] <= zr[p].trash[1]
       || zr[p].trash[1] + zr[p].trash[3] <= zr[p].deck[1]);
-    chk('L-09', '竖栏只剩「卡组 + 墓地 + 横置区」，deck/trash 为同宽上下两格',
-      '1P 三区 x > field 右边界；2P 三区 x+w < field.x；deck 与 trash 同 x 同宽、deck.h === trash.h 且纵向分离',
-      `1P竖栏=${colOut['1'].join(',') || '无'}（field右界=${f1[0] + f1[2]}）；2P竖栏=${colOut['2'].join(',') || '无'}（field.x=${f2[0]}）；`
-      + `同x同宽=${sameCol}；等高=${sameH}（1P ${zr['1'].deck[3]}/${zr['1'].trash[3]}，2P ${zr['2'].deck[3]}/${zr['2'].trash[3]}）；纵向分离=${vertSep}`,
-      colOutOK && sameCol && sameH && vertSep,
-      '横置区（键名 tapped）是卡效「横に置く」的暂存区（规则 144-145），不是场地的一部分，必须留在竖栏里');
+    // 贴格行：格块在 420×420 内纵向居中 → 行顶 T0 = field.y + 28、T1 = field.y + 222（行节距 194）。
+    // 1P 上半行是 AF（deck 贴 AF）；2P 反向 → AF 在下半行，所以 2P 的 deck 落在 +222。
+    const rowAlign = zr['1'].deck[1] === zr['1'].field[1] + 28 && zr['2'].deck[1] === zr['2'].field[1] + 222;
+    const rowAlignTrash = zr['1'].trash[1] === zr['1'].field[1] + 222 && zr['2'].trash[1] === zr['2'].field[1] + 28;
+    const rowTxt = ['1', '2'].map(p => `${p}: deck.y=${zr[p].deck[1]}（field.y=${zr[p].field[1]}，期望 +${p === '1' ? 28 : 222}）；`
+      + `trash.y=${zr[p].trash[1]}（期望 +${p === '1' ? 222 : 28}）`).join('；');
+    chk('L-09', '卡组列只剩「卡组 + 墓地」，两座位都在 field 右侧且贴各自格行',
+      'deck/trash 的 x > field 右边界（两座位同侧）；deck 与 trash 同 x 同宽、deck.h === trash.h 且纵向分离；'
+      + 'deck.y === field.y + 28（1P）/ + 222（2P），trash 取另一行',
+      `1P卡组列=${colOut['1'].join(',') || '无'}（field右界=${f1[0] + f1[2]}）；2P卡组列=${colOut['2'].join(',') || '无'}（field右界=${f2[0] + f2[2]}）；`
+      + `同x同宽=${sameCol}；等高=${sameH}（1P ${zr['1'].deck[3]}/${zr['1'].trash[3]}，2P ${zr['2'].deck[3]}/${zr['2'].trash[3]}）；`
+      + `纵向分离=${vertSep}；${rowTxt}`,
+      colOutOK && sameCol && sameH && vertSep && rowAlign && rowAlignTrash,
+      '横置区（键名 tapped）在 v2.3 已搬到左侧与除外并排（它本来就不是「卡组/墓地」这一列的东西，'
+      + '只是卡效「横に置く」的暂存区，规则 144-145）；继续把它算进竖栏会让这条断言在新布局下永远为假');
 
-    // L-10 手牌/除外搬到原本留空的对称空角：1P→左下空角，2P→右上空角
-    const cornerOK = p => ['hand', 'exile'].every(zn => {
-      const r = zr[p][zn];
-      return p === '1' ? (r[0] + r[2] < f1[0] && r[1] > 430) : (r[0] > f2[0] + f2[2] && r[1] + r[3] < 430);
-    });
-    const cornerTxt = p => ['hand', 'exile'].map(zn => `${zn}=${JSON.stringify(zr[p][zn])}`).join('；');
-    chk('L-10', '手牌与除外搬到对称空角（1P 左下 / 2P 右上）',
-      '1P hand/exile 完全在 field 左侧（x+w < 440）且 y > 430；2P 完全在 field 右侧（x > 1160）且 y+h < 430',
-      `1P ${cornerTxt('1')}（field.x=${f1[0]}）；2P ${cornerTxt('2')}（field右界=${f2[0] + f2[2]}）`,
-      cornerOK('1') && cornerOK('2'),
-      '空角是 v1.0 点对称布局留下的唯一空白，手牌/除外放这里才不会与竖栏或场地抢位');
+    // L-10 v2.3（docs/16 §2.1）：手牌双方都在左侧、贴自己那条外框（1P 贴底 y+h=890 / 2P 贴顶 y=10），
+    // 整条左手让给手牌（840×230）；横置 + 除外并排在左侧靠中线那一行（1P y=470 / 2P y+h=430）。
+    const handOK = p => {
+      const r = zr[p].hand, f = zr[p].field;
+      return r[0] + r[2] <= f[0] && (p === '1' ? r[1] + r[3] === 890 : r[1] === 10);
+    };
+    // 托盘两区：同列（同 y 同 h）、都在 field 左侧、且贴中线（1P 顶边 470 = 自己半场顶；2P 底边 430）
+    const trayOK = p => {
+      const t = zr[p].tapped, e = zr[p].exile, f = zr[p].field;
+      const leftSide = t[0] + t[2] <= f[0] && e[0] + e[2] <= f[0];
+      const sameRow = t[1] === e[1] && t[3] === e[3];
+      const nearMid = p === '1' ? t[1] === 470 : t[1] + t[3] === 430;
+      return leftSide && sameRow && nearMid;
+    };
+    const handTxt = p => `hand=${JSON.stringify(zr[p].hand)}（贴${p === '1' ? '底 890' : '顶 10'}=${p === '1' ? zr[p].hand[1] + zr[p].hand[3] === 890 : zr[p].hand[1] === 10}；`
+      + `右缘 ${zr[p].hand[0] + zr[p].hand[2]} ≤ field.x ${zr[p].field[0]}=${zr[p].hand[0] + zr[p].hand[2] <= zr[p].field[0]}）`;
+    const trayTxt = p => `tapped=${JSON.stringify(zr[p].tapped)}；exile=${JSON.stringify(zr[p].exile)}`
+      + `（靠中线=${p === '1' ? zr[p].tapped[1] === 470 : zr[p].tapped[1] + zr[p].tapped[3] === 430}）`;
+    chk('L-10', '手牌贴自己外框且在 field 左侧；横置 + 除外在左侧同列靠中线',
+      'hand：1P y+h === 890 / 2P y === 10，且 x+w <= field.x；tapped/exile：同 y 同 h、都在 field 左侧、'
+      + '1P y === 470 / 2P y+h === 430',
+      `1P ${handTxt('1')}｜${trayTxt('1')}；2P ${handTxt('2')}｜${trayTxt('2')}`,
+      handOK('1') && handOK('2') && trayOK('1') && trayOK('2'),
+      'v2.3 把左手整条（840 宽）给手牌，横置/除外退回中线那一行并排 —— 手牌不再蜷在 560×150 的空角里，'
+      + '也不与卡组列抢右侧那 260');
 
-    // L-11 六区逐区严格点对称 + 12 矩形两两不重叠 + 全部落在桌面内
+    // L-11 区域层：v2.3 起不再是点对称，而是**上下轴镜像**（docs/16 §3.2）—— x 不变、y' = 900 - y - h。
+    // 点对称判据在这里是旧契约：手牌双方都在左、卡组双方都在右，横向早已同侧，只剩纵向翻转。
     const asym = [];
     for (const zn of legal) {
       const a = zr['1'][zn], b = zr['2'][zn];
-      const mirrored = [1600 - a[0] - a[2], 900 - a[1] - a[3], a[2], a[3]];
+      const mirrored = [a[0], 900 - a[1] - a[3], a[2], a[3]];
       if (JSON.stringify(b) !== JSON.stringify(mirrored)) asym.push(`${zn}: 2P=${JSON.stringify(b)} 应为 ${JSON.stringify(mirrored)}`);
     }
     const oob = rects.filter(o => o.r[0] < 0 || o.r[1] < 0 || o.r[0] + o.r[2] > 1600 || o.r[1] + o.r[3] > 900)
       .map(o => `${o.p}.${o.zn}=${JSON.stringify(o.r)}`);
-    chk('L-11', '六区逐区严格点对称 + 12 矩形两两不重叠 + 全在桌面内',
-      '每区 ZR[2][zn] 恰等于 ZR[1][zn] 的 (1600-x-w, 900-y-h)；12 矩形无正面积交叠；全部落在 0..1600 / 0..900',
+    chk('L-11', '六区逐区上下轴镜像 + 12 矩形两两不重叠 + 全在桌面内',
+      '每区 ZR[2][zn] 恰等于 [ZR[1][zn].x, 900-ZR[1][zn].y-ZR[1][zn].h, w, h]；12 矩形无正面积交叠；全部落在 0..1600 / 0..900',
       `不对称=${asym.join('；') || '无'}；冲突=${clashes.join(',') || '无'}；越界=${oob.join('；') || '无'}`,
       asym.length === 0 && clashes.length === 0 && oob.length === 0);
+
+    // L-12 格位层：区域改成轴镜像了，但**格位仍必须严格点对称**（docs/16 §3.2 两层分离）。
+    // 镜像中心是场地中心 (field.x + field.w/2, 450)：两座位 field 同 x，所以横向也翻得动。
+    // 取非中列（col0/col2）才有区分力 —— 中列 H 的 2-1=1 恒等于自己，测不出「忘了翻 colS」。
+    const slotOf = (p, s) => JSON.parse(w.eval(`JSON.stringify(slotRect('${p}','${s}'))`));
+    const fcx = zr['1'].field[0] + zr['1'].field[2] / 2;
+    const slotBad = [];
+    for (const s of ['G', 'H', 'I', 'J', 'K', 'L']) {
+      const a = slotOf('1', s), b = slotOf('2', s);
+      const mirrored = [2 * fcx - a[0] - a[2], 900 - a[1] - a[3], a[2], a[3]];
+      if (JSON.stringify(b) !== JSON.stringify(mirrored))
+        slotBad.push(`${s}: 1P=${JSON.stringify(a)} 2P=${JSON.stringify(b)} 应为 ${JSON.stringify(mirrored)}`);
+    }
+    // 格位语义护栏：1P 的 col0（G/J）在左、2P 的 col0 在右 —— 若有人在 slotRect 里删掉 colS 翻转，上面全绿而这里红
+    const g1s = slotOf('1', 'G'), g2s = slotOf('2', 'G');
+    const colFlip = g1s[0] < g2s[0];
+    chk('L-12', '格位仍严格点对称：1P col0 与 2P col0 关于场地中心镜像',
+      `每格 slotRect('2',s) 恰等于 slotRect('1',s) 关于 (${fcx},450) 的点对称；且 1P.G.x < 2P.G.x（colS 翻转仍在）`,
+      `镜像中心 x=${fcx}；1P.G=${JSON.stringify(g1s)}；2P.G=${JSON.stringify(g2s)}；不符=${slotBad.join('；') || '无'}`,
+      slotBad.length === 0 && colFlip,
+      '格位「面对面」是同列/相邻判定的基础（colS = seat==="1" ? col : 2-col）：区域改成轴镜像后，'
+      + '若把格位也顺手改成轴镜像，1P 的 A 列会跑到 2P 的 A 列同侧，同列与对位效果全线错位');
   }
   {
     const rmL = await mkRoom('QA-v1行动済房', '');

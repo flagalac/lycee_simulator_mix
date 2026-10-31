@@ -608,13 +608,13 @@ function tapOps(w) {
     const clash = [];
     for (const p of ['2', '1']) for (const zn of ['hand', 'deck', 'trash', 'exile', 'field'])
       if (overlaps(ZR[p].tapped, ZR[p][zn])) clash.push(`${p}.tapped↔${p}.${zn}`);
-    // 坐标是写死的：v2.2（docs/15 §2）把横置区收成 280×110 并贴着自己竖栏的下沿/上沿。
+    // 坐标是写死的：v2.3（docs/16 §2.1）把横置区挪到左手靠中线并与除外并排，放大成 410×170。
     // 写死的好处是「谁挪了坐标」会立刻变红，而不是被一个恒真的重叠检查悄悄放过。
-    chk('T-U01', '横置区与其余五区矩形不重叠（v2.2 点对称坐标）',
-      '2P tapped=[110,20,280,110]；1P tapped=[1210,770,280,110]，与 hand/deck/trash/exile/field 无交叠',
+    chk('T-U01', '横置区与其余五区矩形不重叠（v2.3 官方列式坐标）',
+      '2P tapped=[10,260,410,170]；1P tapped=[10,470,410,170]，与 hand/deck/trash/exile/field 无交叠',
       `2P tapped=${JSON.stringify(ZR['2'].tapped)}；1P tapped=${JSON.stringify(ZR['1'].tapped)}；冲突=${clash.join(',') || '无'}`,
-      clash.length === 0 && JSON.stringify(ZR['2'].tapped) === JSON.stringify([110, 20, 280, 110])
-      && JSON.stringify(ZR['1'].tapped) === JSON.stringify([1210, 770, 280, 110]));
+      clash.length === 0 && JSON.stringify(ZR['2'].tapped) === JSON.stringify([10, 260, 410, 170])
+      && JSON.stringify(ZR['1'].tapped) === JSON.stringify([10, 470, 410, 170]));
 
     // init 会重置本座位全部区域，用作干净的横置区用例前置
     await u.w.LyceeApp.op({ op: 'init', cards: ['CH-0001', 'CH-0002'] });
@@ -830,13 +830,13 @@ function tapOps(w) {
       .map(el => ({ zn: el.dataset.zone, x: px(el.style.left), y: px(el.style.top), w: px(el.style.width), h: px(el.style.height) }));
     const f1d = domRect('1', 'field'), f2d = domRect('2', 'field');
     const rightEdge1 = f1d ? f1d.x + f1d.w : NaN, leftEdge1 = f1d ? f1d.x : NaN;
-    // 1P：竖栏三区在 field 右边界以右；手牌/除外在 field 左边界以左（field 自己是基准，不参与）
+    // v2.3（docs/16 §2.1）：两座位的分栏**同侧** —— 卡组列（deck/trash）都在 field 右边界以右，
+    // 左手整条（hand 贴外框、tapped/exile 并排靠中线）都在 field 左边界以左。不再有「2P 镜像到另一侧」。
     const colDom1 = domZones('1').filter(o => o.x >= rightEdge1).map(o => o.zn).sort();
     const sideDom1 = domZones('1').filter(o => o.x + o.w <= leftEdge1).map(o => o.zn).sort();
-    // 2P 是点对称镜像：竖栏三区在 field 左边界以左，手牌/除外在右边界以右
-    const colDom2 = domZones('2').filter(o => o.x + o.w <= f2d.x).map(o => o.zn).sort();
-    const sideDom2 = domZones('2').filter(o => o.x >= f2d.x + f2d.w).map(o => o.zn).sort();
-    const wantCol = ['deck', 'trash', 'tapped'].sort(), wantSide = ['exile', 'hand'].sort();
+    const colDom2 = domZones('2').filter(o => o.x >= f2d.x + f2d.w).map(o => o.zn).sort();
+    const sideDom2 = domZones('2').filter(o => o.x + o.w <= f2d.x).map(o => o.zn).sort();
+    const wantCol = ['deck', 'trash'].sort(), wantSide = ['exile', 'hand', 'tapped'].sort();
     const colOK = JSON.stringify(colDom1) === JSON.stringify(wantCol) && JSON.stringify(colDom2) === JSON.stringify(wantCol);
     const sideOK = JSON.stringify(sideDom1) === JSON.stringify(wantSide) && JSON.stringify(sideDom2) === JSON.stringify(wantSide);
     // 上下相邻 = 同 x 同宽，且一格的 bottom ≤ 另一格的 top（两座位上下顺序相反，允许任一方向）
@@ -849,12 +849,13 @@ function tapOps(w) {
       const d = domRect(p, 'deck'), t = domRect(p, 'trash');
       return `${p}: deck[${d && d.x},${d && d.y},${d && d.w},${d && d.h}] trash[${t && t.x},${t && t.y},${t && t.w},${t && t.h}]`;
     }).join('；');
-    chk('L-U10', '渲染出的 DOM：1P 竖栏只有 deck/trash/tapped，hand/exile 在场地左侧，deck/trash 上下相邻',
-      `1P 场地右边界 ${rightEdge1} 以右恰为 deck/trash/tapped；场地左边界 ${leftEdge1} 以左恰为 hand/exile；`
+    chk('L-U10', '渲染出的 DOM：两座位卡组列（deck/trash）都在场地右侧，hand/tapped/exile 都在场地左侧，deck/trash 上下相邻',
+      `两座位场地右边界以右恰为 deck/trash；场地左边界以左恰为 hand/tapped/exile；`
       + 'deck 与 trash 同 x 同宽且上下相邻（竖排而非横排）',
-      `1P竖栏=${JSON.stringify(colDom1)}；1P空角=${JSON.stringify(sideDom1)}；2P竖栏=${JSON.stringify(colDom2)}；2P空角=${JSON.stringify(sideDom2)}；${stackTxt}`,
+      `1P卡组列=${JSON.stringify(colDom1)}；1P左侧=${JSON.stringify(sideDom1)}；2P卡组列=${JSON.stringify(colDom2)}；2P左侧=${JSON.stringify(sideDom2)}；${stackTxt}`,
       colOK && sideOK && stackOK,
-      '横置区必须留在竖栏（卡效横放的独立暂存区，规则 144-145）；deck/trash 竖排两格才放得下第三个区');
+      'v2.3 卡组列双方共用右侧（官方实拍图格局），横置区搬到左侧与手牌/除外同列（卡效横放的独立暂存区，规则 144-145）；'
+      + 'deck/trash 竖排两格才塞得进 260 宽的一列');
 
     // L-U11 横置区「一个语义」验收（v1.6，docs/13 §3.2）：不论层的卡，进横置区都只挂 .badge-sideways「横置」。
     // 老口径把这块区当「已行动」用，才会出现「已G/已H」这种来源格角标；现在已行动＝field 上 r=1，
@@ -1068,17 +1069,17 @@ function tapOps(w) {
         + '而 .slot-cell 一旦写 pointer-events:auto 就会吃掉格内卡片的拖拽');
     }
 
-    /* ── L-U34 几何契约（docs/15 §2 冻结表）──
+    /* ── L-U34 几何契约（docs/16 §2.1 冻结表）──
        期望值**逐字抄自 docs/15 §2**，刻意不读 ZR：读 ZR 就成了「常量等于自己」的恒真式，
        谁改 ZR 这条都绿。容差 ±2px 给 fit() 的缩放留口子；
        jsdom 没有布局引擎（getBoundingClientRect 恒为 0），所以这里读 app.js 写进 .zone 的内联
        left/top/width/height —— 浏览器排版用的就是同一组数字，只是再乘一次统一的 scale。 */
     {
       const EXP = {
-        '1': { deck:[1320,470,260,130], trash:[1320,608,260,130], tapped:[1210,770,280,110],
-               field:[590,470,420,420], exile:[10,580,280,110], hand:[10,730,560,150] },
-        '2': { deck:[20,300,260,130],   trash:[20,162,260,130],   tapped:[110,20,280,110],
-               field:[590,10,420,420],  exile:[1310,210,280,110], hand:[1030,20,560,150] },
+        '1': { deck:[1320,498,260,170], trash:[1320,692,260,170], tapped:[10,470,410,170],
+               field:[880,470,420,420], exile:[430,470,410,170],  hand:[10,660,840,230] },
+        '2': { deck:[1320,232,260,170], trash:[1320,38,260,170],  tapped:[10,260,410,170],
+               field:[880,10,420,420],  exile:[430,260,410,170],  hand:[10,10,840,230] },
       };
       const TOL = 2;
       const bad = [];
@@ -1088,12 +1089,13 @@ function tapOps(w) {
         const got = [r.x, r.y, r.w, r.h];
         if (got.some((v, i) => !(Math.abs(v - e[i]) <= TOL))) bad.push(`${p}.${zn} DOM=${JSON.stringify(got)} ≠ ${JSON.stringify(e)}`);
       }
-      chk('L-U34', '几何契约：12 区实地矩形 == docs/15 §2 冻结表（其中 tapped/field/exile/hand 两座位共 8 区是本次改动）',
-        '逐项相等、容差 ±2px：field 420×420（列节距 140）、hand 560×150、tapped 280×110、exile 280×110；deck/trash 保持 260×130',
+      chk('L-U34', '几何契约：12 区实地矩形 == docs/16 §2.1 冻结表（v2.3 官方列式布局）',
+        '逐项相等、容差 ±2px：hand 840×230（贴自己外框）、tapped/exile 410×170 并排靠中线、'
+        + 'field 420×420（列节距 140）、deck/trash 260×170 同在右侧一列',
         `不符=${bad.join('；') || '无'}`,
         bad.length === 0,
-        'Master 这回的三条尺寸需求（场地收窄 / 横置·除外缩小 / 手牌加大）全落在这张表上；'
-        + '只改常量不改 §2 或不改渲染，两种走法这里都会红');
+        'v2.3 的十二条坐标全落在这张表上（手牌归左、卡组墓地归右、横置/除外并排靠中线）；'
+        + '只改常量不改渲染，或只改渲染不改常量，两种走法这里都会红');
     }
 
     /* ── L-U35 重叠互斥：12 区两两求交，正面积即失败 ── */
@@ -1117,6 +1119,81 @@ function tapOps(w) {
         all.length === 12 && clash.length === 0,
         'field 收窄到 420 后左右边缘各挪了 150px，最容易踩的是「横置区压卡组」「手牌压场地」——'
         + '这两处恰好是旧几何里靠 400 宽撑出来的余量，肉眼在缩放后的桌面上看不出几像素的穿插');
+    }
+
+    /* ── L-U38 区域轴镜像（docs/16 §3.2）：v2.3 起区域层不再是点对称，而是上下轴镜像 ──
+       读 DOM 内联样式而非 ZR 常量：只改常量不改渲染、或只改了一个座位，这里都会红。 */
+    {
+      const axisBad = [];
+      for (const zn of ['deck', 'hand', 'trash', 'exile', 'field', 'tapped']) {
+        const a = domRect('1', zn), b = domRect('2', zn);
+        if (!a || !b) { axisBad.push(`${zn}=缺失`); continue; }
+        const want = [a.x, 900 - a.y - a.h, a.w, a.h];
+        if (b.x !== want[0] || b.y !== want[1] || b.w !== want[2] || b.h !== want[3])
+          axisBad.push(`${zn}: 1P=[${a.x},${a.y},${a.w},${a.h}] 2P=[${b.x},${b.y},${b.w},${b.h}] 应为 ${JSON.stringify(want)}`);
+      }
+      chk('L-U38', '区域轴镜像：六区逐区满足 2P = [x1, 900-y1-h1, w1, h1]（DOM 实测）',
+        'x 不变；y 为 900 减 1P 的 (y+h)；w/h 与 1P 相同；六区全过',
+        `不符=${axisBad.join('；') || '无'}`,
+        axisBad.length === 0,
+        'v2.3 把「双方手牌都在左、卡组墓地都在右」定死，横向早已同侧 —— 点对称判据在这里必然为假；'
+        + '留着旧判据，改布局的人会以为自己写错了，又把区域摆回对角线');
+    }
+
+    /* ── L-U39 格位点对称保持（docs/16 §3.2 第二层）：区域改轴镜像，格位**必须**仍点对称 ── */
+    {
+      const slotOf = (seat, slot) => u.w.eval(`slotRect('${seat}','${slot}')`);
+      const f1r = domRect('1', 'field');
+      const fcx = f1r.x + f1r.w / 2;                 // 两座位 field 同 x，故横向也翻得动
+      const bad = [];
+      for (const s of ['G', 'H', 'I', 'J', 'K', 'L']) {
+        const a = slotOf('1', s), b = slotOf('2', s);
+        const want = [2 * fcx - a[0] - a[2], 900 - a[1] - a[3], a[2], a[3]];
+        if (b[0] !== want[0] || b[1] !== want[1] || b[2] !== want[2] || b[3] !== want[3])
+          bad.push(`${s}: 1P=${JSON.stringify([...a])} 2P=${JSON.stringify([...b])} 应为 ${JSON.stringify(want)}`);
+      }
+      // 语义护栏：中列 H 的 2-1=1 恒等于自己，测不出「忘了翻 colS」——必须拿非中列 G 比大小
+      const g1 = slotOf('1', 'G'), g2 = slotOf('2', 'G');
+      chk('L-U39', '格位点对称保持：1P 与 2P 同名格关于场地中心点对称（colS 翻转仍在）',
+        `每格 slotRect('2',s) === [2*fcx-x1-w, 900-y1-h, w, h]（fcx=${fcx}）；且 1P.G.x < 2P.G.x`,
+        `1P.G=${JSON.stringify([...g1])}；2P.G=${JSON.stringify([...g2])}；不符=${bad.join('；') || '无'}`,
+        bad.length === 0 && g1[0] < g2[0],
+        '区域改成轴镜像后最容易顺手把格位也改成轴镜像 —— 那样 1P 的 A 列会与 2P 的 A 列同侧，'
+        + '「同列」「对位」效果全线错位（同列判定直接依赖 colS = seat==="1" ? col : 2-col）');
+    }
+
+    /* ── L-U40 手牌容量（docs/16 §2.3）：面积 ≥ 190000，且 n=7/10/14/20 时步长 ≥ 30、总宽 ≤ 840 ── */
+    {
+      const hr = domRect('1', 'hand');
+      const area = hr ? hr.w * hr.h : 0;
+      const ids = ['CH-0001', 'CH-0002', 'CH-0003', 'CH-0004', 'CH-0005', 'CH-0006'];
+      const rows = [];
+      let allOK = true;
+      for (const n of [7, 10, 14, 20]) {
+        await u.w.LyceeApp.op({ op: 'init', cards: Array.from({ length: n }, (_, i) => ids[i % ids.length]) });
+        await u.w.LyceeApp.op({ op: 'draw', n });
+        await sleep(200);
+        const imgs = Array.from(u.w.document.querySelectorAll('#table .zone[data-zone="hand"][data-seat="1"] .cardimg'));
+        const boxes = imgs.map(im => ({
+          l: parseFloat(String(im.style.left).replace('px', '')),
+          w: parseFloat(String(im.style.width).replace('px', '')),
+        }));
+        const lefts = boxes.map(b => b.l);
+        let step = boxes.length > 1 ? Infinity : 0;
+        for (let i = 1; i < lefts.length; i++) step = Math.min(step, lefts[i] - lefts[i - 1]);
+        const minL = lefts.length ? Math.min(...lefts) : 0;
+        const maxR = boxes.length ? Math.max(...boxes.map(b => b.l + b.w)) : 0;
+        const totalW = maxR - minL;
+        const ok = imgs.length === n && step >= 30 && totalW <= 840 && maxR <= (hr ? hr.w : 840);
+        if (!ok) allOK = false;
+        rows.push(`n=${n}: 卡${imgs.length}张 步长=${step === Infinity ? '-' : Math.round(step * 10) / 10} 总宽=${Math.round(totalW)} 右缘=${Math.round(maxR)}/${hr && hr.w}`);
+      }
+      chk('L-U40', '手牌容量：面积 ≥ 190000，且 n=7/10/14/20 时步长 ≥ 30、总宽 ≤ 840',
+        'hand.w * hand.h >= 190000；每档 n 下手牌渲染张数正确、相邻卡步长 ≥ 30px、占宽 ≤ 840 且不越出手牌区',
+        `手牌区=${JSON.stringify(hr)} 面积=${area}；${rows.join('；')}`,
+        area >= 190000 && allOK,
+        '手牌从 560×150 放大到 840×230 就是为了「多张也看得清」：步长掉回 30 以下会叠成一坨，'
+        + '总宽超 840 又会被区边框裁掉尾巴 —— 两头都得卡住');
     }
   }
 
