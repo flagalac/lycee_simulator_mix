@@ -124,7 +124,8 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
    表现就是「卡组/墓地/行动区全重合在一起」。卡图的定位上下文由 .zone 的 absolute 本身提供，
    根本不需要 relative。v1.1 引入、v1.3 由 Master 肉眼发现（jsdom 不做布局，测试永远抓不到）。 */
 .zone.pile{position:absolute}
-/* v1.1：卡组/墓地/除外改成竖栏里的宽格子（400×130/140），卡图挪到右下角 —— 居中会压住快捷条与计数 */
+/* v1.1：卡组/墓地是竖栏里的两块（260×130，docs/15 §2 起宽度未变），卡图挪到右下角 —— 居中会压住快捷条与计数。
+   ⚠️ 区的宽高一律由 app.js 按 ZR 内联写入，这里不许写死 width/height：写死会让 ZR 的改动在浏览器里不生效（jsdom 测不出来）。 */
 .pile img{position:absolute;right:10px;bottom:8px;width:72px;height:100px;object-fit:cover;border-radius:5px;box-shadow:0 0 0 1px #000,0 2px 6px #0009}
 .cardimg{position:absolute;width:84px;height:118px;border-radius:6px;box-shadow:0 2px 8px #000a;cursor:grab;user-select:none;touch-action:none}
 .cardimg.sel{outline:3px solid var(--acc)}
@@ -200,6 +201,10 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 .slot-label{position:absolute;left:6px;top:4px;font-size:11px;font-family:monospace;color:var(--tx2);opacity:.7;pointer-events:none;white-space:nowrap}
 /* 空位提示（格位内 / 横置区内共用）：父级都是定位容器，故用 50%+translate 居中 */
 .slot-empty{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:11px;color:var(--tx2);opacity:.55;pointer-events:none;white-space:nowrap}
+/* 横置区收窄到 280 后，那句规则说明（40 字 ≈ 440px）按 nowrap 会一路溢出到卡组区，
+   窄块里像一条跑马灯。这里只允许它换行：文案本身归下一轮「空态文案收敛」，本轮只修
+   「变窄之后才出现的溢出」这个由几何改动带来的回归。 */
+.tapped-zone .slot-empty{left:8px;right:8px;transform:translateY(-50%);white-space:normal;line-height:1.45}
 /* 层样式：只加修饰，不动 .cardimg 的定位属性（left/top/width/height/z-index 全由 app.js 内联给） */
 /* 场地卡：贴在格子下半带的 0.86 缩略，用 --acc2 描边与角色区分；border+border-box 不会撑破内联尺寸 */
 .cardimg.slot-area{border:1.5px solid var(--acc2)}

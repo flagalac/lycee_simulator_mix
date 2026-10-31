@@ -360,6 +360,9 @@
       if (e.key !== 'Escape' || !isOpen()) return;
       const aov = $('authOverlay');
       if (aov && !aov.hidden) return;
+      // #modal（右键菜单 / 提示框，z-index 60 但它是「当前操作焦点」）同样压在库上面：先让它关
+      const md = document.getElementById('modal');
+      if (md && !md.hidden) return;
       close();
     });
 

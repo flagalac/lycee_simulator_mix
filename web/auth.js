@@ -286,7 +286,13 @@
     }
 
     document.addEventListener('keydown', e => {
-      if (isOpen && e.key === 'Escape') { e.preventDefault(); close(false); }
+      if (isOpen && e.key === 'Escape') {
+        // 层序：#modal（右键菜单 / 提示框）永远压在登录框之上，这一次 Escape 属于它。
+        // 不拦的话两个 handler 都跑，一次按键会把菜单和登录框一起关掉。
+        const md = document.getElementById('modal');
+        if (md && !md.hidden) return;
+        e.preventDefault(); close(false);
+      }
     });
   }
 

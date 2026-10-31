@@ -9,7 +9,12 @@ const SLOTS = ['G','H','I','J','K','L'];
 // col: 0=左 1=中 2=右；row: 0=AF(前卫) 1=DF(后卫)。镜像只在 slotRect 里翻转一次，别处不再处理
 const SLOT_POS   = { G:[0,0], H:[1,0], I:[2,0], J:[0,1], K:[1,1], L:[2,1] };
 const SLOT_LABEL = { G:'前·左', H:'前·中', I:'前·右', J:'后·左', K:'后·中', L:'后·右' };
-const CELL_W = 224, CELL_H = 170, CELL_GAP = 24;   // 3*224+2*24=720 填满 field；2*170+24=364 在 420 内居中
+// docs/15 §2 冻结：场地 420 宽 ÷ 3 列 = **节距 140**（横放一张卡要 118，余 22）。
+// 为什么是「节距 140 而不是格子 140 + 缝」：3*140 已经顶满 420，再留缝就把第三列挤出场地；
+// 所以格子本体 130、缝 10，横放的卡（视觉宽 118）两侧各剩 6px，既不贴邻格也不被裁。
+// 纵向不动（2*170+24=364 在 420 内居中）—— 这次只收列宽，行高与格子高度没要求改。
+const CELL_W = 130, CELL_GAP = 10;    // 列节距 = CELL_W + CELL_GAP = 140 → 3*130+2*10 = 410，居中余 5px
+const CELL_H = 170, CELL_VGAP = 24;   // 行节距 = CELL_H + CELL_VGAP = 194 → 2*170+24 = 364
 
 // ── zone layout (2P top / 1P bottom) ──────────────────────────
 // 严格点对称：ZR['2'] 的每个矩形都是 ZR['1'] 的点对称（x' = 1600-x-w, y' = 900-y-h）。
@@ -25,12 +30,12 @@ const PILES = ['deck','trash','exile'];   // D1：side 已彻底删除（新几�
 // 与竖栏里 400 宽的 横置区**右/左缘对齐**，否则窄块会浮在竖栏中间显得歪。
 // 点对称不变：1P [1320,470,260,130] ↔ 2P [20,300,260,130]（x'=1600-x-w, y'=900-y-h）。
 const ZR = {
-  '2': { tapped:[20,22,400,132],    trash:[20,162,260,130],   deck:[20,300,260,130],
-         field:[440,10,720,420],
-         hand:[1190,50,400,110],    exile:[1190,170,400,140] },   // 右上空角 = 1P 手牌/除外的对称位
-  '1': { deck:[1320,470,260,130],   trash:[1320,608,260,130], tapped:[1180,746,400,132],
-         field:[440,470,720,420],
-         exile:[10,590,400,140],    hand:[10,740,400,110] },      // 左下空角 = 2P 手牌/除外的对称位
+  '2': { tapped:[110,20,280,110],   trash:[20,162,260,130],   deck:[20,300,260,130],
+         field:[590,10,420,420],
+         hand:[1030,20,560,150],    exile:[1310,210,280,110] },  // 右上空角 = 1P 手牌/除外的对称位
+  '1': { deck:[1320,470,260,130],   trash:[1320,608,260,130], tapped:[1210,770,280,110],
+         field:[590,470,420,420],
+         exile:[10,580,280,110],    hand:[10,730,560,150] },      // 左下空角 = 2P 手牌/除外的对称位
 };
 // tapped 的显示名 = 「横置区」（docs/13 契约冻结）：这块区域是卡效「横に置く」的横放暂存区，
 // 与「已行动」状态无关（规则 144-145 横置 vs 499-506 已行动）。键名仍叫 tapped 是为了老房间/快照兼容。
@@ -53,8 +58,8 @@ function slotRect(seat, slot) {
   const colS = seat === '1' ? col : (2 - col);   // 2P 水平镜像
   const rowS = seat === '1' ? row : (1 - row);   // 1P 格内上=AF 下=DF；2P 相反
   const gx = fx + (fw - (3*CELL_W + 2*CELL_GAP)) / 2;
-  const gy = fy + (fh - (2*CELL_H + CELL_GAP)) / 2;
-  return [gx + colS*(CELL_W+CELL_GAP), gy + rowS*(CELL_H+CELL_GAP), CELL_W, CELL_H];
+  const gy = fy + (fh - (2*CELL_H + CELL_VGAP)) / 2;
+  return [gx + colS*(CELL_W+CELL_GAP), gy + rowS*(CELL_H+CELL_VGAP), CELL_W, CELL_H];
 }
 // 命中测试：优先于 zoneAt 调用，因为 field 容器矩形包含全部 6 个子格
 function slotAt(x, y) {
@@ -936,8 +941,14 @@ function renderHand(t, p, cards) {
   const mine = isMine(p);
   const mode = localStorage.getItem('lycee_hand_arrange') || 'fan';   // fan=扇形 / overlap=重叠
   const baseY = (h-80)/2 + 6;
+  // 每张至少露出 30px（Master 要求：看不清卡名首字、点不到的叠法等于没放手牌）。
+  // 560 宽下 n=7 得 span=(560-80)/7≈68.6 → 扇形取 62、重叠取 34；n=10 → 扇形 48、重叠 34，都 ≥30。
+  // 下限 30 只有两层作用：n 再大（span 掉到 30 以下）或窗口窄到把 w 压小时兜底；
+  // 重叠模式的旧上限 24 就低于这条线，一并抬到 34（仍明显比扇形的 62 紧），否则「重叠」模式永远不合规。
+  const STEP_MIN = 30;
   const span = cards.length ? (w-80)/cards.length : 62;
-  const step = mode==='overlap' ? Math.min(24, Math.max(14, span)) : Math.min(62, span);
+  const step = mode==='overlap' ? Math.max(STEP_MIN, Math.min(34, span))
+                                : Math.max(STEP_MIN, Math.min(62, span));
   cards.forEach((c,i)=>{
     const im = document.createElement('img');
     im.src = c.c ? img(c.c) : back;                                  // 含 reveal 公开的手牌显示正面
@@ -1169,10 +1180,30 @@ window.addEventListener('pointermove', e => { if (drag?.moved) e.preventDefault(
 function modal(html, mount) {
   $('#modal').hidden = false;
   const b = $('#modalBox'); b.innerHTML = html;
-  b.onclick = e => { if (e.target===b) closeModal(); };
+  // 遮罩点击的监听**不挂在这里**，而是 init 时一次性绑在 #modal 上（bindModalDismiss）：
+  // 以前把 onclick 挂在内容盒上，可点范围只有 #modalBox 自己的 padding（几像素），
+  // 玩家体会是「点好几下偶尔关一次」—— 这才是 docs/15 §3 那条 bug 的根因。
   if (mount) mount(b);
 }
 function closeModal(){ $('#modal').hidden = true; }
+// 遮罩关闭：只在「按在遮罩本身上」时关。
+// 用 pointerdown 而不是 click —— 右键菜单同样走 #modal，且卡片被拖到桌面外松手时 pointerup/click
+// 会落在遮罩上；click 是 down+up 合成的，那一下就会把玩家正在读的菜单关掉，而 pointerdown 只表示「按下」。
+function bindModalDismiss() {
+  const m = $('#modal');
+  if (!m) return;
+  m.addEventListener('pointerdown', e => {
+    if (e.target === m) { closeModal(); return; }
+    // 内容盒内部一律不关：部分子按钮没写 stopPropagation，靠这条兜住（否则点菜单项等于点遮罩）
+    if (e.target.closest && e.target.closest('#modalBox')) return;
+  });
+  // Escape 关最上层：这里只处理 #modal；auth/decklib 的 Escape 各自先看 #modal 是否打开再动作
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || m.hidden) return;
+    e.preventDefault();
+    closeModal();
+  });
+}
 function pileMenu(p, zn, cards) {
   if (zn==='deck') {
     if (!cards.length) return;
@@ -1602,6 +1633,7 @@ function init() {
     });
     arrBtn.textContent = '手牌:' + (localStorage.getItem('lycee_hand_arrange') === 'overlap' ? '重叠' : '扇形');
     $('#table').onclick = null;
+    bindModalDismiss();                    // 遮罩点击 / Escape 一次性绑定（docs/15 §3）
     applyLogPanel();                      // 恢复上次的日志展开状态（默认展开）
     // M7：URL 观战链接自动进桌 / 上次会话重连提示
     resumeSession();

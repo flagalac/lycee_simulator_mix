@@ -608,13 +608,13 @@ function tapOps(w) {
     const clash = [];
     for (const p of ['2', '1']) for (const zn of ['hand', 'deck', 'trash', 'exile', 'field'])
       if (overlaps(ZR[p].tapped, ZR[p][zn])) clash.push(`${p}.tapped↔${p}.${zn}`);
-    // 坐标是写死的：v1.1 把这块区留在竖栏并整体上移/下移 6px（2P y 28→22、1P y 740→746），
+    // 坐标是写死的：v2.2（docs/15 §2）把横置区收成 280×110 并贴着自己竖栏的下沿/上沿。
     // 写死的好处是「谁挪了坐标」会立刻变红，而不是被一个恒真的重叠检查悄悄放过。
-    chk('T-U01', '横置区与其余五区矩形不重叠（v1.1 点对称坐标）',
-      '2P tapped=[20,22,400,132]；1P tapped=[1180,746,400,132]，与 hand/deck/trash/exile/field 无交叠',
+    chk('T-U01', '横置区与其余五区矩形不重叠（v2.2 点对称坐标）',
+      '2P tapped=[110,20,280,110]；1P tapped=[1210,770,280,110]，与 hand/deck/trash/exile/field 无交叠',
       `2P tapped=${JSON.stringify(ZR['2'].tapped)}；1P tapped=${JSON.stringify(ZR['1'].tapped)}；冲突=${clash.join(',') || '无'}`,
-      clash.length === 0 && JSON.stringify(ZR['2'].tapped) === JSON.stringify([20, 22, 400, 132])
-      && JSON.stringify(ZR['1'].tapped) === JSON.stringify([1180, 746, 400, 132]));
+      clash.length === 0 && JSON.stringify(ZR['2'].tapped) === JSON.stringify([110, 20, 280, 110])
+      && JSON.stringify(ZR['1'].tapped) === JSON.stringify([1210, 770, 280, 110]));
 
     // init 会重置本座位全部区域，用作干净的横置区用例前置
     await u.w.LyceeApp.op({ op: 'init', cards: ['CH-0001', 'CH-0002'] });
@@ -1067,6 +1067,57 @@ function tapOps(w) {
         '一格常同时命中 2~3 种关系：三者若抢同一条 CSS 属性，后写的会盖掉先写的，叠加后只剩一种高亮；'
         + '而 .slot-cell 一旦写 pointer-events:auto 就会吃掉格内卡片的拖拽');
     }
+
+    /* ── L-U34 几何契约（docs/15 §2 冻结表）──
+       期望值**逐字抄自 docs/15 §2**，刻意不读 ZR：读 ZR 就成了「常量等于自己」的恒真式，
+       谁改 ZR 这条都绿。容差 ±2px 给 fit() 的缩放留口子；
+       jsdom 没有布局引擎（getBoundingClientRect 恒为 0），所以这里读 app.js 写进 .zone 的内联
+       left/top/width/height —— 浏览器排版用的就是同一组数字，只是再乘一次统一的 scale。 */
+    {
+      const EXP = {
+        '1': { deck:[1320,470,260,130], trash:[1320,608,260,130], tapped:[1210,770,280,110],
+               field:[590,470,420,420], exile:[10,580,280,110], hand:[10,730,560,150] },
+        '2': { deck:[20,300,260,130],   trash:[20,162,260,130],   tapped:[110,20,280,110],
+               field:[590,10,420,420],  exile:[1310,210,280,110], hand:[1030,20,560,150] },
+      };
+      const TOL = 2;
+      const bad = [];
+      for (const p of ['1', '2']) for (const zn of Object.keys(EXP[p])) {
+        const r = domRect(p, zn), e = EXP[p][zn];
+        if (!r) { bad.push(`${p}.${zn}=缺失`); continue; }
+        const got = [r.x, r.y, r.w, r.h];
+        if (got.some((v, i) => !(Math.abs(v - e[i]) <= TOL))) bad.push(`${p}.${zn} DOM=${JSON.stringify(got)} ≠ ${JSON.stringify(e)}`);
+      }
+      chk('L-U34', '几何契约：12 区实地矩形 == docs/15 §2 冻结表（其中 tapped/field/exile/hand 两座位共 8 区是本次改动）',
+        '逐项相等、容差 ±2px：field 420×420（列节距 140）、hand 560×150、tapped 280×110、exile 280×110；deck/trash 保持 260×130',
+        `不符=${bad.join('；') || '无'}`,
+        bad.length === 0,
+        'Master 这回的三条尺寸需求（场地收窄 / 横置·除外缩小 / 手牌加大）全落在这张表上；'
+        + '只改常量不改 §2 或不改渲染，两种走法这里都会红');
+    }
+
+    /* ── L-U35 重叠互斥：12 区两两求交，正面积即失败 ── */
+    {
+      const keys = ['deck', 'trash', 'tapped', 'field', 'exile', 'hand'];
+      const all = [];
+      for (const p of ['1', '2']) for (const zn of keys) {
+        const r = domRect(p, zn);
+        if (r) all.push({ k: `${p}.${zn}`, r });
+      }
+      const clash = [];
+      for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) {
+        const a = all[i].r, b = all[j].r;
+        const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+        const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+        if (w > 0 && h > 0) clash.push(`${all[i].k}↔${all[j].k} 交叠 ${w}×${h}`);
+      }
+      chk('L-U35', '重叠互斥：12 个区的 DOM 矩形两两求交，交叠面积必须为 0',
+        '任意两区交集宽或高 ≤ 0（贴边不算重叠，正面积才算）',
+        `可比矩形=${all.length} 个；交叠=${clash.join('；') || '无'}`,
+        all.length === 12 && clash.length === 0,
+        'field 收窄到 420 后左右边缘各挪了 150px，最容易踩的是「横置区压卡组」「手牌压场地」——'
+        + '这两处恰好是旧几何里靠 400 宽撑出来的余量，肉眼在缩放后的桌面上看不出几像素的穿插');
+    }
   }
 
   /* ─────── L-U17~L-U20 · v1.3 回合面包屑 / [T] 支付入口 / 禁止自动抽牌 / 重绘幂等 ───────
@@ -1470,6 +1521,126 @@ function tapOps(w) {
         '闪烁的根因是「两个模块同 tick 写同一容器」：rules 清空 → extras 重建 → 下一 tick 再清空，'
         + '节点 identity 每帧换一次。加 opacity 过渡只能把闪烁变成淡入淡出，根因还在；'
         + '这条断言直接盯 DOM 变更次数，修好了才可能为 0');
+    }
+
+    v.dom.window.close();
+  }
+
+  /* ─────── L-U36 / L-U37 · 遮罩关闭（docs/15 §3）───────
+   * 单独开一块：这两条测的是「谁收到事件」，跟回合/表结构没关系，
+   * 塞进上面任何一块都会被那一块的房间状态牵连（尤其 drag 的全局残留）。
+   * 需要 auth.js + decklib.js 在场才能覆盖三个遮罩，所以 boot({auth:true})。 */
+  {
+    const rmW = await (await fetch(API + '?act=create', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ player: 'UIw16', name: 'QA-v22遮罩', pass: '' }),
+    })).json();
+    roomsCreated[rmW.room] = true;
+    const v = await boot({ auth: true });
+    const w = v.w;
+    stubTableRect(w);
+    const d = w.document;
+    w.eval(`me = {seat:'1', token:'${rmW.token}', room:'${rmW.room}', pass:''}; $("#lobby").hidden=true; $("#tableScreen").hidden=false; startPolling();`);
+    await sleep(1100);
+
+    // 一张卡上场面：右键它等于「真实用户打开一个菜单」（fieldCardMenu → modal()）
+    await w.LyceeApp.op({ op: 'init', cards: ['CH-0001'] });
+    await w.LyceeApp.op({ op: 'draw', n: 1 });
+    await sleep(250);
+    const cardId = (w.LyceeApp.getState().zones['1'].hand[0] || {}).i;
+    await w.LyceeApp.op({ op: 'move', ids: [cardId], zone: 'field', slot: 'G' });
+    await sleep(350);
+
+    const modalEl = () => d.querySelector('#modal');
+    const authOv = () => d.querySelector('#authOverlay');
+    const libOv = () => d.querySelector('#deckLibOverlay');
+    const menuCard = () => d.querySelector('#table .zone[data-zone="field"][data-seat="1"] .cardimg');
+    const PD = (t, el) => el.dispatchEvent(new w.MouseEvent(t, { bubbles: true, cancelable: true, view: w, button: 0 }));
+    const keyEsc = () => d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    const openMenu = async () => {
+      const c = menuCard();
+      if (!c) throw new Error('L-U36 前置失败：场地 G 格没有卡图（上场面失败）');
+      PD('contextmenu', c);
+      await sleep(80);
+      return c;
+    };
+
+    /* ── L-U37 先测（要在菜单开着的前提下量「拖完松手」）──
+       为什么会误关：卡被拖到桌面外松手时 pointerup/click 的 target 就是遮罩。
+       若监听的是 click，#modal 会把「拖拽结束」读成「点了外面」，玩家眼前的菜单凭空消失。
+       pointerdown 只由「按下」触发，而按下发生在卡上 → 不关。 */
+    {
+      const c = await openMenu();
+      const openBefore = modalEl().hidden === false;
+      PD('pointerdown', c);              // 按下在卡上（拖拽起手）
+      PD('pointerup', modalEl());        // 松开落在遮罩上
+      PD('click', modalEl());            // click 的 target 也是遮罩
+      await sleep(80);
+      const stillOpen = modalEl().hidden === false;
+      w.eval('drag = null');             // 清掉拖拽残留，别污染后面的用例
+      chk('L-U37', '拖动结束不误关：pointerdown 在卡上、pointerup/click 在遮罩上 → 菜单保持打开',
+        '三步事件派发完 #modal 仍可见（关了就说明监听退回了 click）',
+        `开菜单=${openBefore}；拖完仍在=${stillOpen}`,
+        openBefore && stillOpen,
+        '这条守的是 docs/15 §3 选 pointerdown 而不是 click 的理由：click 是 down+up 合成的，'
+        + '「拖到边界外松手」在浏览器里就是一个 target=遮罩的 click；改回 click 这条立刻红');
+    }
+
+    /* ── L-U36 遮罩立刻关（#modal / auth / decklib）+ Escape 只关最上层 ── */
+    {
+      // 1) #modal：一次 pointerdown 打在遮罩本身上（不是内容盒）
+      const before1 = modalEl().hidden === false;
+      PD('pointerdown', modalEl());
+      await sleep(50);
+      const closedByDown = modalEl().hidden === true;
+
+      // 2) 内容盒内部点击不许关（子按钮没 stopPropagation 时靠 closest('#modalBox') 兜住）
+      await openMenu();
+      const item = d.querySelector('#modalBox .mitem') || d.querySelector('#modalBox h3');
+      if (item) PD('pointerdown', item);
+      await sleep(50);
+      const insideKeeps = modalEl().hidden === false;
+
+      // 3) Escape：先只关 #modal，压在下面的登录框必须还开着（层序契约）
+      //    登录框必须走真实入口打开：auth.js 的 isOpen 标志只在 open() 里置位，直接改 hidden 它不认 Escape
+      click(w, '#btnAuthLogin');
+      await sleep(60);
+      keyEsc();
+      await sleep(60);
+      const escModal = modalEl().hidden === true, authStill = authOv().hidden === false;
+      keyEsc();                          // 第二次 Escape 才轮到登录框
+      await sleep(60);
+      const escAuth = authOv().hidden === true;
+
+      // 4) 两个 overlay 的点遮罩关闭（它们用 click，docs/15 §3 指定的正确范例，别改成 pointerdown）
+      click(w, '#btnAuthLogin');
+      await sleep(60);
+      PD('pointerdown', authOv()); PD('click', authOv());
+      await sleep(50);
+      const authClick = authOv().hidden === true;
+
+      libOv().hidden = false;            // 直接点亮：开库要走登录+网络，这里只测「关上」
+      keyEsc();
+      await sleep(50);
+      const libEsc = libOv().hidden === true;
+      libOv().hidden = false;
+      PD('pointerdown', libOv()); PD('click', libOv());
+      await sleep(50);
+      const libClick = libOv().hidden === true;
+
+      chk('L-U36', '遮罩立刻关：一处 pointerdown 就关掉 #modal；Escape 只关最上层；两个 overlay 点遮罩 / Escape 都关',
+        '#modal 对遮罩 pointerdown 一次即 hidden；点内容盒不关；#modal 与登录框同开时第一次 Escape 只关 #modal、'
+        + '第二次关登录框；#authOverlay / #decklibOverlay 点遮罩与 Escape 均关闭',
+        `开菜单=${before1}｜pointerdown 后关=${closedByDown}｜点内部不关=${insideKeeps}｜`
+        + `Escape 关 modal=${escModal} 登录框仍在=${authStill}｜再 Escape 关登录框=${escAuth}｜`
+        + `auth 点遮罩关=${authClick}｜decklib Escape 关=${libEsc} 点遮罩关=${libClick}`,
+        before1 && closedByDown && insideKeeps && escModal && authStill && escAuth && authClick && libEsc && libClick,
+        '原 bug 是「只有 #modalBox 自己的 padding 能关」：外层遮罩一个监听都没有，玩家点空白处毫无反应，'
+        + '只能反复点、偶尔戳中那几像素。这里断言的是「一次事件就够」，不是「关得快」——'
+        + '给遮罩加 opacity 过渡只会把不响应包装成动画');
+
+      w.eval('closeModal(); drag = null;');
+      await sleep(40);
     }
 
     v.dom.window.close();
