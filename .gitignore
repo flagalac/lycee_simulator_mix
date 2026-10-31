@@ -32,6 +32,11 @@ tools/e2e_last_run.log
 tools/e2e_last_report.json
 tools/ui_flow_report.json
 
+# tools/shot.js 的截图产物（脚本入库 `tools/shot.js`，图不入库）：
+# 每张 300~600KB，一轮目视验收出 8~10 张，且里面是随机生成的临时房间，毫无留存价值。
+# ⚠️ 这里用整目录规则是安全的：`.tmp_shots/` 里没有 .htaccess / web.config 这类部署兜底文件。
+.tmp_shots/
+
 # 用户 / 卡组 / 会话数据（docs/14 Phase 1）。含 bcrypt 摘要与会话 token，
 # 与 server/rooms 同一层防线：router.php 白名单已挡住 /server/store_data/**，
 # 这里再确保不会被 git add -A 顺手提交上去。
