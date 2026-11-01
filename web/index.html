@@ -199,6 +199,14 @@
 <!-- 规则辅助层 / 中文卡名 / 常驻详情（新增模块，位于 app.js 之后；不修改 app.js / style.css） -->
 <script src="zh.js"></script>
 <script src="detail.js"></script>
+<!-- 规则引擎内核（docs/19 §3.0/§4-1）：纯函数四件套，UMD 尾巴挂 window.LyceeEngine.{geom,effects,snapshot,validate}。
+     必须是**普通 script**（非 module）且排在 rules.js 之前；顺序固定 geom → effects → snapshot → validate
+     （snapshot/validate 在加载时抓 geom 的引用，顺序反了它们会拿到 undefined 并整体静默降级）。
+     文件缺失时 rules.js 会自动回落到自带的 slotsRelatedLegacy，不会白屏。 -->
+<script src="engine/geom.js"></script>
+<script src="engine/effects.js"></script>
+<script src="engine/snapshot.js"></script>
+<script src="engine/validate.js"></script>
 <script src="rules.js"></script>
 <!-- M1/M2/M3 收尾增强层（公开徽标 / 卡组右键菜单 / 桌面卡 hover），由独立 agent 填充 -->
 <script src="extras.js"></script>

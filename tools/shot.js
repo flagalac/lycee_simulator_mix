@@ -119,6 +119,30 @@ async function jsonList() {
     }
     await sleep(300);
 
+    /* --ls='{"k":"v"}'：在**导航前**注入 localStorage 再 reload。
+       为什么需要：本项目的房间身份存在 localStorage('lycee_mix_session')，而 shot.js 每次用全新
+       mkdtemp 的 profile，localStorage 恒空 —— 于是只能以观战者身份看图，看不到「我的卡」相关的
+       选中态 / 规则高亮 / 手牌控件。addScriptToEvaluateOnNewDocument 是唯一能在文档创建前写 localStorage 的时机，
+       写晚了（文档已创建）再 reload 会丢，所以在 enable 之后、setup 之前做。 */
+    if (opt.ls) {
+      let pairs = {};
+      try { pairs = JSON.parse(opt.ls); } catch (e) { throw new Error('--ls 必须是 JSON 对象，如 \'{"lycee_mix_session":"..."}\''); }
+      const src = Object.keys(pairs)
+        .map(k => `try{localStorage.setItem(${JSON.stringify(k)},${JSON.stringify(String(pairs[k]))})}catch(e){}`)
+        .join(';');
+      if (src) {
+        await send('Page.addScriptToEvaluateOnNewDocument', { source: src });
+        await send('Page.reload', { ignoreCache: false });
+        // 等 reload 后的文档稳定：readyState 再走一轮 + 一拍网络余量
+        for (let i = 0; i < 80; i++) {
+          const ok = await evalJs('document.readyState === "complete"').catch(() => false);
+          if (ok) break;
+          await sleep(100);
+        }
+        await sleep(400);
+      }
+    }
+
     // --js 内联（短脚本）与 --js-file（多行 setup，避免 shell 转义/引号地狱）二选一
     const setupJs = opt['js-file'] ? fs.readFileSync(opt['js-file'], 'utf8') : (opt.js || '');
     if (setupJs) {

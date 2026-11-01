@@ -34,6 +34,22 @@ const SRC = {};
 for (const f of ['app.js', 'zh.js', 'detail.js', 'rules.js', 'gallery.js', 'extras.js', 'auth.js', 'decklib.js', 'decl.js']) SRC[f] = fs.readFileSync(path.join(WEBDIR, f), 'utf8');
 let CARDS_TXT = null;
 
+/* ────────── 规则引擎四脚本（docs/19 §3.0）──────────
+ * 本文件用 HTML 字符串 + 手动 inject 构造页面：JSDOM 只解析 HTML，**不会**去执行 index.html 里
+ * 那些 <script src="engine/*.js">（外链脚本在 runScripts:'dangerously' 下也需 resources 才加载）。
+ * 所以引擎默认不在 window 上，测接线时必须显式注入 —— 不然测到的是「降级路径」，属假绿。
+ * 注入顺序照抄 index.html：geom → effects → snapshot → validate（后两者加载时抓 geom 引用）。 */
+const ENGINE_FILES = ['geom.js', 'effects.js', 'snapshot.js', 'validate.js'];
+const ENGINE_SRC = {};
+for (const f of ENGINE_FILES) ENGINE_SRC[f] = fs.readFileSync(path.join(WEBDIR, 'engine', f), 'utf8');
+function injectEngine(w) {
+  for (const f of ENGINE_FILES) {
+    const s = w.document.createElement('script');
+    s.textContent = ENGINE_SRC[f];
+    w.document.body.appendChild(s);
+  }
+}
+
 /* ────────── 结果收集 ────────── */
 const R = [];
 let SEC = '';
@@ -74,7 +90,13 @@ async function boot(o) {
   });
   const w = dom.window;
   const inject = src => { const s = w.document.createElement('script'); s.textContent = src; w.document.body.appendChild(s); };
-  inject(SRC['zh.js']); inject(SRC['detail.js']); inject(SRC['rules.js']);
+  inject(SRC['zh.js']); inject(SRC['detail.js']);
+  // docs/19 §4-1：引擎四脚本在真实 index.html 里排在 rules.js **之前**，生产路径就是「引擎在场」。
+  // 所以默认注入（o.engine=false 可关，留给「只测降级路径」的用例）；
+  // 渲染层已经按「self 不是高亮目标」减掉自己那一格（裁决 A），因此高亮集合与旧实现逐格等价 ——
+  // 注入前后 L-U13 一组断言的观测面一致。
+  if (o.engine !== false) injectEngine(w);
+  inject(SRC['rules.js']);
   // extras.js 在真实 index.html 里是 classic script，排在 module(app.js) 之前执行。
   // 默认不注入（既有用例都是在「没有增强层」的前提下写的断言，贸然全量注入会改变它们的观测面），
   // 只有显式 o.extras 的用例才按真实顺序插在 app.js 之前。
@@ -1235,6 +1257,8 @@ function tapOps(w) {
     // L-U13 S2 关系判定：直接问 window.LyceeRules.slotsRelated（纯几何，不依赖渲染）。
     // 判据全部来自官方配置例Ｂ（rule/lycee_verture_rule_text_all.txt 636-687）：
     //   屏幕自上而下 = ＡＢＣ相手DF / ＤＥＦ相手AF / ＧＨＩ自分AF / ＪＫＬ自分DF，ＡＤＧＪ·ＢＥＨＫ·ＣＦＩＬ 各为同列。
+    // 口径（v3.0，docs/19 §3.1）：col/order/adj 三个集合**都含自己** —— 原文 643-672 的集合本就是整行/整列。
+    //   高亮时剔掉自己那一格是渲染层的事，见 U-E06；这里的期望值写「含自己」的精确集。
     {
       const relOf = (seat, slot) => u.w.LyceeRules.slotsRelated(u.w.LyceeApp.getState(), seat, slot);
       const fmt = a => (a || []).map(x => x.seat + x.slot).join(',');
@@ -1247,21 +1271,28 @@ function tapOps(w) {
       const dfNoFoe = ['J', 'K', 'L'].every(s => relOf('1', s).adj.every(x => x.seat === '1'));
       // 同列 = 纵向 4 格：必须含「自己另一行的同列伙伴」（AF↔DF），只标敌方格会漏掉一半
       const colSelf = ['G', 'H', 'I'].every((s, i) => relOf('1', s).col.some(x => x.seat === '1' && x.slot === ['J', 'K', 'L'][i]));
-      // 同序列：持有者视角同一行的另两格，且一定同座位
-      const orderOK = fmt(relOf('1', 'H').order) === '1G,1I'
+      // 同序列（几何口径，v3.0）：ＡＢＣ／ＤＥＦ／ＧＨＩ／ＪＫＬ 各为**整行**，含自己 → 3 格。
+      // 旧契约（v2）是「同行另两格」= 2 格；docs/19 §3.1 明确 col/order/adj **均含自己**，
+      // 几何集合必须完整（集合运算、后来的 dir.*、跨格检索都要用）。减 self 是**渲染层**的事，
+      // 由 U-E06 单独守护 —— 两层职责不重叠，所以这里按 v3.0 写精确集，不是放宽判定。
+      const orderOK = fmt(relOf('1', 'H').order) === '1G,1H,1I'
         && ['G', 'H', 'I', 'J', 'K', 'L'].every(s => relOf('1', s).order.every(x => x.seat === '1'));
       // 镜像回归护栏：中列 H 的 2-c 与 c 恰好相等（2-1=1），只测 H 抓不出「忘记镜像」的回归。
       // 必须拿**非中列**做精确集断言：我方第 c 列对的是敌方第 2-c 列（我 G↔敌 I、我 I↔敌 G）。
-      const mirrorOK = fmt(relOf('1', 'G').col) === '1J,2I,2L' && fmt(relOf('1', 'I').col) === '1L,2G,2J'
-        && fmt(relOf('1', 'J').col) === '1G,2I,2L' && fmt(relOf('1', 'L').col) === '1I,2G,2J';
-      chk('L-U13', 'S2 判定符合官方配置例Ｂ：相邻含正面对位格、不含对角；DF 无对位；同列含自己另一行',
-        'H 的 adj 含 2H 且不含 1J/1L/2G/2I；J/K/L 的 adj 全是己方格；G/H/I 的 col 分别含 1J/1K/1L；order 为同行另两格',
+      // 顺序是引擎口径的 rr 升序（相手DF → 自分DF），首项是对方那一格，末项是自己那一格。
+      const mirrorOK = fmt(relOf('1', 'G').col) === '2L,2I,1G,1J' && fmt(relOf('1', 'I').col) === '2J,2G,1I,1L'
+        && fmt(relOf('1', 'J').col) === '2L,2I,1G,1J' && fmt(relOf('1', 'L').col) === '2J,2G,1I,1L';
+      chk('L-U13', 'S2 判定符合官方配置例Ｂ：相邻含正面对位格、不含对角；DF 无对位；同列 4 格含自己'
+        + '（几何口径含自己 = v3.0 契约 docs/19 §3.1；渲染层减 self 由 U-E06 守护）',
+        'H 的 adj 含 2H 且不含 1J/1L/2G/2I；J/K/L 的 adj 全是己方格；G/H/I 的 col 分别含 1J/1K/1L；'
+        + 'H 的 order 精确为 1G,1H,1I（整行含自己）；非中列 col 精确为 2L,2I,1G,1J / 2J,2G,1I,1L（镜像列 + 含自己）',
         `H: adj=${fmt(relH.adj)}｜order=${fmt(relH.order)}｜col=${fmt(relH.col)}；`
         + `J=${fmt(relOf('1', 'J').adj)}｜K=${fmt(relOf('1', 'K').adj)}｜L=${fmt(relOf('1', 'L').adj)}；`
         + `G.col=${fmt(relOf('1', 'G').col)}｜I.col=${fmt(relOf('1', 'I').col)}｜镜像护栏=${mirrorOK}`,
         adjHasFoeH && adjNoDiag && dfNoFoe && colSelf && orderOK && mirrorOK,
         '相邻若漏掉正面对位格，「前后左右 1 格」的官方定义就少了一半；若把对角也算进来，'
-        + '「相邻」效果会被错误放大到 8 邻域');
+        + '「相邻」效果会被错误放大到 8 邻域。⚠️ 本条的 col/order 是**几何查询**的返回值（含自己），'
+        + '不等于桌面上点亮几格 —— 高亮少一格 self 是 U-E06 的事，别在这里把含自己改回去/改掉');
     }
 
     // L-U14 S5：撤销入口常驻 + 观战者只读水印（extras.js 是独立增强层，必须显式注入才在 DOM 里）
@@ -2323,6 +2354,329 @@ function tapOps(w) {
     }
     console.log(`  （清理本轮 store 文件 ${removed} 个：user=${cleanup.uid || '-'} decks=${cleanup.decks.length}）`);
     v.dom.window.close();
+  }
+
+  /* ═══════ N · 规则引擎接线（docs/19 §4 P4，U-E01~U-E07）═══════
+     engine/*.js 是普通 script，jsdom 用 HTML 字符串构造页面时不会执行它们 ——
+     本节所有涉及引擎的用例都显式注入（见文件头 injectEngine），否则测到的只是降级路径。 */
+  section('N · 规则引擎接线（docs/19 §4 P4）');
+  {
+    const ENGINE_SEQ = ['engine/geom.js', 'engine/effects.js', 'engine/snapshot.js', 'engine/validate.js'];
+
+    /* ── U-E01 index.html：四个 <script> 的存在与顺序 ── */
+    const tagAttrs = [...INDEX.matchAll(/<script\b([^>]*)>/g)].map(m => m[1]);
+    const srcOf = a => (/\bsrc\s*=\s*"([^"]+)"/.exec(a) || [])[1] || '';
+    const srcOrder = tagAttrs.map(srcOf).filter(Boolean);
+    const posOf = n => srcOrder.indexOf(n);
+    const ePos = ENGINE_SEQ.map(posOf), iRules = posOf('rules.js');
+    const inOrder = ePos.every(v => v >= 0) && ePos[0] < ePos[1] && ePos[1] < ePos[2]
+      && ePos[2] < ePos[3] && ePos[3] < iRules;
+    const engTags = tagAttrs.filter(a => ENGINE_SEQ.includes(srcOf(a)));
+    const allPlain = engTags.length === 4 && engTags.every(a => !/type\s*=\s*"module"/.test(a));
+    chk('U-E01', 'index.html 在 rules.js 之前按 geom→effects→snapshot→validate 引入四个引擎脚本，且都是普通 script',
+      '四个 src 全部存在、下标严格递增且都排在 rules.js 之前；四个标签都不带 type="module"',
+      `实际顺序=${JSON.stringify(srcOrder.filter(s => /engine\/|^rules\.js$/.test(s)))}；下标=${JSON.stringify(ePos)} rules.js@${iRules}；普通 script=${allPlain}（${engTags.length} 个标签）`,
+      inOrder && allPlain,
+      '顺序反了 snapshot/validate 加载时就抓不到 geom，会整体静默降级（不报错、功能也不在）—— 最难查的一类；'
+      + '写成 module 则普通 script 的 rules.js 执行时引擎还没就位');
+
+    /* ── 裸 window 只注入四个引擎脚本（纯函数，不必为它再拉 9728 张卡）── */
+    const ew = new JSDOM('<!DOCTYPE html><html><body></body></html>',
+      { url: WEB + 'index.html', runScripts: 'dangerously', pretendToBeVisual: true });
+    injectEngine(ew.window);
+    const ENG = ew.window.LyceeEngine || {};
+    const fmtP = a => (a || []).map(x => x.seat + x.slot).join(',');
+    const nsOK = !!(ENG.geom && ENG.effects && ENG.snapshot && ENG.validate);
+
+    /* ── U-E02 geom.relations 的形状（col/order/adj 含自己）── */
+    const relK = (ENG.geom && ENG.geom.relations) ? ENG.geom.relations('1', '1', 'K') : null;
+    const colK = relK ? fmtP(relK.col) : '';
+    chk('U-E02', "geom.relations('1','1','K') 给出含自己的 4 格同列，order 3 格、adj 不含自己",
+      'col.length===4 且集合恰为 {2K,2H,1H,1K}（rr 升序）；order.length===3；adj 不含 1K；self.seat/self.slot 正确',
+      `namespaces=${nsOK}；K.col=${colK}（${relK ? relK.col.length : 'n/a'} 格）；K.order=${relK ? relK.order.length : 'n/a'} 格；`
+      + `K.adj=${relK ? fmtP(relK.adj) : 'n/a'}；self=${relK ? relK.self.seat + relK.self.slot : 'n/a'}`,
+      nsOK && !!relK && relK.col.length === 4
+      && ['2K', '2H', '1H', '1K'].every(x => colK.split(',').includes(x))
+      && relK.order.length === 3 && relK.adj.every(x => !(x.seat === '1' && x.slot === 'K'))
+      && !!relK.self && relK.self.seat === '1' && relK.self.slot === 'K',
+      'docs/19 §3.1 的口径是 col/order/adj **含自己**（只有 dir.* 不含）。按「不含自己」写断言会把正确的引擎判成错的；'
+      + '契约里「col.length===3」的说法与实现不符，先实测再写断言（实测 4）');
+
+    /* ── U-E03 effects.parse 的 rels 口径（契约 §3.2 的锚点卡）── */
+    const CJO = JSON.parse(fs.readFileSync(path.join(WEBDIR, 'cards.json'), 'utf8')).cards;
+    const relsOf = id => (ENG.effects && CJO[id]) ? ENG.effects.parse(CJO[id]).rels : null;
+    const r2199 = relsOf('CH-2199'), r1899 = relsOf('CH-1899'), rI191 = relsOf('IT-0191'), r0202 = relsOf('CH-0202');
+    const safeParsed = ENG.effects
+      ? [ENG.effects.parse(null), ENG.effects.parse({}), ENG.effects.parse({ eff: null })]
+        .every(o => o && o.rels && o.rels.col === false && Array.isArray(o.keys))
+      : false;
+    chk('U-E03', 'effects.parse 的 rels：CH-2199(オーダーステップ).order=false，CH-1899.col、IT-0191.adj、CH-0202.order；非法输入不抛错',
+      'CH-2199 order===false（「オーダー」≠「同オーダー」）；CH-1899 col===true；IT-0191 adj===true；CH-0202 order===true；null/{}/eff:null 返回安全默认值',
+      `CH-2199=${JSON.stringify(r2199)}；CH-1899.col=${r1899 && r1899.col}；IT-0191.adj=${rI191 && rI191.adj}；`
+      + `CH-0202.order=${r0202 && r0202.order}；安全默认=${safeParsed}`,
+      !!r2199 && r2199.order === false && !!r1899 && r1899.col === true
+      && !!rI191 && rI191.adj === true && !!r0202 && r0202.order === true && safeParsed,
+      'order 若用 /オーダー(?!ステップ|チェンジ)/ 会多命中 37 张（オーダー１つ / チームオーダー / オーダー・ステップ），'
+      + '按卡解释就会把不相干的卡点亮成「同序列」');
+
+    /* ── U-E04 按卡解释：只关心同列的 CH-1899 只点亮 rel-col ── */
+    const rmE = await (await fetch(API + '?act=create', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ player: 'UI引擎测试', name: 'QA-引擎UI', pass: '' }),
+    })).json();
+    roomsCreated[rmE.room] = true;
+    const ue = await boot({ engine: true });
+    stubTableRect(ue.w);
+    ue.w.eval(`me = {seat:'1', token:'${rmE.token}', room:'${rmE.room}', pass:''}; $("#lobby").hidden=true; $("#tableScreen").hidden=false; startPolling();`);
+    await sleep(1000);
+    await ue.w.LyceeApp.op({ op: 'init', cards: ['CH-1899'] });
+    await ue.w.LyceeApp.op({ op: 'draw', n: 1 });
+    await sleep(250);
+    const handId = (((ue.w.LyceeApp.getState().zones || {})['1'] || {}).hand || [])[0];
+    await ue.w.LyceeApp.op({ op: 'move', ids: [handId && handId.i], zone: 'field', slot: 'K' });
+    await sleep(600);
+    const fid = (((ue.w.LyceeApp.getState().zones || {})['1'] || {}).field || [])[0];
+    const fim = ue.w.document.querySelector(`#table .zone[data-zone="field"][data-seat="1"] .cardimg[data-cardid="${fid && fid.i}"]`);
+    // 真走选中路径：app.js 在 pointerdown 里写 selected，只在 renderTable 时把 .sel 写回 DOM
+    if (fim) {
+      const pe = (t) => new ue.w.MouseEvent(t, { bubbles: true, cancelable: true, view: ue.w, button: 0, clientX: 1200, clientY: 500 });
+      fim.dispatchEvent(pe('pointerdown'));
+      await sleep(40);
+      fim.dispatchEvent(pe('pointerup'));
+      await sleep(80);
+    }
+    ue.w.eval('renderTable()');
+    await sleep(80);
+    const selN = ue.w.document.querySelectorAll('#table .cardimg.sel').length;
+    ue.w.LyceeRules.forceUpdate();          // 跳过指纹去重，立刻按当前选中重算高亮
+    await sleep(150);
+    const cnt = cls => ue.w.document.querySelectorAll('#table .slot-cell.' + cls).length;
+    const explE = ue.w.document.querySelector('#ruleExpl');
+    const explTxt = explE ? (explE.textContent || '') : '';
+    const colN = cnt('rel-col'), adjN = cnt('rel-adj'), ordN = cnt('rel-order');
+    chk('U-E04', '选中「只关心同列」的 CH-1899 后只点亮 rel-col，rel-adj / rel-order 一格都不亮，顶栏 #ruleExpl 说明关心项',
+      '选中 1 张卡（.cardimg.sel=1）；1K 的同列格带 rel-col（≥1）；带 rel-adj / rel-order 的 .slot-cell 数为 0；'
+      + '#ruleExpl 可见、文案含「同列」，不含「相邻」「同序列」',
+      `选中=${selN}；rel-col=${colN} 格、rel-adj=${adjN} 格、rel-order=${ordN} 格；`
+      + `#ruleExpl=${explE ? `hidden=${explE.hidden} ${JSON.stringify(explTxt)}` : 'missing'}`,
+      selN === 1 && colN > 0 && adjN === 0 && ordN === 0
+      && !!explE && explE.hidden === false && /同列/.test(explTxt)
+      && !/相邻/.test(explTxt) && !/同序列/.test(explTxt),
+      '旧行为是「选中就三类全亮」，等于把什么都标一遍；按卡解释的意义就是只留这张卡真正用得上的那几类。'
+      + 'adj/order 也亮 ⇒ rels 过滤没生效（或 caredKinds 退回 null）');
+
+    /* ── U-E05 引擎缺失 → 静默降级到旧逻辑（三类全亮），不抛错、不 console.error ── */
+    const errBefore = ue.errors.length;
+    delete ue.w.LyceeEngine;                                  // 模拟 engine/*.js 404 / 老缓存
+    if (typeof ue.w.LyceeEngine !== 'undefined') ue.w.LyceeEngine = undefined;
+    const lost = !ue.w.LyceeEngine;
+    let threw = '';
+    try {
+      ue.w.LyceeRules.onState(ue.w.LyceeApp.getState(), ue.w.LyceeApp.getMe());
+      await sleep(260);
+      ue.w.LyceeRules.forceUpdate();
+      await sleep(150);
+    } catch (e) { threw = String((e && e.message) || e); }
+    const colN2 = cnt('rel-col'), adjN2 = cnt('rel-adj'), ordN2 = cnt('rel-order');
+    const expl2 = ue.w.document.querySelector('#ruleExpl');
+    const errAfter = ue.errors.length;
+    chk('U-E05', 'window.LyceeEngine 不存在时 rules.js 仍正常：不抛错、无 console.error，回落旧逻辑（三类全亮）且 #ruleExpl 收起',
+      'typeof window.LyceeEngine==="undefined"；onState/forceUpdate 不抛异常、errors 计数不变；'
+      + 'rel-col / rel-adj / rel-order 三类都重新亮起（= 旧行为）；#ruleExpl 隐藏',
+      `删除生效=${lost}；抛错=${threw || '无'}；errors ${errBefore}→${errAfter}；`
+      + `rel-col=${colN2} rel-adj=${adjN2} rel-order=${ordN2}；#ruleExpl hidden=${expl2 ? expl2.hidden : 'missing'}`,
+      lost && !threw && errAfter === errBefore && colN2 > 0 && adjN2 > 0 && ordN2 > 0
+      && !!expl2 && expl2.hidden === true,
+      'jsdom 与老缓存都可能没有 engine 目录：任何「引擎不在就整块功能消失」或 console.error 的写法都会在这里变红');
+
+    ue.dom.window.close();
+    ew.window.close();
+
+    /* ════ U-E06 / U-E07：共用一次 boot（同 state、同选中卡，两个断言的观测面必须一致）════
+       选 1P 的 G 格（非中列，镜像能看出来）：CH-0003 的 rels 三类全 false → 走「旧行为三类全亮」，
+       于是同列的其他 3 格（1J / 2I / 2L）与相邻、同序列都会亮，self 那格必须一个类都没有。 */
+    const rmG = await (await fetch(API + '?act=create', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ player: 'UI引擎G', name: 'QA-引擎G', pass: '' }),
+    })).json();
+    roomsCreated[rmG.room] = true;
+    const ug = await boot({});                    // 默认注入引擎（裁决 B）
+    stubTableRect(ug.w);
+    ug.w.eval(`me = {seat:'1', token:'${rmG.token}', room:'${rmG.room}', pass:''}; $("#lobby").hidden=true; $("#tableScreen").hidden=false; startPolling();`);
+    await sleep(1000);
+    await ug.w.LyceeApp.op({ op: 'init', cards: ['CH-0003'] });
+    await ug.w.LyceeApp.op({ op: 'draw', n: 1 });
+    await sleep(250);
+    const gHand = (((ug.w.LyceeApp.getState().zones || {})['1'] || {}).hand || [])[0];
+    await ug.w.LyceeApp.op({ op: 'move', ids: [gHand && gHand.i], zone: 'field', slot: 'G' });
+    await sleep(600);
+    const gIm = ug.w.document.querySelector('#table .zone[data-zone="field"][data-seat="1"] .cardimg');
+    if (gIm) {
+      const pe = t => new ug.w.MouseEvent(t, { bubbles: true, cancelable: true, view: ug.w, button: 0, clientX: 1200, clientY: 500 });
+      gIm.dispatchEvent(pe('pointerdown')); await sleep(40);
+      gIm.dispatchEvent(pe('pointerup')); await sleep(80);
+    }
+    ug.w.eval('renderTable()');
+    await sleep(80);
+    const gSelN = ug.w.document.querySelectorAll('#table .cardimg.sel').length;
+    ug.w.LyceeRules.forceUpdate();
+    await sleep(150);
+
+    const cellAt = (seat, slot) => ug.w.document.querySelector(`#table .slot-cell[data-seat="${seat}"][data-slot="${slot}"]`);
+    const kindsAt = (seat, slot) => {
+      const c = cellAt(seat, slot);
+      return c ? ['order', 'adj', 'col'].filter(k => c.classList.contains('rel-' + k)) : null;
+    };
+    const selfKinds = kindsAt('1', 'G');
+    const selfCell = cellAt('1', 'G');
+    const colOthers = [['1', 'J'], ['2', 'I'], ['2', 'L']].map(([s, l]) => `${s}${l}=${(kindsAt(s, l) || []).join('+') || '空'}`);
+    const colOthersOK = [['1', 'J'], ['2', 'I'], ['2', 'L']].every(([s, l]) => ((kindsAt(s, l)) || []).includes('col'));
+    chk('U-E06', '选中 1P 的 G 格卡后，「自己那格」不带任何 rel-* class；同列其余 3 格带 rel-col',
+      '1|G 的 classList 不含 rel-order / rel-adj / rel-col，且无 data-rel；1|J、2|I、2|L 三格都带 rel-col',
+      `选中=${gSelN}；1|G class=${selfCell ? JSON.stringify(selfCell.className) : 'missing'} rel=${JSON.stringify(selfKinds)} `
+      + `data-rel=${selfCell && selfCell.dataset.rel ? selfCell.dataset.rel : '无'}；同列其余：${colOthers.join('、')}`,
+      gSelN === 1 && Array.isArray(selfKinds) && selfKinds.length === 0
+      && !(selfCell && selfCell.dataset.rel) && colOthersOK,
+      '引擎的 col/order 含自己（几何定义要求），但高亮语义是「哪些**其他**格会被影响」；'
+      + '自己那格已有 .cardimg.sel 描边，再叠 rel-col 的 inset 会与选中态打架、并被误读成「本格也是目标」');
+
+    /* ── U-E08 钉住**几何契约本身**（docs/19 §3.1，不是渲染口径）：col/order 含自己，adj 不含 ──
+       守卫目的：以后有人「为了视觉好看」把 self 从几何层剔掉（而不是在渲染层剔），这条立刻红。
+       与 U-E06 分工：U-E08 = 函数返回值（4 格 / 3 格 / 不含自身），U-E06 = 桌面点亮（不含 self）。 */
+    const relKP = ug.w.LyceeRules.slotsRelated(ug.w.LyceeApp.getState(), '1', 'K');
+    const hasP = (arr, s, l) => (arr || []).some(x => x.seat === s && x.slot === l);
+    const kCol = relKP.col.length, kOrd = relKP.order.length, kAdj = relKP.adj.length;
+    chk('U-E08', 'slotsRelated(\'1\',\'K\') 的几何口径：col 4 格含自己、order 3 格含自己、adj 不含自己'
+      + '（守 docs/19 §3.1 几何契约，不是渲染口径）',
+      "col.length===4 且含 {seat:'1',slot:'K'}；order.length===3 且含自己；adj 不含自己（原文 678「そのフィールドは含みません」）",
+      `col=${kCol} 格 ${(relKP.col || []).map(x => x.seat + x.slot).join(',')}（含自己=${hasP(relKP.col, '1', 'K')}）；`
+      + `order=${kOrd} 格 ${(relKP.order || []).map(x => x.seat + x.slot).join(',')}（含自己=${hasP(relKP.order, '1', 'K')}）；`
+      + `adj=${kAdj} 格 ${(relKP.adj || []).map(x => x.seat + x.slot).join(',')}（含自己=${hasP(relKP.adj, '1', 'K')}）`,
+      kCol === 4 && hasP(relKP.col, '1', 'K')
+      && kOrd === 3 && hasP(relKP.order, '1', 'K')
+      && kAdj > 0 && !hasP(relKP.adj, '1', 'K'),
+      '几何集合被「顺手减 self」是最隐蔽的一次回归：渲染看起来一样（都少一格），但所有拿它做集合运算的'
+      + '地方（dir.*、跨格检索、将来的卡效自动结算）都会静默少一格');
+
+    // U-E07：同一 state、同一选中卡，引擎在场 vs 删掉 engine 后的 [data-rel] 集合必须逐格相等。
+    const snapRel = () => {
+      const out = [];
+      for (const c of ug.w.document.querySelectorAll('#table .slot-cell[data-rel]'))
+        out.push(c.dataset.seat + '|' + c.dataset.slot + ':' + String(c.dataset.rel || '').split(' ').filter(Boolean).sort().join('+'));
+      return out.sort();
+    };
+    const snapEngine = snapRel();
+    delete ug.w.LyceeEngine;
+    if (typeof ug.w.LyceeEngine !== 'undefined') ug.w.LyceeEngine = undefined;
+    ug.w.LyceeRules.onState(ug.w.LyceeApp.getState(), ug.w.LyceeApp.getMe());
+    await sleep(260);
+    ug.w.LyceeRules.forceUpdate();
+    await sleep(150);
+    const snapLegacy = snapRel();
+    const sameSet = JSON.stringify(snapEngine) === JSON.stringify(snapLegacy);
+    const diff = snapEngine.filter(x => !snapLegacy.includes(x)).concat(snapLegacy.filter(x => !snapEngine.includes(x)));
+    chk('U-E07', '引擎在场时与删除引擎后的高亮集合逐格相同（engine/geom 与 slotsRelatedLegacy 等价）',
+      '两次 [data-rel] 的 (seat|slot:类别) 列表完全相同；集合非空（本例并集恰 5 格：同列3 + 同序列2 与相邻2 去重后）；'
+      + '且不含选中格 1|G（self 不是高亮目标）',
+      `引擎=${snapEngine.length} 格 ${JSON.stringify(snapEngine)}；降级=${snapLegacy.length} 格 ${JSON.stringify(snapLegacy)}；相等=${sameSet}`
+      + (diff.length ? `；差异=${JSON.stringify(diff)}` : ''),
+      sameSet && snapEngine.length >= 5 && !snapEngine.some(x => x.startsWith('1|G:'))
+      && !snapLegacy.some(x => x.startsWith('1|G:')),
+      '这条是「引擎替换旧手拼实现」的等价性护栏：一旦几何口径分叉（镜像轴、列宽、是否含自己），'
+      + '这里会立刻列出不一致的格子，而不是让玩家看到差一格的高亮');
+
+    ug.dom.window.close();
+
+    /* ════ U-E09 多选（≥2 张）时 #ruleExpl 必须收起（P1 裁决，依据 docs/19 §1-3）════
+       实测过的错配：同时选中 A（关心同列）与 B（不关心任何关系）→ 顶栏写「此卡关心：同列」，
+       桌面却因为 B 走「三类全亮」兜底而亮了 adj / order，两处对不上。
+       多选时「此卡」这个指代本身不成立 → 一律 hidden。
+       ⚠️ 选中态直接往 .cardimg 上写 class：app.js 的选中入口（attachDrag，line 1232）在 ctrlKey 下
+       **既不清空也不追加**，根本没有多选路径，而 .cardimg.sel 是 rules.js 唯一的信息源。
+       写完之后只能调 forceUpdate()，绝不能再走 renderTable() —— 那会用 app.js 私有的 selected 盖回来。
+       同时跑一个单卡对照（去掉 B 的 .sel）：必须重新出现且文案含「同列」，
+       否则「永远 hidden」也能骗过这条断言。 */
+    const rmM = await (await fetch(API + '?act=create', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ player: 'UI引擎多选', name: 'QA-引擎多选', pass: '' }),
+    })).json();
+    roomsCreated[rmM.room] = true;
+    const um = await boot({});
+    stubTableRect(um.w);
+    um.w.eval(`me = {seat:'1', token:'${rmM.token}', room:'${rmM.room}', pass:''}; $("#lobby").hidden=true; $("#tableScreen").hidden=false; startPolling();`);
+    await sleep(1000);
+    await um.w.LyceeApp.op({ op: 'init', cards: ['CH-1899', 'CH-0003'] });
+    await um.w.LyceeApp.op({ op: 'draw', n: 2 });
+    await sleep(250);
+    const mHand = (((um.w.LyceeApp.getState().zones || {})['1'] || {}).hand || []);
+    const pick = cid => mHand.find(x => x && x.c === cid);
+    const hA = pick('CH-1899'), hB = pick('CH-0003');       // A=关心同列，B=不关心任何关系
+    await um.w.LyceeApp.op({ op: 'move', ids: [hA && hA.i], zone: 'field', slot: 'K' });
+    await um.w.LyceeApp.op({ op: 'move', ids: [hB && hB.i], zone: 'field', slot: 'G' });
+    await sleep(700);
+    const mField = (((um.w.LyceeApp.getState().zones || {})['1'] || {}).field || []);
+    const idA = (mField.find(x => x && x.c === 'CH-1899') || {}).i;
+    const idB = (mField.find(x => x && x.c === 'CH-0003') || {}).i;
+    const imgOf = id => um.w.document.querySelector(`#table .zone[data-zone="field"][data-seat="1"] .cardimg[data-cardid="${id}"]`);
+    const imA = imgOf(idA), imB = imgOf(idB);
+    if (imA) imA.classList.add('sel');
+    if (imB) imB.classList.add('sel');
+    const mSelN = um.w.document.querySelectorAll('#table .cardimg.sel').length;
+    um.w.LyceeRules.forceUpdate();                          // 跳过指纹去重，立刻按当前选中重算
+    await sleep(150);
+    const mExpl = um.w.document.querySelector('#ruleExpl');
+    const mTxt = mExpl ? (mExpl.textContent || '') : '';
+    const mTitle = mExpl ? mExpl.getAttribute('title') : null;
+    // ⚠️ hidden 必须**当场**取成布尔：mExpl 是活节点，后面单卡对照会把它改回 false，
+    //    在 chk() 里再读 mExpl.hidden 拿到的是「对照之后」的值（曾经因此把正确的实现判成红的）。
+    const mHidden = mExpl ? mExpl.hidden : null;
+    const litKinds = ['rel-col', 'rel-adj', 'rel-order']
+      .filter(c => um.w.document.querySelectorAll('#table .slot-cell.' + c).length > 0);
+    // 单卡对照：只留 A 的 .sel，必须重新出现
+    if (imB) imB.classList.remove('sel');
+    um.w.LyceeRules.forceUpdate();
+    await sleep(150);
+    const oneExpl = um.w.document.querySelector('#ruleExpl');
+    const oneTxt = oneExpl ? (oneExpl.textContent || '') : '';
+    const oneHidden = oneExpl ? oneExpl.hidden : null;
+    chk('U-E09', '同时选中 2 张卡（A 关心同列 / B 不关心任何关系）→ #ruleExpl 为 hidden；退成单选 A 后重新出现且含「同列」',
+      '2 张 .sel 时 #ruleExpl.hidden===true 且 textContent 为空；此时桌面仍有 rel-* 亮起（B 走三类全亮兜底，断言非空防「本来就全空」）；'
+      + '去掉 B 的 .sel 后 hidden===false 且文案含「同列」',
+      `两张 .sel=${mSelN}；多选态：hidden=${mHidden} text=${JSON.stringify(mTxt)} title=${JSON.stringify(mTitle)} 亮起=${JSON.stringify(litKinds)}；`
+      + `单卡对照：hidden=${oneHidden} text=${JSON.stringify(oneTxt)}`,
+      mSelN === 2 && mHidden === true && mTxt === '' && mTitle === null
+      && litKinds.length > 0
+      && oneHidden === false && /同列/.test(oneTxt),
+      '多选时 cared 是各卡关心项的并集，而高亮是逐卡过滤后再合并 —— 两者必然对不上：'
+      + '「此卡关心：同列」旁边亮着相邻/同序列，玩家会以为其中一条是错的。§1-3：无法准确解释时宁可不显示');
+
+    /* ── U-E10 #logPanel 的 top 必须走 --tbH，且 #topbar 的 z-index 要压过窄屏日志 ──
+       ⚠️ jsdom 不加载外链样式表、也不做布局（getBoundingClientRect 恒 0），所以这里只能查
+       style.css 的**文本**：正则取 #logPanel / #topbar 规则体。真浏览器的排版结果由
+       tools/shot.js 的两档截图 + elementFromPoint 验证（脚本里做不了）。
+       ⚠️ #logPanel 在 CSS 里有 4 段（旧版 / 生效版 / 两个 @media 只改宽度），不能只取第一条或最后一条：
+       断言写成「任意一条含 top:calc(var(--tbH)」+「没有任何一条含 top:52px」。 */
+    const logAll = [...STYLE.matchAll(/#logPanel\{([^}]*)\}/g)].map(m => m[1]);
+    const tbZ = [...STYLE.matchAll(/#topbar\{([^}]*)\}/g)]
+      .map(m => Number((/z-index\s*:\s*(-?\d+)/.exec(m[1]) || [])[1]))
+      .filter(n => !Number.isNaN(n));
+    const tbZMax = tbZ.length ? Math.max.apply(null, tbZ) : 0;
+    const rootBlk = (/:root\{([^}]*)\}/.exec(STYLE) || [])[1] || '';
+    const varOK = /--tbH\s*:\s*\d+px/.test(rootBlk);
+    const topCalc = logAll.some(b => /top\s*:\s*calc\(var\(--tbH\)/.test(b));
+    const noHard52 = !logAll.some(b => /top\s*:\s*52px/.test(b));
+    const guard = /if\s*\(\s*h\s*>\s*0\s*\)/.test(SRC['rules.js'] || '');
+    chk('U-E10', '#logPanel 的 top = calc(var(--tbH)+4px)（:root 有 --tbH 兜底），#topbar z-index > 56（窄屏日志 56）',
+      'style.css 文本：:root 含 --tbH:<n>px；#logPanel 的若干规则体中有 top:calc(var(--tbH) …且**没有任何一条**还是 top:52px；'
+      + '#topbar 规则体里的 z-index > 56（且低于 #modal 60）；rules.js 里 syncTopbarH 的 if(h>0) 闸门还在（jsdom 恒 0，去掉会写成 0px）',
+      `--tbH 声明=${varOK}；#logPanel 共 ${logAll.length} 段，top=calc=${topCalc} 无硬编码 52px=${noHard52}；`
+      + `#topbar z-index=${JSON.stringify(tbZ)}（max=${tbZMax}）；h>0 闸门=${guard}`,
+      varOK && topCalc && noHard52 && tbZMax > 56 && tbZMax < 60 && guard,
+      'top:52px 是硬编码：≤1100px 时顶栏折成两行、实际高度 >52，日志面板就会盖住整条 #ruleExpl'
+      + '（实测 1024×700 下 elementFromPoint 打出来是 logPanel）；而窄屏 logPanel 的 z-index:56 反过来又压住 #topbar:52，'
+      + '所以两步都要做 —— 只改高度不改层叠，重叠时仍然是日志赢');
+
+    um.dom.window.close();
   }
 
   /* ─────── L. 汇总 ─────── */

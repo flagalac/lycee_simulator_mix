@@ -31,6 +31,7 @@ Thumbs.db
 tools/e2e_last_run.log
 tools/e2e_last_report.json
 tools/ui_flow_report.json
+tools/engine_last_report.json
 
 # tools/shot.js 的截图产物（脚本入库 `tools/shot.js`，图不入库）：
 # 每张 300~600KB，一轮目视验收出 8~10 张，且里面是随机生成的临时房间，毫无留存价值。

@@ -1,6 +1,11 @@
 :root{
   --bg:#16181d; --panel:#1f232b; --panel2:#262b35; --line:#3a4150;
   --tx:#e8eaf0; --tx2:#9aa3b2; --acc:#e8543f; --acc2:#f0917b; --ok:#5dbb7e;
+  /* 顶栏真实高度（px）。52 只是「一行、不折行」时的缺省值；窄屏 (#tbMain 的 flex-wrap) 会折成
+     两行甚至三行，那个高度只有实测才知道 —— 由 rules.js 的 syncTopbarH() 每帧写回这里。
+     所有「贴着顶栏下沿」的 fixed/absolute 元素一律用它，不要写死数字（#logPanel 曾写死 52px，
+     结果 ≤1100px 折行后整块盖住顶栏里的 #ruleExpl）。 */
+  --tbH: 52px;
 }
 *{box-sizing:border-box}
 /* [hidden] 兜底：UA 的 [hidden]{display:none} 会被下方 `#creatorOverlay/#modal{display:flex}` 覆盖，
@@ -310,6 +315,16 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 .rule-rel-note{flex:0 1 auto;min-width:0;color:var(--tx2);font-size:10px;font-weight:400;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
 
+/* ══ P4 按卡解释（#ruleExpl，docs/19 §4-3）══
+   「此卡关心：同列 / 相邻」—— 说明高亮是**按选中卡的效果文本**筛过的，不是无差别全亮。
+   与 #ruleRel 同排、但更弱（无底色、只描边）：它解释「为什么只亮这几类」，不该抢图例的视觉权重。
+   宽度紧张时先被截断（ellipsis），#ruleRel 的「几格 + 规则号」优先保住。
+   同样不写 pointer-events:auto —— 顶栏这一行不能多出可点热点。 */
+#ruleExpl{flex:0 1 auto;min-width:0;max-width:min(240px,22vw);font-size:10px;font-weight:400;
+  color:var(--tx2);line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  padding:0 6px;border-left:1px solid var(--line);pointer-events:none}
+#ruleExpl[hidden]{display:none}
+
 /* 叠放子卡稍暗，露出层次 */
 .cardimg.stacked{filter:brightness(.88);box-shadow:0 1px 4px #0007}
 
@@ -354,7 +369,7 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
      · left:auto    —— 否则 left+right 同时成立时左值参与定位，面板贴左
      · max-height:none —— 否则 top/bottom 拉伸出的高度被 34vh 截断，通栏失效
      · overflow:hidden —— 滚动交给 #logContent，面板自身不滚（标题行才不会被滚走） */
-#logPanel{position:fixed;left:auto;right:8px;top:52px;bottom:8px;width:280px;max-height:none;
+#logPanel{position:fixed;left:auto;right:8px;top:calc(var(--tbH) + 4px);bottom:8px;width:280px;max-height:none;
   display:flex;flex-direction:column;overflow:hidden;padding:8px;z-index:50;font-size:12px;
   background:rgba(12,15,20,.88);border:1px solid var(--line);border-radius:10px;
   box-shadow:0 6px 24px #000a}
@@ -377,13 +392,15 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 #tableScreen:has(#logPanel[hidden]) #tableWrap{width:100%;padding-right:0}
 
 /* 顶栏的 flex-wrap:wrap 已挪到 #tbMain（docs/18 §2.3），窄屏仍会折行越过 52px，
-   而 #logPanel 是 fixed 定位、感知不到顶栏实际高度。
-   把顶栏抬到 52（>日志 50，<#peekPanel 55 / #modal 60）：万一重叠，也保证按钮优先可点。
-   ⚠️ 副作用（已知、本轮不改）：z-index:52 在这里建立了层叠上下文，
-      所以 #tbMoreMenu 里写的 z-index:58 只在顶栏这一层内比较；
-      面对 z-index 55 的 #peekPanel / 窄屏 56 的 #logPanel 时，整个顶栏连同下拉仍在下层。
-      要修就得抬 #topbar 的 z-index，那会连带改变日志/看牌浮窗的既有层叠关系，超出本轮范围。 */
-#topbar{position:relative;z-index:52}
+   而 #logPanel 是 fixed 定位、感知不到顶栏实际高度 —— 所以高度不再写死：
+   #logPanel 的 top 走 calc(var(--tbH) + 4px)，--tbH 由 rules.js 的 syncTopbarH() 实测写回（见文件头 :root）。
+   但「高度修好了」并不等于「层叠也对了」：万一哪天又有别的 fixed 元素压上来，
+   顶栏必须仍然可点。故 z-index 抬到 57：
+     57 > #logPanel 窄屏 56 / #peekPanel 55；57 < #modal 60 / #jankenPanel 70 / #creatorOverlay 80。
+   顺带解决的遗留项：#tbMoreMenu 的 z-index:58 原先只在 z-index:52 建出的层叠上下文**内部**比较，
+   面对 z-index 55/56 的 peekPanel / logPanel 时整个顶栏连同下拉仍在下层（表现为「⋯ 更多」的下拉
+   被日志面板压住一半）。顶栏抬到 57 后，58 在页面层面真正生效，下拉不再被盖。 */
+#topbar{position:relative;z-index:57}
 
 /* ═══════════ 卡组 / 墓地区快捷条（.pile-actions / .pile-btn）═══════════
    容器横排在区标签（.zlabel top:2px，约占到 17px）下方，故 top:18px；

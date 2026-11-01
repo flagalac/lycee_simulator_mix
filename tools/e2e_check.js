@@ -2572,15 +2572,18 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const prop = n => { const m = new RegExp('(?:^|;)\\s*' + n + '\\s*:\\s*([^;]+)').exec(desktop); return m ? m[1].trim() : ''; };
     const lp = w.document.querySelector('#logPanel');
     const defaultOpen = !!lp && !lp.hidden && w.localStorage.getItem('lycee_log_open') === null;
+    // top 走 --tbH（P0-B）：写死的 52px 在 ≤1100px 顶栏折行时会盖住整条 #ruleExpl，
+    // 故改为 calc(var(--tbH) + 4px)，高度由 rules.js 的 syncTopbarH() 实测写回。
+    // 这里只断言「面板仍然贴着顶栏下沿」这件事，不锁具体像素值 —— 值本来就随窗口宽度变。
     const rightRail = prop('position') === 'fixed' && prop('left') === 'auto' && prop('right') === '8px'
-      && prop('top') === '52px' && prop('bottom') === '8px' && prop('width') === '280px';
+      && /^calc\(var\(--tbH\)\s*\+\s*4px\)$/.test(prop('top')) && prop('bottom') === '8px' && prop('width') === '280px';
     // 让位与还原：#tableWrap 必须真的把宽度让出来（否则桌面右段被面板压住），且收起时靠 :has() 整宽还原
     // 同 #logPanel：style.css 里 #tableWrap 有多条（基础规则 / 桌面让位 / 窄屏覆盖），
     // 只有「存在一条 296px 让位规则」才说明桌面真的让位，逐块扫描而不是取第一块或最后一块
     const wrapBlocks = Array.from(css.matchAll(/#tableWrap\s*\{([^}]*)\}/g)).map(m => m[1]);
     const givesWay = wrapBlocks.some(t => /width\s*:\s*calc\(100%\s*-\s*296px\)/.test(t) && /padding-right\s*:\s*296px/.test(t));
     const restores = /#tableScreen:has\(#logPanel\[hidden\]\)\s*#tableWrap\s*\{[^}]*width\s*:\s*100%/.test(css);
-    chk('X-07', '日志面板默认可见且固定在视口右侧', '默认无 hidden/localStorage 覆盖；CSS 为 fixed + right:8px + 280px 右栏；#tableWrap 让位且收起可还原',
+    chk('X-07', '日志面板默认可见且固定在视口右侧', '默认无 hidden/localStorage 覆盖；CSS 为 fixed + right:8px + top:calc(var(--tbH)+4px) + 280px 右栏；#tableWrap 让位且收起可还原',
       `默认展开=${defaultOpen}；CSS position=${prop('position')} left=${prop('left')} right=${prop('right')} top=${prop('top')} bottom=${prop('bottom')} width=${prop('width')}；让位=${givesWay}；还原=${restores}`,
       defaultOpen && rightRail && givesWay && restores);
   }

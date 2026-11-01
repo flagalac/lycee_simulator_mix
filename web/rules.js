@@ -50,12 +50,35 @@
 
   /**
    * 某座位某格位的规则关系集合（纯几何，与 state 内容无关）。
+   * P4（docs/19 §4-2）：优先走 `LyceeEngine.geom.relations()` 的统一坐标系，引擎缺失时回落到
+   * 下面的 slotsRelatedLegacy（手拼实现，形状一字不改）。**签名与返回形状冻结**：
+   *   slotsRelated(state, seat, slot) -> {order:[], adj:[], col:[]}
    * @param {object} state 服务端 state（仅用于保持接口形状，判定本身是纯几何）
-   * @param {'1'|'2'} seat 「持有者视角」的座位：结果里的 order 一定同座位
+   * @param {'1'|'2'} seat 「持有者视角」的座位：格位**归属**哪一方（不是观察者）
    * @param {string} slot G/H/I(AF左中右) 或 J/K/L(DF左中右)
    * @returns {{order:Array,adj:Array,col:Array}} 每项形如 {seat, slot}
    */
   function slotsRelated(state, seat, slot) {
+    const E = engine();
+    if (!E || !E.geom || typeof E.geom.relations !== 'function') return slotsRelatedLegacy(state, seat, slot);
+    // ⚠️ 第一个参数是「观察者」，与本函数的 seat（格位归属座位）**不是一回事**。
+    // 高亮必须落在「我看到的桌面」上（docs/19 §2.2 的 rxc 是 me 视角列），所以观察者
+    // 固定取当前玩家 me.seat；没有 me（观战 's' / LyceeApp 未就绪）时退 '1'（= 配置例Ｂ 的读法）。
+    // 用 ref.seat 当观察者会让「选中对手的卡」时整块高亮左右翻面、与卡片实际位置错开一格。
+    const me = getMe();
+    const obs = (me && (me.seat === '1' || me.seat === '2')) ? me.seat : '1';
+    // 引擎必须与主流程隔离：它一旦抛错，异常会顺着 applyRelations → updateAssist → update → tick
+    // 一路冒到 rAF 回调，整帧的角标 / 牌堆 / 回合条统统不刷新，且每 700ms 复现一次未捕获异常。
+    // catch 到就回落手拼实现 —— 回落本身就是完整的正确降级，不要吞掉之后什么都不做。
+    try {
+      const rel = E.geom.relations(obs, seat, slot);
+      if (rel && rel.self) return { order: rel.order, adj: rel.adj, col: rel.col };
+    } catch (e) { /* 引擎内部故障 → 走下面的旧实现 */ }
+    return slotsRelatedLegacy(state, seat, slot);      // 非法输入（引擎给 self:null）/ 抛错同样回落
+  }
+
+  // 原手拼实现（保留原样，引擎缺文件时的唯一依靠）：jsdom / 老缓存都可能没有 web/engine/*.js。
+  function slotsRelatedLegacy(state, seat, slot) {
     const res = { order: [], adj: [], col: [] };
     if (!knownSlot(slot) || (seat !== '1' && seat !== '2')) return res;
     const col = COL_OF[slot], row = ROW_OF[slot], foe = foeSeat(seat);
@@ -90,6 +113,16 @@
   const getMe    = () => (window.LyceeApp && typeof window.LyceeApp.getMe === 'function') ? window.LyceeApp.getMe() : null;
   const getCards = () => (window.LyceeApp && typeof window.LyceeApp.getCards === 'function') ? window.LyceeApp.getCards() : {};
   const lyceeOp  = () => (window.LyceeApp && typeof window.LyceeApp.op === 'function') ? window.LyceeApp.op : null;
+
+  // ── 引擎桥（docs/19 §4-5 静默降级）──────────────────────────────────────
+  // window.LyceeEngine 可能整块缺失：jsdom 测试用 HTML 字符串构造页面、不执行外链脚本；
+  // 老缓存里也可能还是「没有 engine/ 目录」的那一版。取不到就返回 null，
+  // 所有调用点必须把它当成「没有引擎」走旧逻辑 —— 不许抛错、不许 console.error。
+  function engine() {
+    const E = window.LyceeEngine;
+    return (E && typeof E === 'object') ? E : null;
+  }
+
   function aIcon(a) {
     if (window.LyceeApp && typeof window.LyceeApp.attrIcon === 'function') return window.LyceeApp.attrIcon(a);
     const map = { Star: 'cr_icon_08.gif', Snow: 'cr_icon_01.gif', Moon: 'cr_icon_02.gif', Flower: 'cr_icon_03.gif', Sky: 'cr_icon_04.gif', Sun: 'cr_icon_05.gif' };
@@ -101,6 +134,18 @@
   }
   const $ = s => document.querySelector(s);
 
+  // ── 顶栏真实高度 → CSS 变量 --tbH（P0：style.css 的 #logPanel 用 calc(var(--tbH) + 4px) 定位）──
+  // 顶栏在窄屏会折成两/三行（#tbMain 的 flex-wrap），写死的 52px 会让 #logPanel 越过顶栏下沿、
+  // 把整块 #ruleExpl 盖住（实测 1024×700：logPanel 的 top 52 < 顶栏实际高度）。
+  // 所以高度只能实测：每次 update 写一次（顶栏内容变了高度就变），resize 再补一次。
+  // ⚠️ `if (h > 0)` 不能去掉：jsdom 的 getBoundingClientRect() 恒返回 0，
+  //    没这道闸就会把 --tbH 写成 0px，让日志面板直接贴到视口顶端（测试里看不出来，真机上才炸）。
+  function syncTopbarH() {
+    const tb = $('#topbar'); if (!tb) return;
+    const h = Math.round(tb.getBoundingClientRect().height);
+    if (h > 0) document.documentElement.style.setProperty('--tbH', h + 'px');
+  }
+
   // ── 总开关 & 顶栏指示器注入 ──
   function buildBar() {
     bar = document.createElement('span');
@@ -110,6 +155,9 @@
       '<span id="ruleTurn" class="rule-ind" hidden></span>' +
       '<span id="ruleDeck" class="rule-ind" hidden></span>' +
       '<span id="ruleRel" class="rule-rel" hidden></span>' +
+      // P4：按卡解释（docs/19 §4-3）。刻意做成 #ruleRel 的**兄弟**而不是子节点 ——
+      // relIndicator() 每次都整块重写 #ruleRel 的 innerHTML，塞进去会被下一帧覆盖掉。
+      '<span id="ruleExpl" class="rule-expl" hidden></span>' +
       '<button id="ruleSort" class="rule-btn" hidden>整理</button>';
     // 顶栏已分两层（docs/18 §2.3）：规则条属于对局常驻区，必须进 #tbMain 而不是 #topbar，
     // 否则会排在「⋯ 更多」下拉之后、被下拉的绝对定位盖住。
@@ -211,6 +259,9 @@
   // app.js 在 pollState 与 renderTable 两处调用 onState，叠加 #table MutationObserver 兜底，
   // 单次状态更新会触发 3 次：rAF 合并 + 指纹去重后实际只算 1 次。
   function update(force) {
+    // 顶栏高度是「贴着顶栏下沿」的 #logPanel 的唯一依据，且它不归本层的状态指纹管
+    // （顶栏高度变化 ≠ state 变化），所以放在所有早退分支之前，每次都测一次。
+    syncTopbarH();
     if (!enabled) { lastKey = null; clearAll(); return; }   // 关闭即早退（既有语义不变）
     const S = getState(), me = getMe();
     const tableEl = $('#tableScreen');
@@ -422,31 +473,68 @@
   // 选中的卡来自 app.js 私有的 `selected`，只能从 DOM 上的 .cardimg.sel 反读。
   // 注意：app.js 只在 renderTable 时把 selected 写回 class，所以本层追随的是「已渲染出来的选中态」，
   // 与卡图自己的 .sel 描边完全同步（不会一个出来一个没出来）。
-  function selectedRefs(S) {
-    const refs = [];
+  // 选中项：ref（名义占格）+ 卡对象 f.c + 卡号。ref 仍由 fieldRefOf 决定（只有场地卡有格位），
+  // 另外两栏是 P4 按卡解释要用的（卡号 → cards.json → 效果文本 → 关心的关系）。
+  function selectedItems(S) {
+    const out = [];
     const imgs = document.querySelectorAll('#table .cardimg.sel');
     for (const im of imgs) {
       const id = im.dataset && im.dataset.cardid; if (!id) continue;
       const f = findCardObj(S, id); if (!f) continue;
-      const ref = fieldRefOf(f);
-      if (ref) refs.push(ref);
+      const ref = fieldRefOf(f); if (!ref) continue;
+      out.push({ ref, c: f.c, id });
     }
-    return refs;
+    return out;
+  }
+
+  // ── P4 · 按卡解释（docs/19 §4-3）────────────────────────────────────────
+  // 这张卡的效果文本**关心**哪几类关系（LyceeEngine.effects.parse(card).rels）。
+  // 返回 null = 「没有引擎 / 卡数据查不到 / 卡无 eff / 三类全 false」→ 调用方退回旧行为（三类全亮）。
+  // 注意 rels 是「效果文本里出现过同列/隣接/同オーダー」的意思，不是几何结论 —— 只用来决定高亮哪几类。
+  function caredKinds(card) {
+    const E = engine();
+    if (!E || !E.effects || typeof E.effects.parse !== 'function') return null;
+    if (!card || card.c == null) return null;
+    const cards = getCards();
+    const cd = cards ? cards[card.c] : null;
+    if (!cd) return null;
+    // 同 slotsRelated：parse 目前不抛（契约 §3.2 明写「任何输入不得抛」），但这里不赌实现。
+    // 抛了就当成「这张卡没有可解释的关心项」→ 调用方走旧行为（三类全亮），不影响主流程。
+    let pr = null;
+    try { pr = E.effects.parse(cd); } catch (e) { return null; }
+    if (!pr || !pr.rels) return null;
+    const r = pr.rels;
+    if (!(r.col || r.adj || r.order)) return null;     // 全 false：卡没有关系类效果 → 旧行为
+    return { order: !!r.order, adj: !!r.adj, col: !!r.col };
   }
 
   // 幂等核心：每次都对全部 12 个 .slot-cell 重算期望态并写满（有则加、无则删），
   // 不做增量累加 —— 所以 700ms 一次的全量重绘既不会残留也不会叠加。
+  // P4：`want` 的算法多了「按卡过滤」这一层 —— 每张选中卡各自问 caredKinds()，
+  //      命中的那几类才施加；caredKinds 返回 null（无引擎 / 卡不关心任何关系）时维持旧行为（三类全亮）。
   function applyRelations(S, mySeat) {
     const cells = Array.from(document.querySelectorAll('#table .slot-cell'));
-    if (!cells.length) { relIndicator(null); return; }
-    const refs = selectedRefs(S);
+    if (!cells.length) { relIndicator(null); explIndicator(null); return; }
+    const items = selectedItems(S);
     const want = new Map();                       // "seat|slot" -> {order,adj,col}
-    for (const ref of refs) {
-      const rel = slotsRelated(S, ref.seat, ref.slot);
-      for (const k of REL_KINDS) for (const t of rel[k]) {
-        const key = t.seat + '|' + t.slot;
-        const e = want.get(key) || { order: false, adj: false, col: false };
-        e[k] = true; want.set(key, e);
+    // 本次选中卡「关心」的并集：只喂顶栏 #ruleExpl，不参与判定。三键全 false = 没有任何一张卡声明关心项。
+    const cared = { order: false, adj: false, col: false };
+    for (const it of items) {
+      const rel = slotsRelated(S, it.ref.seat, it.ref.slot);
+      const only = caredKinds(it.c);              // null → 该卡不声明关心项，三类全亮
+      for (const k of REL_KINDS) {
+        if (only && !only[k]) continue;           // 卡不关心这一类：一个格都不加
+        if (only) cared[k] = true;
+        for (const t of rel[k]) {
+          // 高亮的语义是「哪些**其他**格会被这张卡的效果影响」，不是「几何同集合里有谁」：
+          // 引擎的 col/order 含自己（几何定义要求完整），但自己那格已经有 .cardimg.sel 描边，
+          // 再叠 rel-col 的 inset box-shadow 会和选中态打架、并被误读成「本格也是目标」。
+          // legacy 实现的 col/order 本来就不含自己 → 这个 continue 在降级路径上是 no-op，两条路都安全。
+          if (t.seat === it.ref.seat && t.slot === it.ref.slot) continue;
+          const key = t.seat + '|' + t.slot;
+          const e = want.get(key) || { order: false, adj: false, col: false };
+          e[k] = true; want.set(key, e);
+        }
       }
     }
     const tally = { order: 0, adj: 0, col: 0 };
@@ -468,7 +556,12 @@
         if (cell.hasAttribute('title')) cell.removeAttribute('title');
       }
     }
-    relIndicator(refs.length ? tally : null);
+    relIndicator(items.length ? tally : null);
+    /* P1：`#ruleExpl` 只在**恰好选中 1 张**卡时出现。
+       多选时 cared 是各卡关心项的并集，文案里的「此卡」已经不成立 —— 实测选中 A（关心同列）
+       与 B（不关心任何关系）时，顶栏写「此卡关心：同列」，桌面却因为 B 走「三类全亮」兜底
+       而亮了 adj/order，两处对不上。按 §1-3「无法准确解释时宁可不显示」，≥2 张一律收起。 */
+    explIndicator((items.length === 1 && (cared.order || cared.adj || cared.col)) ? cared : null);
   }
 
   // 清空关系 class（关开关 / 离开桌面）：必须把三个类名与 data-rel / title 一起摘干净
@@ -481,6 +574,7 @@
       if (c.hasAttribute('title')) c.removeAttribute('title');
     });
     relIndicator(null);
+    explIndicator(null);       // P4：关开关 / 离开桌面时「此卡关心」也一并收起，不许残留
   }
 
   // 顶栏关系图例：写 frozen 文案 + 规则行号（表格里的 .slot-cell 是 pointer-events:none，
@@ -493,6 +587,23 @@
       .filter(k => tally[k])
       .map(k => `<span class="rule-rel-chip ${REL_CLS[k]}">${esc(REL_LABEL[k])} ${tally[k]} 格（${REL_RULE[k]}）</span>`)
       .join('') + `<span class="rule-rel-note">${esc(DISCLAIMER)}</span>`;
+  }
+
+  // P4 · 按卡解释的顶栏文案（docs/19 §4-3）：「此卡关心：同列 / 相邻」。
+  // 只有「选中卡的效果文本确实命中了关系类关键词」时才出现（cared 为 null 就整条 hidden）——
+  // 三类全 false 的卡（含无 eff 的）说明它压根不吃几何关系，此时不该凭空多出一条说明。
+  // 用 textContent 而非 innerHTML：内容里没有任何需要标记的结构，少一次 HTML 解析、也就少一个注入面。
+  function explIndicator(cared) {
+    const el = $('#ruleExpl'); if (!el) return;
+    // 收起时 textContent 与 title 必须一起清：留着的 title 会让「已收起的空 span」还能弹出
+    // 上一张卡的说明（鼠标扫过顶栏就冒出来一句对不上的话）。
+    if (!cared || !(cared.order || cared.adj || cared.col)) {
+      el.hidden = true; el.textContent = ''; el.removeAttribute('title'); return;
+    }
+    el.hidden = false;
+    el.textContent = '此卡关心：' + REL_KINDS.filter(k => cared[k]).map(k => REL_LABEL[k]).join(' / ');
+    el.title = '按卡面效果文本判定（' + REL_KINDS.filter(k => cared[k]).map(k => REL_RULE[k]).join('；') +
+      '），只点亮这几类关系' + DISCLAIMER;
   }
 
   // 在 #table 的某张卡容器（zone）上叠加角标；坐标与卡图一致（同属 zone，绝对定位）
@@ -795,6 +906,10 @@
     // 监听大厅/桌面切换
     const ts = $('#tableScreen');
     if (ts) new MutationObserver(scheduleUpdate).observe(ts, { attributes: true, attributeFilter: ['hidden'] });
+    // 顶栏高度只在「窗口尺寸 / 顶栏内容」变化时才变：resize 直接补测一次。
+    // ⚠️ 只在这里挂一次：本文件的 update 每 700ms 跑一轮，把 addEventListener 写进 update 会累积成
+    //    几十上百个同样的监听器（每帧一次 getBoundingClientRect，性能与行为都失控）。
+    window.addEventListener('resize', syncTopbarH);
     update();   // 初次尝试（大厅时会被 clearAll 收掉）
   }
 
