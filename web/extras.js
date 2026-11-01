@@ -262,7 +262,9 @@
     return !findUndoBtn() && !!document.getElementById('btnDice') && !!$('#topbar');
   }
   function ensureUndoFallback() {
-    const tb = $('#topbar');
+    // 顶栏分两层后（docs/18 §2.3）#topbar 是 block 容器：直挂进去的兜底按钮会另起一行，
+    // 把断网时的顶栏顶成 3 行。挂进 #tbMain 才和 app.js 的 mkTop 落在同一条 flex 流里。
+    const tb = $('#tbMain') || $('#topbar');
     if (!tb) return null;
     const b = document.createElement('button');
     b.id = 'btnUndoExtras'; b.className = 'extras-undo';
@@ -343,11 +345,12 @@
   ];
   // lyceeOp() 复用 ④ 段（S5-a 撤销）已有的封装，不重复声明
 
-  // 容器同样是「存在就用」：C 若已建 #turnBar，按钮就挂进它那条面包屑里，不另起一条
+    // 容器同样是「存在就用」：C 若已建 #turnBar，按钮就挂进它那条面包屑里，不另起一条
   function ensureTurnBar() {
     const exist = document.getElementById('turnBar');
     if (exist) return exist;
-    const top = $('#topbar');
+    // 同 ensureUndoFallback：进 #tbMain 的 flex 流，不留 block 独占行（docs/18 §2.3）
+    const top = $('#tbMain') || $('#topbar');
     if (!top) return null;                       // 顶栏在 index.html 里静态存在，取不到说明不在桌面页
     const bar = document.createElement('span');
     bar.id = 'turnBar';
@@ -525,8 +528,10 @@
     if (ts) new MutationObserver(() => { badgeKeyLast = null; scheduleBadges(); }).observe(ts, { attributes: true, attributeFilter: ['hidden'] });
     // 顶栏是运行时追加的（app.js 的 mkTop），#btnUndo 出现/被换掉的时机晚于本文件；
     // 且 applySeatGating() 会改写 disabled/title —— 两者都要在这边重新对齐。
+    // ⚠️ 必须 subtree:true：顶栏分两层后（docs/18 §2.3）动态按钮都挂在 #tbMain 里，
+    //    只观察 #topbar 的直接子节点收不到「#btnUndo 被插入 / disabled 被改写」，徽章会永远停在旧状态。
     const tb = $('#topbar');
-    if (tb) new MutationObserver(scheduleBadges).observe(tb, { childList: true, attributes: true, attributeFilter: ['disabled'] });
+    if (tb) new MutationObserver(scheduleBadges).observe(tb, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled'] });
     updateBadges();
     updateS5();
     scheduleBadges();

@@ -728,7 +728,7 @@ P2 (客户端) ──┘
 | 独立横置区 | 本文 §6 | `zones.tapped` + `fromSlot` 归位机制 | ✅ **v0.9 已交付** |
 | `rules.js doSort` 适配格位 | 本文 §4.5 | 改为按属性分配 G~L，溢出进 side | ✅ **v0.9 已交付** |
 | 战斗配对适配格位 | — | Step-5 审计发现仍在用旧 `f.c.x`，已改为列号判定 | ✅ **v0.9 已交付** |
-| 右键空白格贴场地卡/上角色 | 本文 §4.4 | 计划有、实现无；`.slot-cell` 是 `pointer-events:none` | ⬜ 未实现，见 §10 |
+| 右键空白格贴场地卡/上角色 | 本文 §4.4 | 实现落在 `renderField` 的 `oncontextmenu` + `emptySlotMenu()`（`.slot-cell` 仍是 `pointer-events:none`，命中靠 `slotAt()` 在**场地容器**上反查） | ✅ **已实现**（2026-11-01 复核；v2.5 补断言 `L-U53`） |
 
 > ✅ **入库缺口已消除**：v0.9 提交时 v0.8 全部成果（含 `web/gallery.js` 瀑布流）一并入库。
 

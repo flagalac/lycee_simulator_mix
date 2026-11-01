@@ -180,7 +180,7 @@ if (mode === 'fan') {
 | `#ruleDeck` ≤5 | `牌堆 ${n}（将尽）` | `牌堆 ${n}（将尽）` — **不变** |
 | `#firstLabel` | `先攻: 未定` / `先攻: 名字` | **删除该 span**，先攻只由 `#ruleTurn` 显示 |
 | `TAPPED_TIP`（横置区 `title`） | 60 字两条规则号 | `横置区：卡效「横に置く」的暂存区，与「已行动」无关（规则 144-145 / 499-506）` |
-| `style.css` `.tapped-zone .slot-empty` | 死规则（`renderPile` 不产 `slot-empty`） | **删除** |
+| `style.css` `.tapped-zone .slot-empty` | ~~死规则（`renderPile` 不产 `slot-empty`）~~ | **判断作废，保留**（见 §9.1） |
 
 **不改**：`空`（field 空格占位）、`slot-label`（`G 前·左`）、`#ruleRel` 的关系提示。
 
@@ -218,3 +218,68 @@ if (mode === 'fan') {
 - 不给顶栏加图标化 / 缩写 / 折叠动画
 - 不新增区域、不动 `ZR`、不动 `decl`
 - 不引入新依赖、不用构建链
+
+---
+
+## §9 收官记录（2026-11-01 21:05）
+
+### 9.1 契约里被实测推翻的一条（重要，别再按原表删东西）
+
+§5 原表把 `.tapped-zone .slot-empty` 列为「死规则，删除」。**这个判断是错的**：
+
+`web/app.js` 的 `renderPile()` 在 `zn === 'tapped' && !cards.length` 时**确实会**产出
+`span.slot-empty`（文案「与「已行动」无关」，`title` 挂完整 `TAPPED_TIP`），父级正是
+`.zone.pile.tapped-zone` —— 选择器**命中**。删掉它，那句空态说明会退回基类的 `white-space:nowrap`，
+在 130 宽里横向溢出到隔壁的除外区。
+
+**错误来源**：§5 那条结论是照 v2.3 之前的 `renderTapped`（自绘、不产 `slot-empty`）写的，
+v2.4 把它并入 `renderPile` 后该节点复活，但没人回头改这张表。
+→ 已在 `style.css` 原位置留下「含证据行号 + 下次别只看表就删」的注释。
+
+**真正该收敛的空态文案在 `app.js`，不在 CSS**：`e0.textContent` 从
+`'卡效横放暂存区（与「已行动」无关）'`（19 字，130 宽要折 3~4 行）改为 `'与「已行动」无关'`（8 字）。
+`title` 保留完整说明含规则号，悬停即得。
+
+### 9.2 实际交付
+
+| 文件 | 改动 |
+|---|---|
+| `web/index.html` | `#topbar` 拆 `#tbMain`（常驻）+ `#tbMoreMenu`（`hidden` 下拉）；`#tbMore` 新增；`#firstLabel` 删除；猜拳/重新开局/+标记/构筑 移入下拉 |
+| `web/app.js` | `#btnToken` 改 `#modal` 的 **capture** `pointerdown` 取坐标；`closeModal()` 摘除武装中的监听；手牌 `maxTilt` 阶梯衰减；`#firstLabel` 转可选链；`mkTop` 加 `where` 参数 + `pickHost` 三层兜底；`#tbMore` 开关；`TAPPED_TIP` 精简；空态文案收敛；`#netFlag` 挂 `#tbMain` |
+| `web/rules.js` | `#ruleBar`/turn bar 的 append 目标改 `#tbMain`；`牌堆 0（已空）` → `牌堆 0` |
+| `web/style.css` | `#topbar` `display:flex→block`（`gap`/`align-items`/`flex-wrap` 原样搬进 `#tbMain`，**视觉零改动**）；`#tbMoreMenu` 新增；`#seatLabel,#firstLabel` 收敛为 `#seatLabel` |
+| `web/extras.js` | 两处直挂 `#topbar` 改 `#tbMain`；MutationObserver 补 `subtree:true` |
+| `tools/ui_flow_check.js` | `T-U02` 的 title 判据随文案同步（`/与「已行动」无关/`，去掉「状态」二字）；新增 `L-U47~L-U53` |
+
+### 9.3 验收数据（主控独立复跑，不采信代理自报）
+
+- `ui_flow` **127/127**（120 + 新增 7）· `e2e` **221/221** · `php -l` 全过 · 全部 `node --check` 通过
+- 真浏览器（CDP，1680×1050）：`#topbar` 高度 **105.5 → 68px**（3 行 → 2 行），`#tableWrap` 顶边 130 → 68；
+  `#topbar button` 仍 17 个、文案逐字未变；`#tbMain` 10 个直接子元素
+- 「先攻」文本节点从 2 处降到 **1 处**（唯一出处 `#ruleTurn`），`#firstLabel` 已不存在
+- `#btnToken` 全路径实测：正常落点坐标 `(800,379)` 与期望**完全一致**；Esc 取消后点遮罩 **不泄漏**；
+  点桌外空白可取消；连续两次都能重新武装
+- 手牌旋转：n=20 `rotMax=4.0°`、最右卡 `over=-18px`；n=30 `rotMax=0°`、`over=-1px`（**均不越区**，旧实现 n=30 越界 +46px）
+- 目视 3 张：桌面全图（顶栏 2 行）/ 「⋯ 更多」展开（8 项、深底描边、不越界）/ 1360×900 窄屏（2 行、零重叠）
+
+### 9.4 交付中发现、契约里没写的 3 个连带问题
+
+1. **`#netFlag` 与 `extras.js` 两处兜底按钮直挂 `#topbar`** —— `#topbar` 改 `block` 后，这些节点会落在
+   `#tbMain` 下方**独占一行**：断网时顶栏从 2 行涨到 3 行、`#tableWrap` 被压矮 21px。已全部改挂 `#tbMain`。
+2. **`extras.js` 的 MutationObserver 只观察 `#topbar` 直接子节点** —— 按钮搬进 `#tbMain` 后收不到
+   「`#btnUndo` 被插入 / `disabled` 被改写」，徽章会永远停在旧状态。已补 `subtree:true`。
+3. **`tokenDown` 残留监听**（代理 A 主动上报，属实）：只对「成功落点」自摘，按 Esc 取消时监听留在 `#modal` 上，
+   之后任意一次「点遮罩关菜单」都会被当成落标记（凭空多一个 token，且看不出哪来的）。
+   已改为 `closeModal()` 内按引用摘除 —— **所有关闭路径都走它**，只在 `modal()` 开头摘兜不住那段窗口。
+
+### 9.5 已知未修（登记）
+
+1. **`#tbMoreMenu` 的 z-index 被父级层叠上下文限制**：`#topbar{z-index:52}` 建立上下文，`#tbMoreMenu` 写的 58
+   只在顶栏内部比较；面对 `#peekPanel`(55) 与窄屏 `#logPanel`(56) 时整个顶栏仍在下层。
+   修它要抬 `#topbar`，会连带改变日志/看牌浮窗的既有层叠 —— 属「信息架构之外的全局层叠决策」，本轮不动。
+2. **`#btnToken` 仍用 `prompt()`** 收集标记内容：阻塞式对话框，期间 `#tbMoreMenu` 保持展开、观感略怪；
+   且部分宿主环境（跨域 iframe / jsdom）没有 `prompt`。改成 modal 内输入框是本该做的一步，但它会连带
+   改动「落点提示」这个 modal 的生命周期，未在本轮范围。
+3. **`#ruleBar` 的 `margin-left:8px` 与 `#tbMain` 的 `gap:8px` 叠加成 16px** 左间距（`rules.css` 不在本轮文件域）。
+4. **手牌 `n > 30`**：`step` 兜底 30 后 n=40 总宽 1274 > 970。`maxTilt=0` 已把旋转溢出解决，
+   但纯数量溢出仍在 —— 实际牌局不会到 40 张，未钳制。

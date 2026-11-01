@@ -50,8 +50,7 @@ const ZR = {
 const ZNAME = {deck:'卡组',trash:'墓地',exile:'除外',hand:'手牌',field:'场地',tapped:'横置区',decl:'宣言区'};
 // 横置区提示文案（v2.4 收窄到 130 后改由 renderPile 渲染，但这条文案**一个字都不能丢**：
 // 玩家最容易犯的错就是「角色横着 = 已行动」，而这块区只是卡效横放的暂存区，与规则 499-506 无关）
-const TAPPED_TIP = '横置区（卡效横置暂存）：卡被卡效「横に置く」时放在这里，与「已行动」状态无关'
-  + '（规则 144-145 vs 499-506）；不占格位，也没有唤醒';
+const TAPPED_TIP = '横置区：卡效「横に置く」的暂存区，与「已行动」无关（规则 144-145 / 499-506）';
 // 卡号前缀 → 层级（与服务端 cardLayer 同规则）；前端只用于渲染与菜单分流，不用于裁决放置
 const layerOf = cid => ({CH:'char', AR:'area', IT:'item'}[String(cid||'').slice(0,2).toUpperCase()] || 'other');
 // 「已行动」只看 field 上的 char：支付 [T] 后卡**留在原格**、r=1（原地旋转 90°），道具也不搬走
@@ -739,7 +738,9 @@ function startPolling() {
 }
 /* ── 连接状态：失败计数 / 顶栏红色标记 ── */
 function showNetFlag(n) {
-  const bar = $('#topbar'); if (!bar) return;
+  // 顶栏分两层后（docs/18 §2.3）#topbar 是 block 容器，直挂进去会独占一整行
+  // （断网时顶栏从 2 行涨到 3 行，#tableWrap 被压矮 21px）。挂在 #tbMain 的 flex 流里才不破坏排版。
+  const bar = $('#tbMain') || $('#topbar'); if (!bar) return;
   let el = document.getElementById('netFlag');
   if (!el) { el = document.createElement('span'); el.id = 'netFlag'; bar.appendChild(el); }
   el.textContent = `● 连接中断 · 重试中（第 ${n} 次）`;
@@ -870,7 +871,11 @@ const mySeat = () => (me.seat==='1'||me.seat==='2') ? me.seat : '1';
 
 function renderTable() {
   if (!S) return;
-  $('#firstLabel').textContent = S.first ? `先攻: ${S.players[S.first]??S.first}` : '先攻: 未定';
+  // 先攻文案已移交 #ruleTurn（docs/18 §5：同屏只留一处）。#firstLabel 已从 index.html 删除，
+  // 保留这条可选链是因为**老缓存/第三方页面**可能还带着该节点 —— 直接 `$('#firstLabel').textContent`
+  // 会在节点缺失时抛 TypeError，而 renderTable() 的异常会被上层 catch 吞掉，
+  // 表现为「桌面整个不渲染」的静默失效（本项目最臭名昭著的坑，见 docs/06 §5.2 第 1 条）。
+  const fl = $('#firstLabel'); if (fl) fl.textContent = '';
   const t = $('#table'); const keep = drag?.el;
   t.innerHTML = '';
   // zones
@@ -981,7 +986,10 @@ function renderPile(t, p, zn, cards, tip) {
   if (zn==='tapped' && !cards.length) {
     const e0 = document.createElement('span');
     e0.className = 'slot-empty';
-    e0.textContent = '卡效横放暂存区（与「已行动」无关）';
+    // 空态文案收敛（docs/18 §5）：区名标签已经写着「横置区」，空框里唯一需要说清的只有
+    // 「这里的卡不是已行动」这一件事。原 19 字「卡效横放暂存区（与「已行动」无关）」在 130 宽里
+    // 要折 3~4 行，等于把规则书搬上桌面；完整说明（含规则号）留在 title 里，悬停即得。
+    e0.textContent = '与「已行动」无关';
     e0.title = TAPPED_TIP;
     d.appendChild(e0);
   }
@@ -1007,7 +1015,12 @@ function renderHand(t, p, cards) {
   // 下限 30 只有两层作用：n 大到 span 掉到 30 以下、或窗口窄到把 w 压小时兜底；
   // 重叠模式的旧上限 34 保持不变（仍明显比扇形的 110 紧），否则「重叠」模式就没有意义了。
   const STEP_MIN = 30;
-  const span = cards.length ? (w-80)/cards.length : 110;
+  // 手牌卡 84×118 旋转 θ 后 bbox 宽 = 84·cosθ + 118·sinθ。θ 一大就撑破区宽，
+  // 所以衰减的是「最大倾斜角」而不是「每张的角度增量」—— 后者在 n 大时 off 也大，乘积照样爆炸。
+  // 阶梯与验收表见 docs/18 §4.3：n≤8→12°、≤12→10°、≤18→7°、≤24→4°、更大→0°（纯平铺）。
+  const n = cards.length;
+  const maxTilt = n <= 8 ? 12 : n <= 12 ? 10 : n <= 18 ? 7 : n <= 24 ? 4 : 0;
+  const span = n ? (w-80)/n : 110;
   const step = mode==='overlap' ? Math.max(STEP_MIN, Math.min(34, span))
                                 : Math.max(STEP_MIN, Math.min(110, span));
   cards.forEach((c,i)=>{
@@ -1016,7 +1029,14 @@ function renderHand(t, p, cards) {
     im.className = 'cardimg' + (mine?'':' opp') + (selected.has(c.i)?' sel':'');
     const left = 14 + i*step;
     let top = baseY, rot = 0;
-    if (mode==='fan') { const off = i - (cards.length-1)/2; rot = off*3; top = baseY - Math.abs(off)*3; }
+    // ⚠️ overlap 模式恒 rot=0：重叠是「叠着摆」，本来就没有扇形倾斜，只有 fan 才参与角度计算
+    if (mode === 'fan' && maxTilt > 0) {
+      const offMax = Math.max(1, (n - 1) / 2);
+      const off = i - (n - 1) / 2;
+      const rotK = maxTilt / offMax;                 // 每张角度增量（由 maxTilt 反推，不写死 3°/张）
+      rot = off * rotK;
+      top = baseY - Math.abs(off) * rotK * 0.6;      // 波浪起伏同样按比例收，否则 n 小横向撑高
+    }
     im.style.cssText = `width:${CW}px;height:${CH}px;left:${left}px;top:${top}px`;
     if (rot) im.style.transform = `rotate(${rot}deg)`;
     // 第 4 参 = 来源区：手牌落位后要按契约补幻影 / 落到宣言区槽时是付费（docs/17 §4.5）
@@ -1267,7 +1287,15 @@ function autoPhantom(p, ids) {
 window.addEventListener('pointermove', e => { if (drag?.moved) e.preventDefault(); }, {passive:false});
 
 /* ── menus ── */
+// 「点桌面落标记」当前武装中的 capture 监听（用于精确摘除）。
+// 为什么需要它：#btnToken 的监听只在**成功落点**时自摘，玩家按 Esc / 点内容盒取消时它留在 #modal 上 ——
+// 之后任意一次「点遮罩关闭菜单」的 pointerdown 都会被残留监听当成落标记（凭空多一个 token）。
+// 且不能用布尔 flag 兜：残留监听和新的会同时通过 flag 判定，一按落两个。
+// modal() 每次打开都先按引用摘掉旧的，顺序天然正确（它同步执行，mount 里随后才重新武装）。
+let tokenDown = null;
 function modal(html, mount) {
+  const prev = tokenDown; tokenDown = null;
+  if (prev) { const mm = $('#modal'); if (mm) mm.removeEventListener('pointerdown', prev, true); }
   $('#modal').hidden = false;
   const b = $('#modalBox'); b.innerHTML = html;
   // 遮罩点击的监听**不挂在这里**，而是 init 时一次性绑在 #modal 上（bindModalDismiss）：
@@ -1275,7 +1303,14 @@ function modal(html, mount) {
   // 玩家体会是「点好几下偶尔关一次」—— 这才是 docs/15 §3 那条 bug 的根因。
   if (mount) mount(b);
 }
-function closeModal(){ $('#modal').hidden = true; }
+function closeModal(){
+  // 所有关闭路径（点遮罩 / Esc / 菜单项 / #btnToken 落点后自关）都经过这里，所以
+  // 「武装中的落标记监听」必须在这里摘掉。只在 modal() 开头摘是不够的：
+  // 按 Esc 关掉之后、下次打开之前那段窗口里，残留监听会把任意一次「点遮罩关菜单」
+  // 当成落标记 —— 凭空多一个 token，且没人看得出它是哪来的（实测复现：Esc 取消后点遮罩 +1）。
+  if (tokenDown) { const m = $('#modal'); if (m) m.removeEventListener('pointerdown', tokenDown, true); tokenDown = null; }
+  $('#modal').hidden = true;
+}
 // 遮罩关闭：只在「按在遮罩本身上」时关。
 // 用 pointerdown 而不是 click —— 右键菜单同样走 #modal，且卡片被拖到桌面外松手时 pointerup/click
 // 会落在遮罩上；click 是 down+up 合成的，那一下就会把玩家正在读的菜单关掉，而 pointerdown 只表示「按下」。
@@ -1727,31 +1762,74 @@ function init() {
     $('#btnCreator').onclick = ()=>{ if (!isSeatPlayer()) return; $('#creatorOverlay').hidden = false; };
     $('#btnCreatorClose').onclick = ()=>$('#creatorOverlay').hidden = true;
     $('#btnLoadDeck').onclick = ()=>loadDeckTo(mySeat());
+    // docs/18 §3.2：**不能**再挂 $('#table').onclick —— #modal 是 position:fixed;inset:0;z-index:60
+    // 的全屏遮罩，#table 在它下面，elementFromPoint 实测命中 modal，table 永远收不到事件
+    // （旧实现的症状：点一下桌面只是触发 bindModalDismiss 的 closeModal，标记从没落下）。
+    // 修法：在 #modal 上挂 **capture 阶段** 的 pointerdown，抢先于 bindModalDismiss 的 bubble 监听，
+    // 处理完 stopPropagation 挡住它，否则同一按会被关两次 modal。
     $('#btnToken').onclick = ()=>{
       const txt = prompt('标记内容'); if (!txt) return;
-      modal('<h3>点击桌面位置放置标记</h3>', b=>{
-        $('#table').onclick = e => {
-          $('#table').onclick = null; closeModal();
-          const st = toTable(e);
-          op({op:'token', text:txt, x:Math.round(st.x), y:Math.round(st.y)});
+      const t = txt.trim(); if (!t) return;
+      modal(`<h3>点击桌面任意位置放置「${esc(t)}」</h3>
+             <div class="hint">点桌面外空白处或按 Esc 取消</div>`, () => {
+        const m = $('#modal');                 // modal() 已先置 hidden=false 并写完 #modalBox，此处取节点安全
+        if (!m) return;
+        const onDown = e => {
+          // 按在内容盒上 = 取消：交给 bindModalDismiss 的既有逻辑，这里不拦
+          if (e.target.closest && e.target.closest('#modalBox')) return;
+          // 坐标反算与 toTable 同款（r.width / TW）；不能用 toTable(e) 之后再判 e.target ——
+          // 遮罩下 target 恒为 #modal 本身，判不出「点到了桌面」还是「点到了遮罩空白」。
+          const r = $('#table').getBoundingClientRect();
+          const scale = r.width / TW;
+          const inside = e.clientX >= r.left && e.clientX <= r.right
+                      && e.clientY >= r.top  && e.clientY <= r.bottom;
+          // 桌面之外（含顶栏、日志面板、左右留白）= 取消。不关的话玩家只有 Esc 一条退路，
+          // 而提示文案写着「点空白处取消」，行为必须对得上。
+          if (!inside) { closeModal(); return; }
+          m.removeEventListener('pointerdown', onDown, true);
+          tokenDown = null;                    // 已自摘，登记同步清空
+          e.stopPropagation();                 // 别让 bindModalDismiss 再 closeModal() 一次
+          const x = Math.round((e.clientX - r.left) / scale);
+          const y = Math.round((e.clientY - r.top)  / scale);
+          closeModal();
+          op({ op: 'token', text: t, x, y });
         };
+        tokenDown = onDown;
+        m.addEventListener('pointerdown', onDown, true);   // capture=true 是关键，缺了抢不到
       });
     };
     // —— M2 新 op 顶栏按钮（动态追加，不动 index.html）——
+    // docs/18 §2.3：顶栏拆成 #tbMain（常驻可见）+ #tbMoreMenu（下拉，默认 hidden），
+    // 且两者都必须是 #topbar 的**直接子元素** —— 所以搬容器不改 id、不改文案，
+    // tools/ui_flow_check.js 的 querySelectorAll('#topbar button') 仍能命中全部 16 项。
+    // 并行期间代理 B 可能还没落地，故目标容器三层兜底：绝不允许「容器缺失 → 按钮没被 append」，
+    // 那会连带让 applySeatGating() 按 id 找不到节点，门禁静默失效。
     const tb = $('#topbar');
+    const pickHost = where => {
+      // 常驻区（撤销）只退到 #topbar，**绝不**退进下拉：撤销是对局高频操作，不能藏起来
+      const chain = where === '#tbMain'
+        ? [$('#tbMain'), tb]
+        : [$('#tbMoreMenu'), $('#tbMain'), tb];
+      return chain.find(Boolean) || tb;
+    };
     // data-tip 保存原始 title：观战门禁 disable 时改写 title，恢复玩家席时回填
-    const mkTop = (label, title, fn, id) => {
+    const mkTop = (label, title, fn, id, where) => {
+      const host = pickHost(where);
       const x = document.createElement('button');
       x.textContent = label; x.title = title; x.dataset.tip = title;
       if (id) x.id = id;
-      x.onclick = fn; tb.appendChild(x); return x;
+      if (host && host.id === 'tbMoreMenu') x.setAttribute('role', 'menuitem');   // 契约 §2.3
+      x.onclick = fn;
+      if (host) host.appendChild(x);      // host 恒为真（pickHost 兜到 tb），判空只为防御
+      return x;
     };
     mkTop('🔗 观战链接', '复制只读观战链接（第三人打开即自动成为观战）', copyWatchLink);
     // 三个玩家专属按钮：disabled 已由 applySeatGating() 设置；handler 内再守一道，
     // 防 dispatchEvent 等程序化调用绕过 disabled（jsdom/脚本可绕过，真实浏览器不可）。
     mkTop('🎲掷骰', '掷骰子（可指定面数 2-100）', () => { if (!isSeatPlayer()) return; const n = prompt('骰子面数 (2-100)', '6'); if (!n) return; const v = Math.max(2, Math.min(100, parseInt(n) || 6)); op({op:'roll', n:v}); }, 'btnDice');
     mkTop('🪙硬币', '抛硬币（表/裏）', () => { if (!isSeatPlayer()) return; op({op:'coin'}); }, 'btnCoin');
-    mkTop('↩撤销', '撤销本座位上一步', () => { if (!isSeatPlayer()) return; doUndo(); }, 'btnUndo');
+    // 撤销：显式指 #tbMain（常驻区），不跟进下拉菜单
+    mkTop('↩撤销', '撤销本座位上一步', () => { if (!isSeatPlayer()) return; doUndo(); }, 'btnUndo', '#tbMain');
     const arrBtn = mkTop('手牌:扇形', '切换手牌排列（扇形 / 重叠）', () => {
       const m = localStorage.getItem('lycee_hand_arrange') === 'overlap' ? 'fan' : 'overlap';
       localStorage.setItem('lycee_hand_arrange', m);
@@ -1759,6 +1837,26 @@ function init() {
       if (S) renderTable();
     });
     arrBtn.textContent = '手牌:' + (localStorage.getItem('lycee_hand_arrange') === 'overlap' ? '重叠' : '扇形');
+    // 「⋯ 更多」下拉：B 只建 DOM（#tbMore 按钮 + #tbMoreMenu 容器，两者都不绑事件），
+    // 事件归本文件（与 modal / 各类菜单同一套做法，不造第二套浮层逻辑）。
+    // 放在 mkTop / 动态按钮之后：要保证 #tbMore、#tbMoreMenu 已就位。
+    const moreBtn = $('#tbMore'), moreMenu = $('#tbMoreMenu');
+    if (moreBtn && moreMenu) {
+      const setOpen = v => {
+        moreMenu.hidden = !v;
+        moreBtn.setAttribute('aria-expanded', v ? 'true' : 'false');
+      };
+      moreBtn.onclick = e => { e.stopPropagation(); setOpen(moreMenu.hidden); };
+      // 点菜单里的按钮后自动收起：用委托 —— 菜单项是动态追加的，逐个绑一定会漏
+      moreMenu.addEventListener('click', e => { if (e.target.closest('button')) setOpen(false); });
+      // 点外部 / Esc 收起。pointerdown 而非 click：与 #modal 的既有约定一致（拖动松手不误关）
+      document.addEventListener('pointerdown', e => {
+        if (moreMenu.hidden) return;
+        if (e.target.closest && (e.target.closest('#tbMore') || e.target.closest('#tbMoreMenu'))) return;
+        setOpen(false);
+      });
+      document.addEventListener('keydown', e => { if (e.key === 'Escape' && !moreMenu.hidden) setOpen(false); });
+    }
     $('#table').onclick = null;
     bindModalDismiss();                    // 遮罩点击 / Escape 一次性绑定（docs/15 §3）
     bindZoneDblClick();                    // 双击 trash/exile/tapped/decl 看列表（docs/17 §4.3）

@@ -81,18 +81,27 @@
 
 <!-- ═══════════ 对局桌面 ═══════════ -->
 <div id="tableScreen" class="screen" hidden>
+  <!-- 顶栏分两层（docs/18 §2.3）：
+       #tbMain = 常驻区（对局必需 + 高频操作），#tbMoreMenu = 「⋯ 更多」下拉里的低频项。
+       为什么是「移容器」而不是「改文案/换图标」：tools/ui_flow_check.js 的 I-01~I-05
+       靠 textContent 里的「掷骰/硬币/撤销/手牌」匹配 #topbar button，改文案会一次打红 5 条。
+       #tbMore 的事件绑定在 app.js（和 modal/菜单一样，不在这份 HTML 里写 onclick）。 -->
   <div id="topbar">
-    <button id="btnLobby">◀ 大厅</button>
-    <button id="btnLeave" title="释放当前座位并回到大厅">🚪 离开</button>
-    <span id="roomLabel"></span>
-    <span id="seatLabel"></span>
-    <span id="watchBadge" hidden>观战中</span>
-    <span id="firstLabel"></span>
-    <button id="btnJanken">猜拳</button>
-    <button id="btnRestart">重新开局</button>
-    <button id="btnToken">+标记</button>
-    <button id="btnCreator">构筑/换卡组</button>
-    <span id="logToggleWrap"><button id="btnLog">日志</button></span>
+    <div id="tbMain">
+      <button id="btnLobby">◀ 大厅</button>
+      <button id="btnLeave" title="释放当前座位并回到大厅">🚪 离开</button>
+      <span id="roomLabel"></span>
+      <span id="seatLabel"></span>
+      <span id="watchBadge" hidden>观战中</span>
+      <span id="logToggleWrap"><button id="btnLog">日志</button></span>
+      <button id="tbMore" aria-expanded="false" aria-controls="tbMoreMenu" title="更多操作（猜拳 / 重新开局 / 标记 / 构筑 / 观战链接 / 掷骰 / 硬币 / 手牌排列）">⋯ 更多</button>
+    </div>
+    <div id="tbMoreMenu" hidden role="menu">
+      <button id="btnJanken" role="menuitem">猜拳</button>
+      <button id="btnRestart" role="menuitem">重新开局</button>
+      <button id="btnToken" role="menuitem">+标记</button>
+      <button id="btnCreator" role="menuitem">构筑/换卡组</button>
+    </div>
   </div>
   <div id="tableWrap"><div id="table"></div></div>
   <!-- 日志默认展开（§13）：进入房间即可见；收起状态由 app.js 读 localStorage['lycee_log_open'] 维护，#btnLog 仍可切换 -->

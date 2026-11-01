@@ -101,9 +101,25 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 .bar{display:inline-block;height:8px;border-radius:4px;background:var(--acc);vertical-align:middle;margin:0 6px}
 
 /* table */
-#topbar{display:flex;gap:8px;align-items:center;padding:6px 10px;background:var(--panel);border-bottom:1px solid var(--line);flex:none;flex-wrap:wrap}
+/* ── 顶栏分两层（docs/18 §2.3）：#tbMain 常驻 + #tbMoreMenu 下拉 ──
+   为什么把 flex 从 #topbar 挪到 #tbMain：#tbMoreMenu 是绝对定位下拉，若它仍是 #topbar 的
+   flex 子项，展开时会把 #topbar 撑高一行，触发「日志面板被顶栏压住」那条老毛病
+   （#logPanel 是 position:fixed，感知不到顶栏实际高度，这里注释原文见本文件末尾的教训段）。
+   ⚠️ 除 display 外**一个值都没动**（padding / background / border / flex:none 与改前同值），
+      gap:8px 与 align-items:center 原样搬到 #tbMain —— 本轮只改结构，不改视觉。 */
+#topbar{display:block;padding:6px 10px;background:var(--panel);border-bottom:1px solid var(--line);flex:none}
+#tbMain{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+#tbMoreMenu{position:absolute;right:10px;top:calc(100% + 4px);z-index:58;display:flex;flex-direction:column;gap:4px;
+  min-width:170px;padding:6px;background:rgba(12,15,20,.97);border:1px solid var(--line);border-radius:10px;
+  box-shadow:0 10px 28px #000c}
+/* 必须显式写：上面那条给了 display:flex，会压过 UA 的 [hidden]{display:none}
+   （文件顶部虽有 [hidden]{display:none!important} 兜底，但那条是全局补丁，不该被当作本组件的依赖
+    —— .zone.pile 的 position:absolute 救命规则踩过同一类坑） */
+#tbMoreMenu[hidden]{display:none}
+#tbMoreMenu button{width:100%;text-align:left;padding:7px 10px}
+#tbMore[aria-expanded="true"]{outline:2px solid var(--acc)}
 #roomLabel{font-weight:700;color:var(--acc2)}
-#seatLabel,#firstLabel{color:var(--tx2)}
+#seatLabel{color:var(--tx2)}
 /* 观战徽章：小字「（观战）」不够醒目，单独给一个高对比标签 */
 #watchBadge{background:var(--acc);color:#fff;font-size:12px;font-weight:700;letter-spacing:1px;
   border-radius:10px;padding:1px 10px;box-shadow:0 0 0 1px rgba(232,84,63,.45),0 2px 8px rgba(232,84,63,.35)}
@@ -230,9 +246,16 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 .slot-label{position:absolute;left:6px;top:4px;font-size:11px;font-family:monospace;color:var(--tx2);opacity:.7;pointer-events:none;white-space:nowrap}
 /* 空位提示（格位内 / 横置区内共用）：父级都是定位容器，故用 50%+translate 居中 */
 .slot-empty{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:11px;color:var(--tx2);opacity:.55;pointer-events:none;white-space:nowrap}
-/* 横置区收窄到 280 后，那句规则说明（40 字 ≈ 440px）按 nowrap 会一路溢出到卡组区，
-   窄块里像一条跑马灯。这里只允许它换行：文案本身归下一轮「空态文案收敛」，本轮只修
-   「变窄之后才出现的溢出」这个由几何改动带来的回归。 */
+/* 横置区收窄到 130 后，那句说明（「卡效横放暂存区（与「已行动」无关）」≈ 19 字）按 nowrap
+   会一路溢出到卡组/墓地区，窄块里像一条跑马灯。这里只允许它换行：left/right 同时给值把盒子
+   夹成栏宽、transform 只保留纵向居中（父级已有 50%+translate(-50%,-50%)，这里改写成 translateY 前
+   必须先去掉 X 分量，否则会再往左偏半个盒子宽）。
+   ⚠️ 2026-11-01 复核（docs/18 §5 把它列为「死规则」）：**判断不成立，保留本条**。
+      web/app.js:984-990 的 renderPile 在 `tapped` 且 `cards.length === 0` 时确实会产出
+      `span.slot-empty`（文案 / title 都在那里），父级正是 `.zone.pile.tapped-zone`（app.js:951），
+      所以本选择器**命中**。删掉它 = 那句说明退回 nowrap 并在 130 宽的框里溢出到隔壁区，
+      属于视觉回归。真要判定死规则，应先改 app.js（不在本代理文件域）。
+      下一个人如果只看 docs/18 的表就想删，请先 grep 一遍 app.js 的 `slot-empty`。 */
 .tapped-zone .slot-empty{left:8px;right:8px;transform:translateY(-50%);white-space:normal;line-height:1.45}
 /* 层样式：只加修饰，不动 .cardimg 的定位属性（left/top/width/height/z-index 全由 app.js 内联给） */
 /* 场地卡：贴在格子下半带的 0.86 缩略，用 --acc2 描边与角色区分；border+border-box 不会撑破内联尺寸 */
@@ -353,8 +376,13 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
    不支持 :has() 的旧浏览器会整条丢弃，退化成「始终留白」——安全方向，不会遮挡 */
 #tableScreen:has(#logPanel[hidden]) #tableWrap{width:100%;padding-right:0}
 
-/* 顶栏是 flex-wrap:wrap，窄屏会折成两行越过 52px，而 #logPanel 是 fixed 定位、感知不到顶栏实际高度。
-   把顶栏抬到 52（>日志 50，<#peekPanel 55 / #modal 60）：万一重叠，也保证按钮优先可点 */
+/* 顶栏的 flex-wrap:wrap 已挪到 #tbMain（docs/18 §2.3），窄屏仍会折行越过 52px，
+   而 #logPanel 是 fixed 定位、感知不到顶栏实际高度。
+   把顶栏抬到 52（>日志 50，<#peekPanel 55 / #modal 60）：万一重叠，也保证按钮优先可点。
+   ⚠️ 副作用（已知、本轮不改）：z-index:52 在这里建立了层叠上下文，
+      所以 #tbMoreMenu 里写的 z-index:58 只在顶栏这一层内比较；
+      面对 z-index 55 的 #peekPanel / 窄屏 56 的 #logPanel 时，整个顶栏连同下拉仍在下层。
+      要修就得抬 #topbar 的 z-index，那会连带改变日志/看牌浮窗的既有层叠关系，超出本轮范围。 */
 #topbar{position:relative;z-index:52}
 
 /* ═══════════ 卡组 / 墓地区快捷条（.pile-actions / .pile-btn）═══════════

@@ -111,7 +111,9 @@
       '<span id="ruleDeck" class="rule-ind" hidden></span>' +
       '<span id="ruleRel" class="rule-rel" hidden></span>' +
       '<button id="ruleSort" class="rule-btn" hidden>整理</button>';
-    const top = $('#topbar');
+    // 顶栏已分两层（docs/18 §2.3）：规则条属于对局常驻区，必须进 #tbMain 而不是 #topbar，
+    // 否则会排在「⋯ 更多」下拉之后、被下拉的绝对定位盖住。
+    const top = $('#tbMain') || $('#topbar');
     if (top) top.appendChild(bar);
     buildTurnBar(top);
     const chk = $('#ruleChk');
@@ -377,7 +379,9 @@
     const el = $('#ruleDeck');
     if (!el) return;
     el.hidden = false;
-    if (n === 0) { el.className = 'rule-ind warn0'; el.textContent = `牌堆 0（已空）`; }
+    // 「（已空）」与数字 0 重复，且是内部调试口径（docs/18 §5）。warn0 的红色警示类保留 —— 那才是
+    // 玩家真正需要看到的信号；文案只留数字。
+    if (n === 0) { el.className = 'rule-ind warn0'; el.textContent = `牌堆 0`; }
     else if (n <= 5) { el.className = 'rule-ind warn5'; el.textContent = `牌堆 ${n}（将尽）`; }
     else { el.className = 'rule-ind'; el.textContent = `牌堆 ${n}`; }
   }

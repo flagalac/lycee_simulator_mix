@@ -408,6 +408,174 @@ function tapOps(w) {
   await sleep(200);
   chk('I-05', '手牌排列切换', '按钮文案变化', arrBefore + ' → ' + (arrBtn ? arrBtn.textContent : ''), arrBtn && arrBtn.textContent !== arrBefore);
 
+  /* ─────── I2. v2.5 顶栏分层与遮罩穿透（docs/18 §7，L-U47~L-U53）───────
+   * 复用 I 段的房间 handle（h1）：此时已进桌、顶栏动态按钮齐全，且 I-01~I-05 已把
+   * 状态改到「手牌:重叠」—— L-U51 因此用 RegExp 而非全等匹配文案。
+   * 不新建房间（避免 server/rooms 垃圾），也不重新 boot（重 boot 会丢 H 段的真实服务端状态）。 */
+  section('I2 · v2.5 顶栏分层与遮罩穿透');
+  {
+    const dI = h1.w.document;
+    const topbarEl = dI.querySelector('#topbar');
+
+    /* ── L-U47 顶栏分层结构（容器必须是 #topbar 的直接子元素）── */
+    const tbMain = dI.querySelector('#tbMain'), tbMoreMenu = dI.querySelector('#tbMoreMenu');
+    const tbMoreBtn = dI.querySelector('#tbMore');
+    const topbarKids = topbarEl ? [...topbarEl.children].map(e => '#' + (e.id || e.tagName.toLowerCase())) : [];
+    const parentOf = e => (e && e.parentElement ? (e.parentElement.id || e.parentElement.tagName.toLowerCase()) : 'none');
+    chk('L-U47', '顶栏分层：#tbMain / #tbMoreMenu 都是 #topbar 的直接子元素，#tbMoreMenu 默认 hidden，#tbMore 带 aria-controls / aria-expanded=false',
+      "#tbMain.parentElement===#topbar；#tbMoreMenu.parentElement===#topbar；#tbMoreMenu.hidden===true；"
+      + "#tbMore 存在且 aria-controls='tbMoreMenu'、aria-expanded='false'",
+      `#topbar 子元素=${JSON.stringify(topbarKids)}；main.parent=${parentOf(tbMain)}；menu.parent=${parentOf(tbMoreMenu)}；`
+      + `menu.hidden=${tbMoreMenu ? tbMoreMenu.hidden : 'no-menu'}；`
+      + `tbMore.aria-controls=${tbMoreBtn ? tbMoreBtn.getAttribute('aria-controls') : 'no-btn'}`
+      + ` aria-expanded=${tbMoreBtn ? tbMoreBtn.getAttribute('aria-expanded') : 'no-btn'}`,
+      !!topbarEl && !!tbMain && !!tbMoreMenu && tbMain.parentElement === topbarEl && tbMoreMenu.parentElement === topbarEl
+      && tbMoreMenu.hidden === true && !!tbMoreBtn
+      && tbMoreBtn.getAttribute('aria-controls') === 'tbMoreMenu'
+      && String(tbMoreBtn.getAttribute('aria-expanded')) === 'false',
+      'docs/18 §2.3：两层容器必须是 #topbar 的**直接**子元素（嵌套在别的 wrapper 里会让 querySelectorAll("#topbar button") 之外的'
+      + '结构断言、以及 #tbMore 的 aria-controls 指向全部落空）；#tbMoreMenu 默认 hidden 是「常驻 17 个控件不全铺开」的前提');
+
+    /* ── L-U48 先攻只出现一次（#firstLabel 已删）──
+     * 原判据写「叶子元素（!e.children.length）里 textContent 含先攻的恰好 1 个」，但这条**不可能满足**：
+     * #ruleTurn 的 innerHTML 是 `先攻 <b>未定</b> ｜ 当前 <b>P1</b> <span>（点此切换）</span>`，
+     * 「先攻」是它自己的**直接文本节点**，而它因为有 <b>/<span> 子元素不是叶子 —— 叶子过滤会一个都找不到。
+     * 所以改为按**文本节点**计数（TreeWalker SHOW_TEXT）：文本节点是「先攻」的最小归属单位，
+     * 祖先不会重复计入（#topbar / #tbMain 的 textContent 虽含先攻，但它们的文本节点不含），
+     * 被 <b> 切碎的句式也不会漏 —— 严格度不低于叶子过滤，只是把过滤单位从「叶子元素」换到「文本节点」。 */
+    const firstWalker = topbarEl ? dI.createTreeWalker(topbarEl, 4 /* NodeFilter.SHOW_TEXT */) : null;
+    const firstHits = [];
+    if (firstWalker) while (firstWalker.nextNode()) {
+      const tn = firstWalker.currentNode;
+      if (/先攻/.test(tn.nodeValue || '')) firstHits.push(tn.parentElement);
+    }
+    chk('L-U48', '顶栏「先攻」只出现一次，且唯一出处是 #ruleTurn；#firstLabel 已从 DOM 删除',
+      '#topbar 子树里含「先攻」的文本节点恰好 1 个，其 owner 元素 id === "ruleTurn"；#firstLabel 不存在',
+      `命中 ${firstHits.length} 个：${JSON.stringify(firstHits.map(e => '#' + (e.id || e.tagName.toLowerCase()) + '(' + (e.textContent || '').trim().slice(0, 24) + ')'))}；`
+      + `#firstLabel=${dI.querySelector('#firstLabel') ? '仍存在' : '已删除'}`,
+      firstHits.length === 1 && firstHits[0] && firstHits[0].id === 'ruleTurn'
+      && dI.querySelector('#firstLabel') === null,
+      'docs/18 §5：同屏两处「先攻」（#firstLabel + #ruleTurn）是重复信息；契约要求删 span，先攻只由 #ruleTurn 承载。'
+      + '只算文本节点 → 若 app.js 又把先攻追加进 #roomLabel，计数立刻变 2');
+
+    /* ── L-U49 #btnToken 全流程（遮罩穿透）──
+     * jsdom 没有布局：#table 的 getBoundingClientRect 全 0，scale=r.width/1600=0，
+     * app 的 x = Math.round((clientX-r.left)/scale) 会变成 NaN/Infinity —— 所以先打桩成 1600×900（scale=1）。
+     * 这与 S/T/L 段用 stubTableRect() 的理由完全一致，不是为了让断言变松。 */
+    stubTableRect(h1.w);
+    const tokenBtn = dI.querySelector('#btnToken');
+    const tokBefore = (((h1.w.LyceeApp.getState() || {}).tokensUi) || []).length;
+    const prevPrompt = h1.w.prompt;
+    h1.w.prompt = () => '测试标记';            // I-02 把 prompt 换成了返回 '6'，这里覆盖
+    tokenBtn && tokenBtn.dispatchEvent(new h1.w.MouseEvent('click', { bubbles: true, cancelable: true, view: h1.w }));
+    await sleep(80);
+    const modalOpen49 = !dI.querySelector('#modal').hasAttribute('hidden');
+    const r49 = dI.querySelector('#table').getBoundingClientRect();
+    const cx49 = r49.left + r49.width / 2, cy49 = r49.top + r49.height / 2;
+    // jsdom 里 PointerEvent 可能未定义；app 的 onDown 只读 clientX/clientY/target，
+    // 事件**类型字符串**必须是 'pointerdown'（监听器按类型绑定），构造器可以退化成 MouseEvent。
+    const hasPE = typeof h1.w.PointerEvent === 'function';
+    const EvCtor = hasPE ? h1.w.PointerEvent : h1.w.MouseEvent;
+    const modalEl49 = dI.querySelector('#modal');
+    modalEl49 && modalEl49.dispatchEvent(new EvCtor('pointerdown', {
+      bubbles: true, cancelable: true, view: h1.w, clientX: cx49, clientY: cy49, pointerId: 1, button: 0,
+    }));
+    await sleep(800);
+    const st49 = h1.w.LyceeApp.getState() || {};
+    const tokList = st49.tokensUi || [];
+    const tokGot = tokList[tokList.length - 1] || {};
+    const expX49 = Math.round((cx49 - r49.left) / (r49.width / 1600));
+    const modalClosed49 = dI.querySelector('#modal').hasAttribute('hidden');
+    chk('L-U49', '#btnToken 全流程：点按钮 → #modal 开 → 向遮罩派发 pointerdown → 服务端 tokensUi +1 → #modal 自动关',
+      `tokensUi 数量 0→1（本次用「前后差值 === 1」，因为前面的用例可能已放过 token）；`
+      + `tokensUi[last].x 与 Math.round((clientX-r.left)/(r.width/1600)) 误差 ≤ 2；派发后 #modal 已关`,
+      `按钮=${tokenBtn ? '有' : '缺失'}；modal 打开=${modalOpen49}；数量 ${tokBefore}→${tokList.length}；`
+      + `落点=(${tokGot.x},${tokGot.y}) 期望 x=${expX49}（点击 ${cx49},${cy49}）；modal 已关=${modalClosed49}；`
+      + `事件构造器=${hasPE ? 'PointerEvent' : 'MouseEvent(降级, pointerId=1)'}`,
+      !!tokenBtn && modalOpen49 && tokList.length === tokBefore + 1 && modalClosed49
+      && Number.isFinite(tokGot.x) && Math.abs(tokGot.x - expX49) <= 2,
+      'docs/18 §3：旧实现挂在 #table.onclick 上，遮罩 z-index:60 挡住 #table，点击只触发 closeModal、标记永远落不下。'
+      + '这里必须走「向 #modal 派发 pointerdown」的真实路径，才能覆盖 capture 监听 + stopPropagation 的全链路；'
+      + '坐标误差 ≤2 是「坐标没有在遮罩层被丢掉」的证据');
+
+    /* ── L-U50 手牌旋转衰减（源码断言：jsdom 无布局，读不到 bbox）── */
+    const appSrc50 = SRC['app.js'] || '';
+    const hasMaxTilt50 = /const\s+maxTilt\s*=/.test(appSrc50);
+    const tiltStep50 = /n\s*<=\s*8\s*\?\s*12\s*:\s*n\s*<=\s*12\s*\?\s*10/.test(appSrc50);
+    const rotK50 = /rot\s*=\s*off\s*\*\s*rotK/.test(appSrc50);
+    const fanGuard50 = /mode\s*===\s*'fan'\s*&&\s*maxTilt\s*>\s*0/.test(appSrc50);
+    const oldRot50 = /rot\s*=\s*off\s*\*\s*3(?![\d.])/.test(appSrc50);
+    chk('L-U50', '手牌旋转按 n 阶梯衰减：maxTilt 阶梯 + rot = off * rotK，旧的无衰减 rot = off*3 已消失，且 overlap 分支不参与旋转',
+      '源码含 maxTilt 阶梯（n<=8→12、n<=12→10）、rot = off * rotK、联合条件 mode==="fan" && maxTilt > 0；不含 rot = off*3',
+      `maxTilt=${hasMaxTilt50} 阶梯=${tiltStep50} rotK=${rotK50} fanGuard=${fanGuard50} 旧式rot=off*3=${oldRot50}`,
+      hasMaxTilt50 && tiltStep50 && rotK50 && fanGuard50 && !oldRot50,
+      'docs/18 §4：n=30 时旧公式 rot=off*3 给出 ±43.5°，84×118 的 bbox 撑到 ~142 宽、越过手牌区。'
+      + '衰减的必须是「最大倾斜角」而不是「每张增量系数」；overlap 是叠着摆，本来就不该有倾斜 —— 联合条件少了 maxTilt>0 会让 n>24 仍按 3°/张算');
+
+    /* ── L-U51 顶栏控件无一丢失（防止搬进 #tbMoreMenu 时漏 append）── */
+    const topTexts51 = [...dI.querySelectorAll('#topbar button')].map(b => (b.textContent || '').trim());
+    const need51 = ['大厅', '离开', '日志', '更多', '整理', '抽牌', '下一阶段', '回合结束', '撤销',
+      '猜拳', '重新开局', '标记', '构筑', '观战链接', '掷骰', '硬币', '手牌'];
+    const miss51 = need51.filter(kw => !topTexts51.some(t => new RegExp(kw).test(t)));
+    chk('L-U51', '顶栏 17 个控件全部仍在 #topbar button 里（搬容器不改 id/文案）',
+      `17 项全命中：${need51.join(' / ')}`,
+      `${topTexts51.length} 个按钮：${JSON.stringify(topTexts51)}${miss51.length ? '；缺失=' + JSON.stringify(miss51) : '；缺失=无'}`,
+      miss51.length === 0,
+      'docs/18 §2.2：低频项只是「移容器」到 #tbMoreMenu（仍在 #topbar 内，故 querySelectorAll("#topbar button") 仍命中）。'
+      + '这里用 RegExp 逐项匹配是因为 I-05 已把「手牌:扇形」切成「手牌:重叠」—— 判的是控件仍在，不是文案冻结');
+
+    /* ── L-U52 日志收起归还宽度（CSS 回归护栏）── */
+    const logCssBody52 = ((/#tableScreen:has\(#logPanel\[hidden\]\)\s*#tableWrap\s*\{([^}]*)\}/.exec(STYLE) || [])[1] || '');
+    const logW52 = /width\s*:\s*100%/.test(logCssBody52);
+    const logPad52 = /padding-right\s*:\s*0/.test(logCssBody52);
+    chk('L-U52', '#logPanel 收起时 #tableWrap 归还宽度（width:100% + padding-right:0）',
+      'style.css 存在 #tableScreen:has(#logPanel[hidden]) #tableWrap{...width:100%...padding-right:0...}',
+      logCssBody52 ? JSON.stringify(logCssBody52.trim()) : '未找到匹配规则',
+      logW52 && logPad52,
+      'docs/18 §1：这条规则是「日志收起不再白占 280px」的唯一实现（实测 tableWrap 1360→1656、padding-right 296→0）。'
+      + '删掉它不会报错、只会静默把桌面压窄 —— 所以必须留一条文本护栏');
+
+    /* ── L-U53 右键空白格菜单（源码 + DOM 双段）── */
+    const appSrc53 = SRC['app.js'] || '';
+    const defMenu53 = /function\s+emptySlotMenu\s*\(/.test(appSrc53);
+    const wireMenu53 = /oncontextmenu\s*=\s*e\s*=>\s*\{[\s\S]{0,900}?emptySlotMenu\(/.test(appSrc53);
+    const fieldBox53 = dI.querySelector('#table .zone[data-zone="field"][data-seat="1"]');
+    const cellH53 = fieldBox53 ? fieldBox53.querySelector('.slot-cell[data-slot="H"]') : null;
+    // jsdom 没有布局：真实的 getBoundingClientRect 全 0，slotAt(0,0) 必然落空、菜单永远不开。
+    // 用 app 自己的 slotRect('1','H')（点对称几何）给这个 .slot-cell 打桩 —— 打桩后读到的矩形中心就是该格中心，
+    // 后面仍然走 app 真实的 toTable() + slotAt() 命中链路（#table 已在 L-U49 打成 1600×900，scale=1）。
+    const hRect53 = JSON.parse(h1.w.eval("JSON.stringify(slotRect('1','H'))"));
+    if (cellH53) cellH53.getBoundingClientRect = () => ({
+      left: hRect53[0], top: hRect53[1], width: hRect53[2], height: hRect53[3],
+      right: hRect53[0] + hRect53[2], bottom: hRect53[1] + hRect53[3], x: hRect53[0], y: hRect53[1],
+    });
+    const cRect53 = cellH53 ? cellH53.getBoundingClientRect() : null;
+    const cx53 = cRect53 ? cRect53.left + cRect53.width / 2 : NaN;
+    const cy53 = cRect53 ? cRect53.top + cRect53.height / 2 : NaN;
+    // 事件必须派给**场地容器**：.slot-cell 是 pointer-events:none（不挡卡片拖拽），
+    // 真实浏览器里右键穿透到容器，app 靠 slotAt(clientX,clientY) 反查是哪个格子。
+    fieldBox53 && fieldBox53.dispatchEvent(new h1.w.MouseEvent('contextmenu', {
+      bubbles: true, cancelable: true, view: h1.w, clientX: cx53, clientY: cy53,
+    }));
+    await sleep(400);
+    const modalOpen53 = !dI.querySelector('#modal').hasAttribute('hidden');
+    const h3_53 = txt(h1.w, '#modalBox h3');
+    const btnChar53 = dI.querySelector('#slot-put-char');
+    const btnArea53 = dI.querySelector('#slot-put-area');
+    chk('L-U53', '右键空白格 H → 弹「空格 H」菜单，含「上角色 / 贴场地卡」两项',
+      '源码含 emptySlotMenu 且 oncontextmenu 里调用它；向 1P 场地容器派发 contextmenu（坐标=H 格中心）后 #modal 打开、'
+      + '#modalBox h3 含「空格 H」、#slot-put-char 与 #slot-put-area 都存在',
+      `源码 def=${defMenu53} wire=${wireMenu53}；格子=${cellH53 ? '有' : '缺失'}；`
+      + `派发(${cx53},${cy53})；modal 打开=${modalOpen53}；标题=${JSON.stringify(h3_53)}；`
+      + `#slot-put-char=${!!btnChar53} #slot-put-area=${!!btnArea53}`,
+      defMenu53 && wireMenu53 && !!cellH53 && modalOpen53 && /空格 H/.test(h3_53)
+      && !!btnChar53 && !!btnArea53,
+      'docs/09 §4.4 与 docs/18 §1 第 2 行：菜单早已实现，但 docs/09 标着未完成、也没断言 —— 谁把 oncontextmenu 改回 #table.onclick'
+      + '（和 #btnToken 同一个陷阱）或删掉 slotAt 反查，这条会立刻红');
+    h1.w.eval('closeModal()');
+    h1.w.prompt = prevPrompt;                 // 还回 I-02 的 stub，别影响 J 段
+  }
+
   /* ─────── J. 死按钮扫描（场景化：先摆好前置状态再点） ─────── */
   section('J · 死按钮扫描（点了完全没反应的按钮）');
   // 桌面态：先打开猜拳面板 / peek 面板 / 翻到第 2 页，让惰性按钮处于「有意义」的状态
@@ -655,13 +823,16 @@ function tapOps(w) {
     chk('T-U02', '横置区改由 renderPile 渲染：.pile 容器 + 顶张 84×118，不再有「横置」角标、也不再旋转',
       '横置区 DOM 带 .pile class 且 data-zone="tapped"；卡图 1 张、zcount 与之相符；'
       + '尺寸为 CSS 的 84×118、内联 left=23（=(130-84)/2）top=20；'
-      + '没有 .badge-sideways / .badge-done；卡图不再 transform:rotate(90deg)；区名 title 仍写「与已行动无关」',
+      + '没有 .badge-sideways / .badge-done；卡图不再 transform:rotate(90deg)；区名 title 仍写「与「已行动」无关」',
       `pile=${tapPile}；卡片 ${tapImgs.length} 张 / zcount=${tapCount}；`
       + `CSS 尺寸=${tapCssW}×${tapCssH}；内联 left=${tapLeft} top=${tapTop} rotate=${tapRot}；`
       + `badge-sideways=${tapSideways} 个、badge-done=${tapDoneBadge} 个；title=${JSON.stringify(tapTip.slice(0, 40))}`,
       tapPile && tapImgs.length === 1 && tapCount === 1
       && tapCssW === 84 && tapCssH === 118 && tapLeft === 23 && tapTop === 20 && !tapRot
-      && tapSideways === 0 && tapDoneBadge === 0 && /与「已行动」状态无关/.test(tapTip),
+      // v2.5（docs/18 §5）把 TAPPED_TIP 从「…与「已行动」状态无关（规则 144-145 vs 499-506）」精简为
+      // 「…与「已行动」无关（规则 144-145 / 499-506）」：删掉「状态」二字与「vs」，规则号合并成斜杠。
+      // 判据仍是**语义**（title 必须说清与已行动无关），不是放宽 —— 「无关」二字必须在。
+      && tapSideways === 0 && tapDoneBadge === 0 && /与「已行动」无关/.test(tapTip),
       '130 宽只够一张 84 宽的卡：横排小卡会溢出到隔壁的除外区，而 84 宽的卡图里再挂「横置」角标会盖住整张卡面 ——'
       + '语义改由区名（横置区）+ 区名 title 承载，这条 title 文案是 Master 明确要求保留的');
 
