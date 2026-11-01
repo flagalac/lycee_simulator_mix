@@ -134,7 +134,13 @@ async function jsonList() {
       .filter(e => e.method === 'Runtime.exceptionThrown')
       .map(e => (e.params.exceptionDetails.exception || {}).description || e.params.exceptionDetails.text);
 
-    const shot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+    // --clip=x,y,w,h：只截指定矩形并放大观察（排版类 bug 在整屏缩略图里看不清）
+    const shotArgs = { format: 'png', captureBeyondViewport: false };
+    if (opt.clip) {
+      const [cx, cy, cw, ch] = opt.clip.split(',').map(Number);
+      shotArgs.clip = { x: cx, y: cy, width: cw, height: ch, scale: Number(opt['clip-scale'] || 3) };
+    }
+    const shot = await send('Page.captureScreenshot', shotArgs);
     fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
     fs.writeFileSync(out, Buffer.from(shot.data, 'base64'));
     const kb = (fs.statSync(out).size / 1024).toFixed(1);

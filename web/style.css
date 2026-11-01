@@ -124,9 +124,25 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
    表现就是「卡组/墓地/行动区全重合在一起」。卡图的定位上下文由 .zone 的 absolute 本身提供，
    根本不需要 relative。v1.1 引入、v1.3 由 Master 肉眼发现（jsdom 不做布局，测试永远抓不到）。 */
 .zone.pile{position:absolute}
-/* v1.1：卡组/墓地是竖栏里的两块（260×130，docs/15 §2 起宽度未变），卡图挪到右下角 —— 居中会压住快捷条与计数。
+/* v1.1：卡组/墓地是竖栏里的两块（当时 260×130；v2.3.1 起为 130×170，见下面紧跟的一节），卡图挪到右下角 —— 居中会压住快捷条与计数。
    ⚠️ 区的宽高一律由 app.js 按 ZR 内联写入，这里不许写死 width/height：写死会让 ZR 的改动在浏览器里不生效（jsdom 测不出来）。 */
 .pile img{position:absolute;right:10px;bottom:8px;width:72px;height:100px;object-fit:cover;border-radius:5px;box-shadow:0 0 0 1px #000,0 2px 6px #0009}
+/* ── v2.3.1（docs/16 §9）：卡组/墓地收窄成 130×170（正好一个场地格子，等宽于 CELL_W）───────────
+   上面那条 .pile img 是按 v1.1 的 260 宽竖栏调的（right:10px + 72×100，图贴右下角躲开快捷条）；
+   130 宽下它会：① 图右缘 120、左缘 48，视觉上明显偏右；② 底部快捷条「抽1/抽5/洗/看顶」合计约 147px
+   （每键 min-width 28 + 3 个 4px 间隙）横向冲出边框 17px，还压在卡图上。
+   ⚠️ 只对 deck / trash 生效（`[data-zone]` 由 app.js 的 dataset.zone 提供）：同理 .pile 还包含
+   exile（470×170）—— 它的排版没被要求改，全局改 .pile img 会连带挪动除外的卡图。
+   130×170 内的纵向分配（高度 170）：标签行 2..15 / 卡图 20..138（84×118 居中，左右各 23）/ 快捷条 144..162。 */
+.pile[data-zone="deck"] img,
+.pile[data-zone="trash"] img{left:calc(50% - 42px);right:auto;top:20px;bottom:auto;width:84px;height:118px}
+/* 快捷条：不挪进 hover/右键菜单（张数与按钮要一直看得见，右键菜单里已经有同样的功能），
+   改成「小一号 + 整行居中」硬塞进 118 内宽：10px 字号的四键合计约 88px + 4px 间隙，实测右缘 123 / 130 不越界；
+   高度压到 18，落在卡图（下缘 139）与区底之间的 6px 带里，不压卡图 */
+.pile[data-zone="deck"] .pile-actions,
+.pile[data-zone="trash"] .pile-actions{left:6px;right:6px;bottom:6px;gap:4px;justify-content:center}
+.pile[data-zone="deck"] .pile-btn,
+.pile[data-zone="trash"] .pile-btn{min-width:0;height:18px;padding:0 3px;font-size:10px;flex:0 1 auto}
 .cardimg{position:absolute;width:84px;height:118px;border-radius:6px;box-shadow:0 2px 8px #000a;cursor:grab;user-select:none;touch-action:none}
 .cardimg.sel{outline:3px solid var(--acc)}
 .cardimg.facedown{background:#26303d}

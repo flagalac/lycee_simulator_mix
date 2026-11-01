@@ -2135,21 +2135,32 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const rowAlignTrash = zr['1'].trash[1] === zr['1'].field[1] + 222 && zr['2'].trash[1] === zr['2'].field[1] + 28;
     const rowTxt = ['1', '2'].map(p => `${p}: deck.y=${zr[p].deck[1]}（field.y=${zr[p].field[1]}，期望 +${p === '1' ? 28 : 222}）；`
       + `trash.y=${zr[p].trash[1]}（期望 +${p === '1' ? 222 : 28}）`).join('；');
-    chk('L-09', '卡组列只剩「卡组 + 墓地」，两座位都在 field 右侧且贴各自格行',
-      'deck/trash 的 x > field 右边界（两座位同侧）；deck 与 trash 同 x 同宽、deck.h === trash.h 且纵向分离；'
-      + 'deck.y === field.y + 28（1P）/ + 222（2P），trash 取另一行',
+    // v2.3.1（docs/16 §9.1）：卡组/墓地收窄到**正好一个场地格子** 130×170（= CELL_W × CELL_H）。
+    // 单元格常量直接从页面读，尺寸一旦与场地格脱钩（例如又有人想「宽点好放计数」）这里立刻变红。
+    const cellW = Number(w.eval('CELL_W')), cellH = Number(w.eval('CELL_H'));
+    const deckCellOK = ['1', '2'].every(p => zr[p].deck[2] === cellW && zr[p].deck[3] === cellH
+      && zr[p].trash[2] === cellW && zr[p].trash[3] === cellH);
+    const deckTrashSameW = ['1', '2'].every(p => zr[p].deck[2] === zr[p].trash[2]);
+    const cellTxt = `CELL=${cellW}×${cellH}；` + ['1', '2'].map(p =>
+      `${p} deck=${zr[p].deck[2]}×${zr[p].deck[3]} trash=${zr[p].trash[2]}×${zr[p].trash[3]}`).join('；');
+    chk('L-09', '卡组列只剩「卡组 + 墓地」，两座位都在 field 右侧、贴各自格行，且尺寸正好一个场地格',
+      'deck/trash 的 x > field 右边界（两座位同侧）；deck 与 trash 同 x、deck.w === trash.w === CELL_W、'
+      + 'deck.h === CELL_H 且纵向分离；deck.y === field.y + 28（1P）/ + 222（2P），trash 取另一行',
       `1P卡组列=${colOut['1'].join(',') || '无'}（field右界=${f1[0] + f1[2]}）；2P卡组列=${colOut['2'].join(',') || '无'}（field右界=${f2[0] + f2[2]}）；`
       + `同x同宽=${sameCol}；等高=${sameH}（1P ${zr['1'].deck[3]}/${zr['1'].trash[3]}，2P ${zr['2'].deck[3]}/${zr['2'].trash[3]}）；`
+      + `一个格子=${deckCellOK}（${cellTxt}）；deck.w===trash.w=${deckTrashSameW}；`
       + `纵向分离=${vertSep}；${rowTxt}`,
-      colOutOK && sameCol && sameH && vertSep && rowAlign && rowAlignTrash,
+      colOutOK && sameCol && sameH && vertSep && rowAlign && rowAlignTrash && deckCellOK && deckTrashSameW,
       '横置区（键名 tapped）在 v2.3 已搬到左侧与除外并排（它本来就不是「卡组/墓地」这一列的东西，'
-      + '只是卡效「横に置く」的暂存区，规则 144-145）；继续把它算进竖栏会让这条断言在新布局下永远为假');
+      + '只是卡效「横に置く」的暂存区，规则 144-145）；继续把它算进竖栏会让这条断言在新布局下永远为假。'
+      + 'v2.3.1 再把宽度压到 CELL_W：卡组与场地格同宽，视觉上才像「同一套格子摞起来」，'
+      + '而尺寸漂移（变窄/变胖）不会触发任何重叠检查 —— 130 只会更小，必须单独卡死');
 
-    // L-10 v2.3（docs/16 §2.1）：手牌双方都在左侧、贴自己那条外框（1P 贴底 y+h=890 / 2P 贴顶 y=10），
-    // 整条左手让给手牌（840×230）；横置 + 除外并排在左侧靠中线那一行（1P y=470 / 2P y+h=430）。
+    // L-10 v2.3.1（docs/16 §9.2）：手牌双方都在左侧、贴自己那条外框（1P 贴底 y+h=890 / 2P 贴顶 y=10），
+    // 左手整条 970×230 给手牌（卡组让出的 130 横向预算吃回手牌）；横置 + 除外各 470×170 平分左列靠中线。
     const handOK = p => {
       const r = zr[p].hand, f = zr[p].field;
-      return r[0] + r[2] <= f[0] && (p === '1' ? r[1] + r[3] === 890 : r[1] === 10);
+      return r[0] + r[2] <= f[0] && r[2] === 970 && (p === '1' ? r[1] + r[3] === 890 : r[1] === 10);
     };
     // 托盘两区：同列（同 y 同 h）、都在 field 左侧、且贴中线（1P 顶边 470 = 自己半场顶；2P 底边 430）
     const trayOK = p => {
@@ -2163,13 +2174,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       + `右缘 ${zr[p].hand[0] + zr[p].hand[2]} ≤ field.x ${zr[p].field[0]}=${zr[p].hand[0] + zr[p].hand[2] <= zr[p].field[0]}）`;
     const trayTxt = p => `tapped=${JSON.stringify(zr[p].tapped)}；exile=${JSON.stringify(zr[p].exile)}`
       + `（靠中线=${p === '1' ? zr[p].tapped[1] === 470 : zr[p].tapped[1] + zr[p].tapped[3] === 430}）`;
-    chk('L-10', '手牌贴自己外框且在 field 左侧；横置 + 除外在左侧同列靠中线',
-      'hand：1P y+h === 890 / 2P y === 10，且 x+w <= field.x；tapped/exile：同 y 同 h、都在 field 左侧、'
-      + '1P y === 470 / 2P y+h === 430',
+    chk('L-10', '手牌贴自己外框（970 宽）且在 field 左侧；横置 + 除外在左侧同列靠中线',
+      'hand：宽 970、1P y+h === 890 / 2P y === 10，且 x+w <= field.x（1P 980 ≤ 1010）；'
+      + 'tapped/exile：各 470 宽、同 y 同 h、都在 field 左侧、1P y === 470 / 2P y+h === 430',
       `1P ${handTxt('1')}｜${trayTxt('1')}；2P ${handTxt('2')}｜${trayTxt('2')}`,
       handOK('1') && handOK('2') && trayOK('1') && trayOK('2'),
-      'v2.3 把左手整条（840 宽）给手牌，横置/除外退回中线那一行并排 —— 手牌不再蜷在 560×150 的空角里，'
-      + '也不与卡组列抢右侧那 260');
+      'v2.3 把左手整条给手牌，v2.3.1 再从 840 加宽到 970（卡组让出的 130 收回），'
+      + '横置/除外随之由 410 平分到 470 —— 手牌不再蜷在窄条里，也不与卡组列抢右侧那 130');
 
     // L-11 区域层：v2.3 起不再是点对称，而是**上下轴镜像**（docs/16 §3.2）—— x 不变、y' = 900 - y - h。
     // 点对称判据在这里是旧契约：手牌双方都在左、卡组双方都在右，横向早已同侧，只剩纵向翻转。
