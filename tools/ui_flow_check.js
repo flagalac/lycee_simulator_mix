@@ -2676,6 +2676,39 @@ function tapOps(w) {
       + '（实测 1024×700 下 elementFromPoint 打出来是 logPanel）；而窄屏 logPanel 的 z-index:56 反过来又压住 #topbar:52，'
       + '所以两步都要做 —— 只改高度不改层叠，重叠时仍然是日志赢');
 
+    /* ── U-E11 页面上不许出现「规则 <行号>」这类引用（Master 2026-11-02 要求）──
+       玩家看到「规则 640-658」既无从核对、也没有任何用处 —— 规则出处属于开发者信息，
+       只该留在代码注释与 docs/ 里。这里扫的是**真实 DOM**（可见文本节点 + 全部 title 属性），
+       不是查源码文本：源码注释里写行号是对的，不该被这条打红。
+       ⚠️ 必须排除 <script>/<style> 的文本节点（jsdom 不执行外链样式，但也有内联的）。 */
+    const RULE_NO = /规则\s*[0-9０-９]/;
+    const badText = [], badTitle = [];
+    const docN = um.w.document;
+    const walker = docN.createTreeWalker(docN.body, 4 /* SHOW_TEXT */, null);
+    let tn;
+    while ((tn = walker.nextNode())) {
+      const p = tn.parentNode;
+      const tag = p && p.nodeName ? String(p.nodeName).toLowerCase() : '';
+      if (tag === 'script' || tag === 'style') continue;
+      const v = tn.nodeValue || '';
+      if (RULE_NO.test(v)) badText.push(v.trim().slice(0, 60));
+    }
+    const titledEls = Array.from(docN.querySelectorAll('[title]'));
+    for (const el of titledEls) {
+      const t = el.getAttribute('title') || '';
+      if (RULE_NO.test(t)) badTitle.push(t.slice(0, 60));
+    }
+    chk('U-E11', '页面上（可见文本 + 所有 title）不含「规则 <行号>」这类引用',
+      '遍历 #table 内外的全部文本节点与 [title]，命中 /规则\\s*[0-9０-９]/ 的必须为 0；'
+      + '同时 [title] 元素数 > 3（防止「页面上压根没有 title」把这条测成空绿）',
+      `命中文本=${badText.length} 条${badText.length ? '：' + JSON.stringify(badText) : ''}；`
+      + `命中 title=${badTitle.length} 条${badTitle.length ? '：' + JSON.stringify(badTitle) : ''}；`
+      + `扫描的 [title] 元素=${titledEls.length} 个`,
+      badText.length === 0 && badTitle.length === 0 && titledEls.length > 3,
+      '规则行号是开发者信息，不该出现在玩家界面：既无法核对，也让提示条变长挤掉真正有用的「几格」。'
+      + '要解释判定就写「是什么」（同列 / 相邻 / 同序列 各自的白话），不要写「第几行」。'
+      + '源码注释里的行号不受本条约束 —— 那是给下一个改代码的人看的');
+
     um.dom.window.close();
   }
 

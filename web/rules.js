@@ -367,7 +367,7 @@
     let todo = '';
     if (isTP && t.phase === 'start') {
       if (t.drawn) {
-        todo = `<span class="turn-done" title="${esc('本回合的抽牌手順已执行（规则 1005 一回合一次）；' +
+        todo = `<span class="turn-done" title="${esc('本回合的抽牌手順已执行（一回合一次）；' +
           '要到下个回合的开始阶段才会再有')}">本回合已抽牌</span>`;
       } else {
         const n = (t.no === 1 && S.first === seat) ? 1 : 2;   // 規則 1011：先攻の１回合目は1 张
@@ -383,7 +383,7 @@
     if (!isPlayer) { nxDis = ' disabled'; nxT = '观战者不能推进阶段｜' + RULE_TURN + DISCLAIMER; }
     else if (!isTP) { nxDis = ' disabled'; nxT = '非回合玩家（对手的回合）不能推进阶段，只有 TP 可以｜' + RULE_TP + DISCLAIMER; }
     else if (!t.phase) { nxDis = ' disabled'; nxT = '阶段未知（S.turn.phase 不是 start/main/end）｜' + RULE_TURN + DISCLAIMER; }
-    else if (t.phase === 'end') { nxDis = ' disabled'; nxT = '结束阶段是最后一个阶段；要结束回合请用「回合结束（交棒）」｜' + RULE_ENDPH + DISCLAIMER; }
+    else if (t.phase === 'end') { nxDis = ' disabled'; nxT = '结束阶段是最后一个阶段；要结束回合请用「回合结束（交棒）」｜' + DISCLAIMER; }
     else { nxT = '推进到下一阶段（开始 → 主要 → 结束 → 回合结束时）｜' + RULE_TURN + DISCLAIMER; }
 
     // 回合结束（交棒）：只有 TP 可用（canTurnPass 未导出时按 S.turn.tp 兜底）
@@ -441,30 +441,28 @@
   // 冻结类名（不可改）：rel-order / rel-adj / rel-col
   const REL_KINDS = ['order', 'adj', 'col'];
   const REL_CLS = { order: 'rel-order', adj: 'rel-adj', col: 'rel-col' };
+  // ⚠️ 面向玩家的文案一律不写规则行号（Master 2026-11-02 明确要求）。规则出处只留在
+  //   代码注释与 docs/ 里给开发者看 —— 玩家读「规则 640-658」既无从核对，只是噪声。
+  //   要解释某条判定，用「是什么」而不是「第几行」：同列 / 相邻 / 同序列 各自那句白话就是解释。
   const REL_TITLE = {
-    order: '同序列（规则 660-673）：效果使用者视角的同一行（AF 3 格 / DF 3 格）',
-    adj:   '相邻（规则 684-687）：前后左右各 1 格，不含对角、不含自身',
-    col:   '同列（规则 640-658）：与对面点对称对位的列（对方 AF・DF 两格）',
+    order: '同序列：效果使用者视角的同一行（AF 3 格 / DF 3 格）',
+    adj:   '相邻：前后左右各 1 格，不含对角、不含自身',
+    col:   '同列：与对面点对称对位的列（对方 AF・DF 两格）',
   };
   const REL_LABEL = { order: '同序列', adj: '相邻', col: '同列' };   // 顶栏图例的短标签
-  const REL_RULE  = { order: '规则 660-673', adj: '规则 684-687', col: '规则 640-658' };
   const DISCLAIMER = '（辅助提示，仅供参考，不代替裁定）';
 
-  // ══ P1 · 回合／フェイズ・使用代价（规则行号随文案一起下发，便于玩家自查）══
+  // ══ P1 · 回合／フェイズ・使用代价 ══
   const PHASES = [
     { k: 'start', zh: '开始' },
     { k: 'main',  zh: '主要' },
     { k: 'end',   zh: '结束' },
   ];
   const PHASE_ZH = { start: '开始', main: '主要', end: '结束' };
-  const RULE_TURN   = '规则 944-953 回合进行：回合开始时 → 开始阶段 → 主要阶段 → 结束阶段 → 回合结束时';
-  const RULE_TP     = '规则 958-960 TP＝当前回合玩家（自己的回合）／NTP＝非回合玩家（对手的回合）';
-  const RULE_PASS   = '规则 980 TP 变更即视为新回合开始';
-  const RULE_ENDPH  = '规则 1062-1065 结束阶段的开始/结束时';
-  const RULE_WARMUP = '规则 1002-1011 抽牌：从卡组抽 2 张（强制）。先攻玩家第 1 回合只抽 1 张';
-  const RULE_PAY_T  = '规则 1282-1296 使用代价 [T]';
-  const RULE_PAY_TGT = '规则 1286 支付 [T] 的对象必须是拥有已宣言特殊能力的角色卡';
-  const RULE_PAY_NG = '规则 1289 处于「已行动」状态的角色卡不能被指定';
+  const RULE_TURN   = '回合进行：回合开始时 → 开始阶段 → 主要阶段 → 结束阶段 → 回合结束时';
+  const RULE_TP     = 'TP＝当前回合玩家（自己的回合）／NTP＝非回合玩家（对手的回合）';
+  const RULE_PASS   = 'TP 变更即视为新回合开始';
+  const RULE_WARMUP = '抽牌：从卡组抽 2 张（强制）。先攻玩家第 1 回合只抽 1 张';
   // 冻结 class 名（P1，交样式代理 D）：
   //   #turnBar / .turn-no / .turn-sep / .turn-tp / .turn-ntp / .turn-phases /
   //   .turn-phase / .turn-phase-cur / .turn-arrow / .turn-todo / .turn-btn /
@@ -577,15 +575,18 @@
     explIndicator(null);       // P4：关开关 / 离开桌面时「此卡关心」也一并收起，不许残留
   }
 
-  // 顶栏关系图例：写 frozen 文案 + 规则行号（表格里的 .slot-cell 是 pointer-events:none，
+  // 顶栏关系图例：只写「哪一类 + 几格」（表格里的 .slot-cell 是 pointer-events:none，
   // 悬浮 tooltip 出不来，所以「看得见的依据」必须落在这里）。
+  // ⚠️ 这一行整排 pointer-events:none（style.css 的 .rule-rel-chip / #ruleExpl），
+  //    所以 chip 上写 title 是死代码 —— 不要为了「补一句解释」往这里加 title。
+  //    文案本身不带规则行号（Master 2026-11-02），语义由 REL_LABEL 的白话承担。
   function relIndicator(tally) {
     const el = $('#ruleRel'); if (!el) return;
     if (!tally || !(tally.order || tally.adj || tally.col)) { el.hidden = true; el.innerHTML = ''; return; }
     el.hidden = false;
     el.innerHTML = REL_KINDS
       .filter(k => tally[k])
-      .map(k => `<span class="rule-rel-chip ${REL_CLS[k]}">${esc(REL_LABEL[k])} ${tally[k]} 格（${REL_RULE[k]}）</span>`)
+      .map(k => `<span class="rule-rel-chip ${REL_CLS[k]}">${esc(REL_LABEL[k])} ${tally[k]} 格</span>`)
       .join('') + `<span class="rule-rel-note">${esc(DISCLAIMER)}</span>`;
   }
 
@@ -602,8 +603,9 @@
     }
     el.hidden = false;
     el.textContent = '此卡关心：' + REL_KINDS.filter(k => cared[k]).map(k => REL_LABEL[k]).join(' / ');
-    el.title = '按卡面效果文本判定（' + REL_KINDS.filter(k => cared[k]).map(k => REL_RULE[k]).join('；') +
-      '），只点亮这几类关系' + DISCLAIMER;
+    el.title = '按卡面效果文本判定：这张卡的效果只涉及' +
+      REL_KINDS.filter(k => cared[k]).map(k => REL_LABEL[k]).join(' / ') +
+      '，所以只点亮这几类关系' + DISCLAIMER;
   }
 
   // 在 #table 的某张卡容器（zone）上叠加角标；坐标与卡图一致（同属 zone，绝对定位）
@@ -724,13 +726,13 @@
     const canPay = mine && onField && isCharCard(f.c) && !done;
     let why = '';
     if (!canPay) {
-      if (!mine) why = '对手的角色不能作为 [T] 的支付对象（只能是自己的角色／' + RULE_PAY_TGT + '）';
-      else if (done) why = '已是「已行动」状态，不能再支付 [T]（' + RULE_PAY_NG + '）';
-      else why = '[T] 的对象只能是角色卡（' + RULE_PAY_TGT + '）';
+      if (!mine) why = '对手的角色不能作为 [T] 的支付对象，只能指定自己的角色';
+      else if (done) why = '已是「已行动」状态，不能再支付 [T]';
+      else why = '[T] 的对象只能是角色卡';
     }
     const title = canPay
-      ? '支付 [T]（使用代价 · ' + RULE_PAY_T + '，对象必须是未行动的角色｜' + RULE_PAY_NG + '）｜' + DISCLAIMER
-      : '[T] 使用代价（' + RULE_PAY_T + '）：' + why + '｜' + DISCLAIMER;
+      ? '支付 [T]（使用代价）：把该角色原地转为「已行动」并转 90°；对象必须是未行动的自己的角色｜' + DISCLAIMER
+      : '[T] 使用代价：' + why + '｜' + DISCLAIMER;
     const b = addBadge(im, 'pay-t' + (canPay ? '' : ' pay-t-off'), '<span class="pay-t-ico">[T]</span>', title,
       canPay ? (e => {
         // 铁律：角标可点时必须阻断冒泡，否则会吃掉卡片拖拽 / 触发区的右键菜单

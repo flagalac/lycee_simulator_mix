@@ -49,8 +49,9 @@ const ZR = {
 // v2.3 后它搬到了「贴中线」的托盘行左半（不再跟随卡组/墓地所在的右侧竖列）。
 const ZNAME = {deck:'卡组',trash:'墓地',exile:'除外',hand:'手牌',field:'场地',tapped:'横置区',decl:'宣言区'};
 // 横置区提示文案（v2.4 收窄到 130 后改由 renderPile 渲染，但这条文案**一个字都不能丢**：
-// 玩家最容易犯的错就是「角色横着 = 已行动」，而这块区只是卡效横放的暂存区，与规则 499-506 无关）
-const TAPPED_TIP = '横置区：卡效「横に置く」的暂存区，与「已行动」无关（规则 144-145 / 499-506）';
+// 玩家最容易犯的错就是「角色横着 = 已行动」，而这块区只是卡效横放的暂存区）
+// ⚠️ 面向玩家的文案不写规则行号（Master 2026-11-02）；规则出处只在注释与 docs/ 里。
+const TAPPED_TIP = '横置区：卡效「横に置く」的暂存区，与「已行动」无关（只是摆放方向）';
 // 卡号前缀 → 层级（与服务端 cardLayer 同规则）；前端只用于渲染与菜单分流，不用于裁决放置
 const layerOf = cid => ({CH:'char', AR:'area', IT:'item'}[String(cid||'').slice(0,2).toUpperCase()] || 'other');
 // 「已行动」只看 field 上的 char：支付 [T] 后卡**留在原格**、r=1（原地旋转 90°），道具也不搬走
@@ -1190,9 +1191,9 @@ function declSlotMenu(p, seq, cards) {
     // 官方 0603 步骤 3 / 1160：支付本应在宣言成立时立即处理；本作把粒度延后到玩家点确认（docs/17 §5）
     if (isMine(p)) {
       if (costs.length && !paid) mk('确认支付（→ 墓地）', () => op({op:'declPay', seq}),
-        '该 seq 下所有费用卡移入墓地，幻影保留并标记「已支付」（规则 1168：宣言失败费用也不退）');
+        '该 seq 下所有费用卡移入墓地，幻影保留并标记「已支付」（宣言失败时已付费用也不退）');
       if (phantoms.length) mk('移除幻影', () => op({op:'declClear', seq}),
-        '删除该条连锁的幻影；若有未支付费用卡，一并送入墓地（规则 1168：已付费用不退）');
+        '删除该条连锁的幻影；若有未支付费用卡，一并送入墓地（已付费用不退）');
     }
     if (costs.length) mk('查看该条费用卡…', () => showList(costs));
     if (!n) {
@@ -1530,14 +1531,14 @@ function fieldCardMenu(p, c) {
       // fieldCardMenu 只由 renderField 调用 ⇒ 这里的卡必然在 field，无需再判 zone。
       if (isCharCard(c)) {
         if (c.r === 1) {
-          mk('唤醒（取消已行动 · 规则 997）',
+          mk('唤醒（取消已行动）',
              ()=>op({op:'wakeup', ids:[c.i]}),
-             '把「已行动」恢复为「未行动」（规则 990/994/997）：同回合内同一角色只能唤醒一次，'
-             + '超出时服务端按 997 拒绝且不改 rev。这不是 rotate —— rotate 只改摆放方向，不解除规则状态');
+             '把「已行动」恢复为「未行动」：同回合内同一角色只能唤醒一次，'
+             + '超出时服务端会拒绝且不改 rev。这不是 rotate —— rotate 只改摆放方向，不解除「已行动」状态');
         } else {
-          mk('支付 [T]（使用代价 · 规则 1282-1296）',
+          mk('支付 [T]（使用代价）',
              ()=>op({op:'pay', ids:[c.i]}),
-             '对象必须是「未行动」状态的角色卡（规则 1289）：支付后该角色**原地**转为「已行动」（转 90°，规则 1286/1292），'
+             '对象必须是「未行动」状态的角色卡：支付后该角色**原地**转为「已行动」（转 90°），'
              + '卡不离开场地格、道具也不搬走。服务端拒绝时 rev 不变',
              'mitem-pay');   // 样式钩子：交给样式代理 D 做视觉区分，无对应 CSS 时与普通 .mitem 完全一致
         }
@@ -1545,13 +1546,13 @@ function fieldCardMenu(p, c) {
       // 非角色（道具/场地/事件）的 r=1 只是摆放方向（规则 144-145），保持 rotate 手动取消；
       // 角色的 r=1 是规则状态，服务端会拒绝 rotate（提示走唤醒），所以对角色隐藏这一项。
       if (c.r === 1 && !isCharCard(c)) {
-        mk('取消横置', ()=>op({op:'rotate', ids:[c.i]}), '横置只是摆放方向（规则 144-145），转回来不影响任何规则状态');
+        mk('取消横置', ()=>op({op:'rotate', ids:[c.i]}), '横置只是摆放方向，转回来不影响任何「已行动」状态');
       }
       // 手动横放：给「卡效要求把卡横出去」这类场景留的口子（任意 layer 都能放，横置区不挑层）。
       // 已行动（r=1）的卡不给这一项：[T] 代償的状态不能靠搬运来「伪装解除」，也不能顺手把它扔进横置区。
       if (c.r !== 1) {
         mk('→ 横置区（手动 · 卡效横放）', ()=>op({op:'move', ids:[c.i], zone:'tapped', dstSeat:p}),
-           '把卡横着放进横置区（卡效「横に置く」的暂存区，与「已行动」无关：规则 144-145 vs 499-506）。'
+           '把卡横着放进横置区（卡效「横に置く」的暂存区，与「已行动」无关；「已行动」只有付 [T] 才会产生）。'
            + '支付 [T] 代償请改用「支付 [T]」—— 那个才产出「已行动」状态');
       }
       mk('→ 手牌', ()=>op({op:'move', ids:[c.i], zone:'hand'}));
@@ -1656,7 +1657,7 @@ function addMarkerBadges(d, relx, rely, m, cw) {
 // 角色的 r=1 一律走 addDoneBadge，二者互斥（见 drawFieldCard 的 if/else），所以不会同时出现。
 function addRotateBadge(d, relx, rely, h) {
   const b = document.createElement('div'); b.className='rotate-badge badge-sideways'; b.textContent='横置';
-  b.title = '横置（仅摆放方向，规则 144-145，不代表「已行动」）';
+  b.title = '横置（仅摆放方向，不代表「已行动」）';
   // right:auto 硬要求：CSS 里 .badge-sideways 有 right:2px，与内联 left 同时生效会把盒子拉成整行宽
   b.style.cssText = `left:${relx + 2}px;top:${rely + (h || CH) - 20}px;right:auto`;
   d.appendChild(b);
@@ -1668,8 +1669,8 @@ function addRotateBadge(d, relx, rely, h) {
 // 这样不依赖角标自身宽度，也就不必写死 width（写死 width 会在文案变长时裁字）。
 function addDoneBadge(d, relx, rely, w, h) {
   const b = document.createElement('div'); b.className='badge-done'; b.textContent = '已行动';
-  b.title = '「已行动」状态（规则 499-506）：支付 [T] 或攻击后转为已行动，卡仍留在原格；'
-    + '离场即丢失。唤醒可恢复为未行动（规则 990/997，同回合每个角色一次）';
+  b.title = '「已行动」状态：支付 [T] 或攻击后转为已行动，卡仍留在原格；'
+    + '离场即丢失。唤醒可恢复为未行动（同回合每个角色一次）';
   b.style.cssText = `right:auto;left:${relx + (w || CW) - 2}px;top:${rely + (h || CH) - 20}px;`
     + 'transform:translateX(-100%)';
   d.appendChild(b);

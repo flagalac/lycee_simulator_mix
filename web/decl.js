@@ -81,7 +81,7 @@
       if (phantom.pd === 1) {
         const ok = el('span', 'decl-paid', `left:${phLeft + PH_W - 3}px;top:26px;transform:translateX(-100%)`);
         ok.textContent = '✓';
-        ok.title = '已支付：该条连锁的费用已送入墓地，幻影保留作标记（规则 1168：宣言失败费用也不退）';
+        ok.title = '已支付：该条连锁的费用已送入墓地，幻影保留作标记（即使宣言失败，已付费用也不退）';
         slot.appendChild(ok);
       }
     }
@@ -143,7 +143,7 @@
     label.title = '宣言区（docs/17）：手牌拖到某条连锁槽 = 为该条连锁支付费用；'
       + '卡片拖到场上/墓地后会自动生成一张「幻影」留在这里，方便双方看清这轮宣言用掉了什么。'
       + '右键槽：确认支付 / 移除幻影 / 查看该条费用卡；双击空白处可看整区列表。'
-      + '本区不做自动判定，连锁编号 1..7 只供玩家自行逆序处理（规则 0602 步骤 7）。';
+      + '本区不做自动判定，连锁编号 1..7 只供玩家自行逆序处理。';
     zone.appendChild(label);
 
     const cnt = el('span', 'zcount');

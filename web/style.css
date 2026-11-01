@@ -311,14 +311,14 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 .rule-rel-chip.rel-order{border-color:#7ecbe0;border-left-width:4px}
 .rule-rel-chip.rel-adj{border-color:#ffd76a;border-left-width:4px;border-left-style:dashed}
 .rule-rel-chip.rel-col{border-color:#b06bd6;border-left-width:4px;border-left-style:double}
-/* 免责说明排在末尾：宽度不够时它先被省略号截掉，前面的「几格 + 规则号」保住 */
+/* 免责说明排在末尾：宽度不够时它先被省略号截掉，前面的「几格」保住 */
 .rule-rel-note{flex:0 1 auto;min-width:0;color:var(--tx2);font-size:10px;font-weight:400;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
 
 /* ══ P4 按卡解释（#ruleExpl，docs/19 §4-3）══
    「此卡关心：同列 / 相邻」—— 说明高亮是**按选中卡的效果文本**筛过的，不是无差别全亮。
    与 #ruleRel 同排、但更弱（无底色、只描边）：它解释「为什么只亮这几类」，不该抢图例的视觉权重。
-   宽度紧张时先被截断（ellipsis），#ruleRel 的「几格 + 规则号」优先保住。
+   宽度紧张时先被截断（ellipsis），#ruleRel 的「几格」优先保住。
    同样不写 pointer-events:auto —— 顶栏这一行不能多出可点热点。 */
 #ruleExpl{flex:0 1 auto;min-width:0;max-width:min(240px,22vw);font-size:10px;font-weight:400;
   color:var(--tx2);line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
