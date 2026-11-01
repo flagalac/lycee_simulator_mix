@@ -226,3 +226,48 @@ const ZNAME = {deck:'卡组',trash:'墓地',exile:'除外',hand:'手牌',field:'
 - 宣言区跨 5 条以上的横向滚动（>5 自动收缩槽宽，>7 标 `+N`）
 - 盾区 `0450`、配置制限 `0300`
 - v2.2/v2.3 的既有遗留（顶栏 25 控件、`#logPanel` 280px、`#btnToken`、手牌 n≳28 旋转越界）
+
+---
+
+## §9 收官记录（2026-11-01 20:12）
+
+### 9.1 实际交付
+
+| 文件 | 改动 |
+|---|---|
+| `server/api.php` | `ZONES` 加 `decl`；`case 'move'` 加「`dst==='decl'` 拒绝」与「移出清 `dq/g/ref/pd`」；新增 4 个 op（`declAdd`/`declCost`/`declPay`/`declClear`）；`rotate` 跳过幻影 |
+| `web/app.js` | ZR 13 值（tapped/exile 收窄 + decl 新增）；`ZNAME.decl`；`renderTapped` 删除、并入 `renderPile`；`PILE_ACTIONS.tapped`；`attachDrag` 第 4 参 `src` + 宣言区槽命中；`autoPhantom`；`bindZoneDblClick`；`declSlotMenu` |
+| `web/decl.js`（新建） | 宣言区渲染 + `hitTest`，IIFE 暴露 `window.LyceeDecl`，**零 innerHTML** |
+| `web/style.css` | declare 区样式组；`exile`/`tapped` 并入 130 宽那组；**`[data-zone="tapped"] img{transform:rotate(90deg)}`** |
+| `web/index.html` | 加载 `decl.js` |
+| `tools/e2e_check.js` | L-13（14 矩形几何）、DC-01~DC-09（四个 op + 幻影不可搬运 + 字段清理） |
+| `tools/ui_flow_check.js` | L-U43~L-U46；L-U06 改判据（`.pile` + 84×118，不再是 `rotate(90deg)`） |
+
+### 9.2 验收数据（主控独立复跑）
+
+- `ui_flow` **120/120** · `e2e` **221/221** · `php -l` 全过 · 全部 `node --check` 通过
+- 真浏览器（CDP，1680×1050）：14 区零重叠；横置/除外/卡组/墓地**四区均为 130×170**；宣言区 650 宽 = 5 槽
+- 目视 4 张：宣言区 4 条连锁（含已支付绿勾 / 费用卡叠放 / 「事件」来源标签）、双击墓地打开浮层、横置区横卡
+
+### 9.3 交付中发现并修掉的 3 个真问题（不是代理自报，是截图逼出来的）
+
+1. **区名「宣言区↓」压住第 1 槽编号**：`.zlabel` 占 y 2..16，而槽从 `top:0` 起 → `getBoundingClientRect` 实测完全重叠。
+   → 槽下移到 `top:18`、高度收 `rh-18`（槽内元素全用相对坐标，一行改动即可）。
+2. **幻影卡图全是空的**：`PH_COMPLETE=false / NATURAL=415` —— CDN 图没加载完，不是代码 bug。
+   截图脚本加「等 `#table` 内全部 img `complete && naturalWidth`」再截，也写进 `setup_decl.js` 备查。
+3. **横置区丢了「横放」语义**：收窄后统一竖排 84×118，与墓地外观完全一致，只能靠坐标区分两种语义。
+   → `[data-zone="tapped"] img{transform:rotate(90deg)}`：84×118 转 90° 视觉 118×84，130 宽的框左右各余 6px，放得下。
+
+### 9.4 已知未修（登记，非本轮范围）
+
+1. **`stack` 未清 `dq`**：把 decl 里的费用卡叠到别的卡上，`dq` 会跟着进 `stack[]`。前端不派发这条路径，未修。
+2. **`declAdd` 等 op 的「静默跳过」会压一帧空快照**（与 `stack`/`marker`/`move` 现状一致，不是新引入）。
+3. **槽位按 `dq` 定位、不压缩**：`declClear` 掉低号后留空洞槽，落点落空洞会被静默吞掉（服务端对不存在的 seq 同样静默）。
+4. **`dq>5` 时槽宽收到 90~108，费用卡会贴到隔壁槽边缘**（§8 已声明不做滚动）。
+5. 「每个槽 = 固定 130」意味着**超过 5 条连锁只显示前 7 条**（第 8 条起折成 `+N`）。
+
+### 9.5 「[T] 的幻影」落地口径
+
+本轮**只对「使用卡片」自动生成幻影**（手牌 → field/trash 落位后 `declAdd`）。
+「使用能力」的幻影（§5.1 里 `[T]` 那种）**未做** —— 它需要一个「能力使用」的入口（当前 UI 里没有「我宣布使用某角色的特殊能力」这个动作），
+属于规则引擎范畴，本轮不硬塞。要做的话，入口应是场上角色的右键菜单「宣布使用能力（进宣言区）」。

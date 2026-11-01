@@ -2103,7 +2103,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       + `（旧点对称位=${JSON.stringify([1600 - d1[0] - d1[2], 900 - d1[1] - d1[3], d1[2], d1[3]])}）`,
       JSON.stringify(d2) === JSON.stringify(axisDeck));
 
-    const legal = ['deck', 'hand', 'trash', 'exile', 'field', 'tapped'];
+    // v2.4（docs/17 §3.1）：decl 进 ZONES，成为第 7 个合法区 —— 7 区 × 2 座位 = 14 个矩形。
+    const legal = ['deck', 'hand', 'trash', 'exile', 'field', 'tapped', 'decl'];
     const rects = ['1', '2'].flatMap(p => legal.map(zn => ({ p, zn, r: zr[p][zn] })));
     const clashes = [];
     const intersects = (a, b) => a[0] < b[0] + b[2] && b[0] < a[0] + a[2]
@@ -2111,19 +2112,26 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     for (let i = 0; i < rects.length; i++) for (let j = i + 1; j < rects.length; j++)
       if (intersects(rects[i].r, rects[j].r)) clashes.push(`${rects[i].p}.${rects[i].zn}↔${rects[j].p}.${rects[j].zn}`);
     const zoneKeysOK = ['1', '2'].every(p => JSON.stringify(Object.keys(zr[p]).sort()) === JSON.stringify([...legal].sort()));
-    chk('L-04', '双方六区矩形两两不重叠（含 hand/tapped）', '12 个矩形无正面积交叠，且每座位恰好只有六个合法区',
+    chk('L-04', '双方七区矩形两两不重叠（含 hand/tapped/decl）', '14 个矩形无正面积交叠，且每座位恰好只有七个合法区',
       `区键正确=${zoneKeysOK}；冲突=${clashes.join(',') || '无'}`, zoneKeysOK && clashes.length === 0);
 
-    // L-09 v2.3（docs/16 §2.1）：右侧那一列只剩「卡组 + 墓地」两块，横置区搬到左侧与除外并排，
-    // 所以竖栏区集合从三个缩到两个；且 deck 与 trash 必须是「同 x 同宽的上下两格」——
+    // L-09 v2.4（docs/17 §2）：右侧竖栏仍只剩「卡组 + 墓地」两块，且必须是「同 x 同宽的上下两格」——
     // 竖排两格才叫竖栏，横排会变成两列、把 260 宽的卡组列挤没。
+    // 但 v2.4 把横置区也收窄到 130×170 之后，「横置只算摆放不算栏」的旧理由已经不够：
+    // 现在 tapped/exile/decl 三个区全在**左侧托盘行**，所以判据改成两侧成组一起卡 ——
+    //   右侧 = {deck, trash}（各 130×170，贴 field 右）
+    //   左侧托盘 = {tapped, exile}（各 130×170，贴 field 左）
+    // 只看右侧会让「横置区被悄悄放大回 470」蒙混过关（变大不会触发任何重叠检查）。
     const colZones = ['deck', 'trash'];
-    const colOut = {};
+    const trayZones = ['tapped', 'exile'];
+    const colOut = {}, trayOut = {};
     for (const p of ['1', '2']) {
       const f = zr[p].field;
-      colOut[p] = colZones.filter(zn => zr[p][zn][0] > f[0] + f[2]);   // 两座位都在 field 右侧
+      colOut[p] = colZones.filter(zn => zr[p][zn][0] > f[0] + f[2]);                   // 卡组列：field 右侧
+      trayOut[p] = trayZones.filter(zn => zr[p][zn][0] + zr[p][zn][2] <= f[0]);        // 托盘行：field 左侧
     }
     const colOutOK = colOut['1'].length === 2 && colOut['2'].length === 2;
+    const trayOutOK = trayOut['1'].length === 2 && trayOut['2'].length === 2;
     const sameCol = ['1', '2'].every(p => zr[p].deck[0] === zr[p].trash[0] && zr[p].deck[2] === zr[p].trash[2]);
     const sameH = ['1', '2'].every(p => zr[p].deck[3] === zr[p].trash[3]);
     // 纵向分离 = 一格的 bottom ≤ 另一格的 top（两座位上下顺序恰好相反，故允许任一方向）
@@ -2135,52 +2143,68 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const rowAlignTrash = zr['1'].trash[1] === zr['1'].field[1] + 222 && zr['2'].trash[1] === zr['2'].field[1] + 28;
     const rowTxt = ['1', '2'].map(p => `${p}: deck.y=${zr[p].deck[1]}（field.y=${zr[p].field[1]}，期望 +${p === '1' ? 28 : 222}）；`
       + `trash.y=${zr[p].trash[1]}（期望 +${p === '1' ? 222 : 28}）`).join('；');
-    // v2.3.1（docs/16 §9.1）：卡组/墓地收窄到**正好一个场地格子** 130×170（= CELL_W × CELL_H）。
+    // v2.3.1（docs/16 §9.1）卡组/墓地收窄到 130×170；v2.4（docs/17 §2）横置/除外同步收窄到同一尺寸。
     // 单元格常量直接从页面读，尺寸一旦与场地格脱钩（例如又有人想「宽点好放计数」）这里立刻变红。
     const cellW = Number(w.eval('CELL_W')), cellH = Number(w.eval('CELL_H'));
     const deckCellOK = ['1', '2'].every(p => zr[p].deck[2] === cellW && zr[p].deck[3] === cellH
       && zr[p].trash[2] === cellW && zr[p].trash[3] === cellH);
+    const trayCellOK = ['1', '2'].every(p => zr[p].tapped[2] === cellW && zr[p].tapped[3] === cellH
+      && zr[p].exile[2] === cellW && zr[p].exile[3] === cellH);
+    // 托盘两区必须同一行（同 y 同 h）、横置在左、除外在右 —— 「并排靠中线」的次序反了就是两区互换位置
+    const trayRow = ['1', '2'].every(p => zr[p].tapped[1] === zr[p].exile[1] && zr[p].tapped[3] === zr[p].exile[3]
+      && zr[p].tapped[0] + zr[p].tapped[2] <= zr[p].exile[0]);
     const deckTrashSameW = ['1', '2'].every(p => zr[p].deck[2] === zr[p].trash[2]);
     const cellTxt = `CELL=${cellW}×${cellH}；` + ['1', '2'].map(p =>
-      `${p} deck=${zr[p].deck[2]}×${zr[p].deck[3]} trash=${zr[p].trash[2]}×${zr[p].trash[3]}`).join('；');
-    chk('L-09', '卡组列只剩「卡组 + 墓地」，两座位都在 field 右侧、贴各自格行，且尺寸正好一个场地格',
-      'deck/trash 的 x > field 右边界（两座位同侧）；deck 与 trash 同 x、deck.w === trash.w === CELL_W、'
-      + 'deck.h === CELL_H 且纵向分离；deck.y === field.y + 28（1P）/ + 222（2P），trash 取另一行',
+      `${p} deck=${zr[p].deck[2]}×${zr[p].deck[3]} trash=${zr[p].trash[2]}×${zr[p].trash[3]} `
+      + `tapped=${zr[p].tapped[2]}×${zr[p].tapped[3]} exile=${zr[p].exile[2]}×${zr[p].exile[3]}`).join('；');
+    chk('L-09', '卡组列只剩「卡组 + 墓地」，横置/除外同在左侧托盘行，四块都正好一个场地格',
+      'deck/trash 的 x > field 右边界（两座位同侧）；tapped/exile 的 x+w <= field 左边界（两座位同侧）；'
+      + 'deck/trash 同 x 同宽、纵向分离，且贴各自格行；tapped/exile 同 y 同 h、横置在除外左侧；'
+      + `四块尺寸都 === CELL（130×170）`,
       `1P卡组列=${colOut['1'].join(',') || '无'}（field右界=${f1[0] + f1[2]}）；2P卡组列=${colOut['2'].join(',') || '无'}（field右界=${f2[0] + f2[2]}）；`
+      + `1P托盘=${trayOut['1'].join(',') || '无'}；2P托盘=${trayOut['2'].join(',') || '无'}（field左界=${f1[0]}）；`
       + `同x同宽=${sameCol}；等高=${sameH}（1P ${zr['1'].deck[3]}/${zr['1'].trash[3]}，2P ${zr['2'].deck[3]}/${zr['2'].trash[3]}）；`
-      + `一个格子=${deckCellOK}（${cellTxt}）；deck.w===trash.w=${deckTrashSameW}；`
-      + `纵向分离=${vertSep}；${rowTxt}`,
-      colOutOK && sameCol && sameH && vertSep && rowAlign && rowAlignTrash && deckCellOK && deckTrashSameW,
-      '横置区（键名 tapped）在 v2.3 已搬到左侧与除外并排（它本来就不是「卡组/墓地」这一列的东西，'
-      + '只是卡效「横に置く」的暂存区，规则 144-145）；继续把它算进竖栏会让这条断言在新布局下永远为假。'
-      + 'v2.3.1 再把宽度压到 CELL_W：卡组与场地格同宽，视觉上才像「同一套格子摞起来」，'
-      + '而尺寸漂移（变窄/变胖）不会触发任何重叠检查 —— 130 只会更小，必须单独卡死');
+      + `一个格子=${deckCellOK}/${trayCellOK}（${cellTxt}）；deck.w===trash.w=${deckTrashSameW}；`
+      + `纵向分离=${vertSep}；托盘同排=${trayRow}（1P tapped=${JSON.stringify(zr['1'].tapped)} exile=${JSON.stringify(zr['1'].exile)}）；${rowTxt}`,
+      colOutOK && trayOutOK && sameCol && sameH && vertSep && rowAlign && rowAlignTrash
+      && deckCellOK && trayCellOK && trayRow && deckTrashSameW,
+      '横置区（键名 tapped）本来就不是「卡组/墓地」这一列的东西，它只是卡效「横に置く」的暂存区（规则 144-145）；'
+      + 'v2.3 起它与除外并排搬到左侧，v2.4 再把两者一起压到 CELL_W —— 所以这条断言必须**两侧成组**判，'
+      + '只判右侧的话「横置区悄悄长回 470」不会有任何检查报警（130 只会更小，重叠检查照样全绿）');
 
     // L-10 v2.3.1（docs/16 §9.2）：手牌双方都在左侧、贴自己那条外框（1P 贴底 y+h=890 / 2P 贴顶 y=10），
-    // 左手整条 970×230 给手牌（卡组让出的 130 横向预算吃回手牌）；横置 + 除外各 470×170 平分左列靠中线。
+    // 左手整条 970×230 给手牌（卡组让出的 130 横向预算吃回手牌）。
+    // v2.4（docs/17 §2）：左列被横置(130) + 缝(30) + 除外(130) + 缝(30) + 宣言(650) 填满，
+    // 三段恰好接到手牌右缘 980；宣言区宽 650 = 5 × 130 条连锁槽，多一像素都会压到手牌。
     const handOK = p => {
       const r = zr[p].hand, f = zr[p].field;
       return r[0] + r[2] <= f[0] && r[2] === 970 && (p === '1' ? r[1] + r[3] === 890 : r[1] === 10);
     };
-    // 托盘两区：同列（同 y 同 h）、都在 field 左侧、且贴中线（1P 顶边 470 = 自己半场顶；2P 底边 430）
     const trayOK = p => {
-      const t = zr[p].tapped, e = zr[p].exile, f = zr[p].field;
-      const leftSide = t[0] + t[2] <= f[0] && e[0] + e[2] <= f[0];
+      const t = zr[p].tapped, e = zr[p].exile, dl = zr[p].decl, f = zr[p].field, h = zr[p].hand;
+      const leftSide = t[0] + t[2] <= f[0] && e[0] + e[2] <= f[0] && dl[0] + dl[2] <= f[0];
       const sameRow = t[1] === e[1] && t[3] === e[3];
       const nearMid = p === '1' ? t[1] === 470 : t[1] + t[3] === 430;
-      return leftSide && sameRow && nearMid;
+      const trayW = t[2] === 130 && e[2] === 130;
+      // 横向接力：tapped → 30 → exile → 30 → decl → 手牌右缘（10+130+30+130+30+650 = 980）
+      const chain = e[0] === t[0] + t[2] + 30 && dl[0] === e[0] + e[2] + 30
+        && dl[0] + dl[2] === h[0] + h[2];
+      const declGeom = dl[2] === 650 && dl[1] === t[1] && dl[3] === t[3];
+      return leftSide && sameRow && nearMid && trayW && chain && declGeom;
     };
     const handTxt = p => `hand=${JSON.stringify(zr[p].hand)}（贴${p === '1' ? '底 890' : '顶 10'}=${p === '1' ? zr[p].hand[1] + zr[p].hand[3] === 890 : zr[p].hand[1] === 10}；`
       + `右缘 ${zr[p].hand[0] + zr[p].hand[2]} ≤ field.x ${zr[p].field[0]}=${zr[p].hand[0] + zr[p].hand[2] <= zr[p].field[0]}）`;
-    const trayTxt = p => `tapped=${JSON.stringify(zr[p].tapped)}；exile=${JSON.stringify(zr[p].exile)}`
-      + `（靠中线=${p === '1' ? zr[p].tapped[1] === 470 : zr[p].tapped[1] + zr[p].tapped[3] === 430}）`;
-    chk('L-10', '手牌贴自己外框（970 宽）且在 field 左侧；横置 + 除外在左侧同列靠中线',
+    const trayTxt = p => `tapped=${JSON.stringify(zr[p].tapped)}；exile=${JSON.stringify(zr[p].exile)}；decl=${JSON.stringify(zr[p].decl)}`
+      + `（靠中线=${p === '1' ? zr[p].tapped[1] === 470 : zr[p].tapped[1] + zr[p].tapped[3] === 430}；`
+      + `decl 右缘=${zr[p].decl[0] + zr[p].decl[2]} vs hand 右缘=${zr[p].hand[0] + zr[p].hand[2]}）`;
+    chk('L-10', '手牌贴自己外框（970 宽）且在 field 左侧；横置 + 除外 + 宣言在左侧托盘行接力到手牌右缘',
       'hand：宽 970、1P y+h === 890 / 2P y === 10，且 x+w <= field.x（1P 980 ≤ 1010）；'
-      + 'tapped/exile：各 470 宽、同 y 同 h、都在 field 左侧、1P y === 470 / 2P y+h === 430',
+      + 'tapped/exile：各 130 宽、同 y 同 h、都在 field 左侧、1P y === 470 / 2P y+h === 430；'
+      + 'decl：宽 650、与托盘同排、紧接除外右侧 30px、右缘恰等手牌右缘',
       `1P ${handTxt('1')}｜${trayTxt('1')}；2P ${handTxt('2')}｜${trayTxt('2')}`,
       handOK('1') && handOK('2') && trayOK('1') && trayOK('2'),
-      'v2.3 把左手整条给手牌，v2.3.1 再从 840 加宽到 970（卡组让出的 130 收回），'
-      + '横置/除外随之由 410 平分到 470 —— 手牌不再蜷在窄条里，也不与卡组列抢右侧那 130');
+      'v2.3 把左手整条给手牌，v2.3.1 从 840 加宽到 970；v2.4 再从这 970 里切出 130+30+130+30+650 给三个新收窄区，'
+      + '横向预算刚好用尽 —— 任何一段加宽都会让宣言区压到手牌或越出外框');
 
     // L-11 区域层：v2.3 起不再是点对称，而是**上下轴镜像**（docs/16 §3.2）—— x 不变、y' = 900 - y - h。
     // 点对称判据在这里是旧契约：手牌双方都在左、卡组双方都在右，横向早已同侧，只剩纵向翻转。
@@ -2192,10 +2216,37 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     }
     const oob = rects.filter(o => o.r[0] < 0 || o.r[1] < 0 || o.r[0] + o.r[2] > 1600 || o.r[1] + o.r[3] > 900)
       .map(o => `${o.p}.${o.zn}=${JSON.stringify(o.r)}`);
-    chk('L-11', '六区逐区上下轴镜像 + 12 矩形两两不重叠 + 全在桌面内',
-      '每区 ZR[2][zn] 恰等于 [ZR[1][zn].x, 900-ZR[1][zn].y-ZR[1][zn].h, w, h]；12 矩形无正面积交叠；全部落在 0..1600 / 0..900',
+    chk('L-11', '七区逐区上下轴镜像 + 14 矩形两两不重叠 + 全在桌面内',
+      '每区 ZR[2][zn] 恰等于 [ZR[1][zn].x, 900-ZR[1][zn].y-ZR[1][zn].h, w, h]（含 decl）；14 矩形无正面积交叠；全部落在 0..1600 / 0..900',
       `不对称=${asym.join('；') || '无'}；冲突=${clashes.join(',') || '无'}；越界=${oob.join('；') || '无'}`,
       asym.length === 0 && clashes.length === 0 && oob.length === 0);
+
+    // L-13 v2.4（docs/17 §6 判据 1）：把「14 矩形 + 全在桌面内 + 逐区轴镜像」合成一条独立门禁。
+    // 为什么不并进 L-11：L-11 的证据串把三件事串在一行，红了要人肉分辨是几何越界还是镜像错；
+    // L-13 用**独立的重新计算**（不借 L-04 的 clashes / L-11 的 asym）再算一遍 —— 两份实现同时错才会漏。
+    {
+      const RECTS = [];
+      for (const p of ['1', '2']) for (const zn of Object.keys(zr[p])) RECTS.push({ k: `${p}.${zn}`, r: zr[p][zn] });
+      const hit13 = [];
+      for (let i = 0; i < RECTS.length; i++) for (let j = i + 1; j < RECTS.length; j++) {
+        const a = RECTS[i].r, b = RECTS[j].r;
+        const ow = Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]);
+        const oh = Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]);
+        if (ow > 0 && oh > 0) hit13.push(`${RECTS[i].k}↔${RECTS[j].k} ${ow}×${oh}`);
+      }
+      const oob13 = RECTS.filter(o => o.r[0] < 0 || o.r[1] < 0 || o.r[0] + o.r[2] > 1600 || o.r[1] + o.r[3] > 900)
+        .map(o => `${o.k}=${JSON.stringify(o.r)}`);
+      const mirror13 = ['2'].map(p => Object.keys(zr[p])).flat()
+        .filter(zn => JSON.stringify(zr['2'][zn]) !== JSON.stringify([zr['1'][zn][0], 900 - zr['1'][zn][1] - zr['1'][zn][3], zr['1'][zn][2], zr['1'][zn][3]]))
+        .map(zn => `${zn}: 2P=${JSON.stringify(zr['2'][zn])}`);
+      chk('L-13', '14 个区域矩形两两零相交、全在 1600×900 桌面内、每区逐区满足 y\' = 900 - y - h',
+        '7 区 × 2 座位 = 14 个矩形；任意两矩形交集宽或高 ≤ 0；全部 0 ≤ x 且 x+w ≤ 1600、0 ≤ y 且 y+h ≤ 900；'
+        + '每个 zn 都满足 ZR[2][zn] === [x1, 900-y1-h1, w1, h1]',
+        `矩形=${RECTS.length} 个；相交=${hit13.join('；') || '无'}；越界=${oob13.join('；') || '无'}；不镜像=${mirror13.join('；') || '无'}`,
+        RECTS.length === 14 && hit13.length === 0 && oob13.length === 0 && mirror13.length === 0,
+        '新增一个区最容易出的两种错：忘了给它腾地方（相交）或忘了给 2P 镜像一份（y 不翻）——'
+        + '前者在 jsdom 里看不出来，后者只有肉眼对图才发现');
+    }
 
     // L-12 格位层：区域改成轴镜像了，但**格位仍必须严格点对称**（docs/16 §3.2 两层分离）。
     // 镜像中心是场地中心 (field.x + field.w/2, 450)：两座位 field 同 x，所以横向也翻得动。
@@ -2272,13 +2323,173 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     fs.writeFileSync(oldFile, JSON.stringify(old), 'utf8');
     const migrated = await srvPostText('op', { room: rmOld.room, token: rmOld.token, pass: '', ops: [{ op: 'see', n: 1, from: 'top' }] });
     const disk = JSON.parse(fs.readFileSync(oldFile, 'utf8'));
-    const legal = ['deck', 'hand', 'trash', 'exile', 'field', 'tapped'].sort();
+    const legal = ['deck', 'hand', 'trash', 'exile', 'field', 'tapped', 'decl'].sort();   // v2.4：decl 是第 7 区
     const stateKeysOK = migrated.json && ['1', '2'].every(p => JSON.stringify(Object.keys(migrated.json.zones[p]).sort()) === JSON.stringify(legal));
     const diskNoSide = ['1', '2'].every(p => !Object.prototype.hasOwnProperty.call(disk.zones[p], 'side'))
       && Object.values(disk.hist || {}).flat().every(s => ['1', '2'].every(p => !Object.prototype.hasOwnProperty.call((s.z || {})[p] || {}, 'side')));
-    chk('L-08', 'side 删除后旧房间仍能 load 并迁移', '原含 side 的 v1 房返回干净 JSON；内存/落盘均升到当前 schema v4、六区完整、side 消失',
-      `HTTP=${migrated.status} clean=${cleanOK(migrated)} state.v=${migrated.json && migrated.json.v} state六区=${stateKeysOK}；disk.v=${disk.v} disk无side=${diskNoSide}`,
+    chk('L-08', 'side 删除后旧房间仍能 load 并迁移', '原含 side 的 v1 房返回干净 JSON；内存/落盘均升到当前 schema v4、七区完整（含 decl）、side 消失',
+      `HTTP=${migrated.status} clean=${cleanOK(migrated)} state.v=${migrated.json && migrated.json.v} state七区=${stateKeysOK}；disk.v=${disk.v} disk无side=${diskNoSide}`,
       migrated.status === 200 && cleanOK(migrated) && migrated.json.v === 4 && stateKeysOK && disk.v === 4 && diskNoSide);
+  }
+
+  /* ---------- DC. v2.4 宣言区四个 op（docs/17 §3.2-3.5） ----------
+     编号为什么不从 D-01 起：本文件的 D-01~D-12 早已是「回归确认」段的编号，
+     再用 D-01~D-09 会出现两条同号断言，失败清单里根本分不清是哪一条红。
+     故改用 DC-（Decl Contract）段，序号仍从 01 起 —— 只增不减，且与 D 段不撞号。 */
+  section('DC · v2.4 宣言区 declAdd/declCost/declPay/declClear（真实 HTTP 双座位）');
+  {
+    const rmD = await mkRoom('QA-宣言区房', '');
+    const jD = await srvPost('join', { player: 'P2d', room: rmD.room, pass: '' });
+    const RD = rmD.room, TD2 = jD.json.token;
+    const O1 = ops => op(RD, rmD.token, '', ops);
+    const O2 = ops => op(RD, TD2, '', ops);
+    const DECK_D = ['CH-3001', 'CH-3002', 'CH-3003', 'CH-3004', 'CH-3005', 'CH-3006'];
+    const decl1 = st => ((st.zones || {})['1'] || {}).decl || [];
+    const hand1 = st => ((st.zones || {})['1'] || {}).hand || [];
+    const trash1 = st => ((st.zones || {})['1'] || {}).trash || [];
+    const declOf = (st, p) => ((st.zones || {})[p] || {}).decl || [];
+    const warnOf = st => ((st.secret || {}).warn) || [];
+
+    let dd = await O1([{ op: 'init', cards: DECK_D }]);
+    dd = await O1([{ op: 'draw', n: DECK_D.length }]);
+    const DI = {};                                    // 卡号 → 实例 id（init 会洗牌，只能按卡号取）
+    for (const c of dd.zones['1'].hand) DI[c.c] = c.i;
+    const idA = DI['CH-3001'];                        // 本体（进 field）
+    // 本体先上场面：declAdd 只认自己 field / trash 里的卡
+    dd = await O1([{ op: 'move', ids: [idA], zone: 'field', slot: 'G' }]);
+
+    /* DC-01 declAdd 基本流程 */
+    const revB01 = dd.rev;
+    dd = await O1([{ op: 'declAdd', id: idA }]);
+    const ph01 = decl1(dd).find(c => c.ref === idA) || null;
+    chk('DC-01', 'declAdd：把自己 field 上的卡复制成宣言区幻影（g=1 / ref=本体 / dq=1 / f=1），rev 前进',
+      '自己的 decl 从 0 条变 1 条；该条 g === 1、ref === 本体 id、c === 本体卡号、dq === 1、f === 1，'
+      + '且幻影自己的 i 是**新**实例 id（≠ 本体 id）；rev 必须比调用前大',
+      `decl=${JSON.stringify(decl1(dd))}；rev ${revB01}→${dd.rev}；日志=${JSON.stringify(((dd.log || []).slice(-1)[0] || {}).m)}`,
+      !!ph01 && ph01.g === 1 && ph01.ref === idA && ph01.c === 'CH-3001' && ph01.dq === 1 && ph01.f === 1
+      && ph01.i !== idA && dd.rev > revB01 && decl1(dd).length === 1,
+      '幻影必须独立分配 i：sanitize / move / marker 全按 i 认卡，共用本体 id 会让「拖本体」等于「拖幻影」；'
+      + 'f=1 不能省 —— hideCard() 对「非私密区 + f 真」才公开卡号，少了它对手只看到一张牌背，宣言区就失去意义');
+
+    /* DC-02 去重（同一本体只允许一个幻影） */
+    const nB02 = decl1(dd).length;
+    dd = await O1([{ op: 'declAdd', id: idA }]);
+    chk('DC-02', 'declAdd 去重：同一张本体再发一次 → decl 条数不变（按 ref 去重，不是按卡号）',
+      'decl 条数保持 1，且仍只有一条 ref === 本体 id',
+      `条数 ${nB02}→${decl1(dd).length}；ref 列表=${JSON.stringify(decl1(dd).map(c => c.ref))}`,
+      decl1(dd).length === nB02 && decl1(dd).filter(c => c.ref === idA).length === 1,
+      '前端「落位后补发 declAdd」一定会重发（拖拽 + 双击两条路径都走它），去重必须落在服务端');
+
+    /* DC-03 跨座位拒绝：不能替对手宣布宣言 */
+    let d2 = await O2([{ op: 'init', cards: ['CH-3101', 'CH-3102'] }]);
+    d2 = await O2([{ op: 'draw', n: 2 }]);
+    const idOpp = d2.zones['2'].hand[0].i;
+    d2 = await O2([{ op: 'move', ids: [idOpp], zone: 'field', slot: 'G' }]);
+    const oppOnField = (d2.zones['2'].field || []).some(c => c.i === idOpp);
+    const nB03 = decl1(d2).length;                    // 1P 的 decl 此刻 1 条
+    // 走 srvPostText 是为了同时验「响应里没有 PHP Notice 混进来」：
+    // 跨座位查找要读对手座的 decl 键，老房间没有这个键时若漏了 `?? []` 就会吐 Notice 污染 JSON（docs/16 §8 的老坑）。
+    const crossRaw = await srvPostText('op', { room: RD, token: rmD.token, pass: '', ops: [{ op: 'declAdd', id: idOpp }] });
+    const cross = crossRaw.json || {};
+    chk('DC-03', 'declAdd 跨座位拒绝：指向对手场上的卡 → 双方 decl 都不变（静默跳过，不报错）',
+      '1P 的 decl 条数不变；2P 的 decl 仍为 0；对手那张卡仍在 2P 的 field 上；响应是干净 JSON（无 Notice/Fatal）',
+      `对手卡在 2P field=${oppOnField}；1P decl ${nB03}→${decl1(cross).length}；2P decl=${declOf(cross, '2').length}；`
+      + `干净 JSON=${cleanOK(crossRaw)}；1P 日志尾=${JSON.stringify(((cross.log || []).slice(-1)[0] || {}).m)}`,
+      oppOnField && decl1(cross).length === nB03 && declOf(cross, '2').length === 0 && cleanOK(crossRaw),
+      '跨座位造幻影 = 替对手宣布一次宣言，对手还会被自己的 decl 拦住「这一条我已经宣言过」');
+
+    /* DC-04 declCost：手牌 → decl 并写 dq */
+    const idB = DI['CH-3002'];
+    dd = await O1([{ op: 'declCost', seq: 1, ids: [idB] }]);
+    const costB = decl1(dd).find(c => c.i === idB) || null;
+    chk('DC-04', 'declCost：手牌卡进自己 decl、挂上 dq === 1，并离开手牌',
+      `该卡不再在 hand；decl 里出现同一实例（i 不变）、dq === 1、无 g（真卡不是幻影）、f === true`,
+      `仍在 hand=${hand1(dd).some(c => c.i === idB)}；decl 条目=${JSON.stringify(costB)}；decl=${JSON.stringify(decl1(dd).map(c => ({ i: c.i, dq: c.dq, g: c.g })))}`,
+      !hand1(dd).some(c => c.i === idB) && !!costB && costB.dq === 1 && costB.g === undefined && costB.f === true,
+      '费用卡是**真卡**：i 必须保持原值（否则 undo / sanitize / 拖出都对不上本体），只加 dq；'
+      + 'g 若跟着进来前端会把它画成幻影，拖都拖不动');
+
+    /* DC-05 declPay：费用卡进墓地、幻影留下并标 pd；再付一次被拒且 rev 不动 */
+    dd = await O1([{ op: 'declPay', seq: 1 }]);
+    const paidB = trash1(dd).find(c => c.i === idB) || null;
+    const ph05 = decl1(dd).find(c => c.ref === idA) || null;
+    const revB05 = dd.rev;
+    const pay2 = await O1([{ op: 'declPay', seq: 1 }]);
+    const w05 = warnOf(pay2);
+    chk('DC-05', 'declPay：费用卡进 trash、幻影留在 decl 并标 pd=1；同一 seq 再付 → secret.warn「没有待付费用」且 rev 不变',
+      '该费用卡出现在 trash 且身上**没有** dq；幻影仍在 decl 且 pd === 1；'
+      + '第二次 declPay 的 rev === 第一次之后的 rev，warn 里有一条 msg 含「没有待付费用」',
+      `trash 里的费用卡=${JSON.stringify(paidB)}；幻影=${JSON.stringify(ph05)}；`
+      + `第二次 rev ${revB05}→${pay2.rev}；warn=${JSON.stringify(w05.map(x => x.msg))}`,
+      !!paidB && paidB.dq === undefined && !!ph05 && ph05.pd === 1
+      && pay2.rev === revB05
+      && w05.some(x => /没有待付费用/.test(x.msg || '')),
+      '拒绝若照样把 rev 顶上去，玩家的撤销栈里就多一帧什么都没变的快照 ——「点了确认支付、画面没动、却凭空多了可撤销的一步」');
+
+    /* DC-06 declClear：幻影消失，未付的费用卡一并进墓地（1168：费用不退）
+       另起一条连锁（seq 2）来测：seq 1 的钱在 DC-05 已经付掉了，用它测不出「剩余费用卡」这条语义。 */
+    const idD6 = DI['CH-3004'];
+    dd = await O1([{ op: 'move', ids: [idD6], zone: 'field', slot: 'H' }]);
+    dd = await O1([{ op: 'declAdd', id: idD6 }]);
+    const ph06 = decl1(dd).find(c => c.ref === idD6) || null;
+    const seq06 = ph06 ? ph06.dq : -1;
+    const idE6 = DI['CH-3005'];
+    dd = await O1([{ op: 'declCost', seq: seq06, ids: [idE6] }]);
+    const costInDecl = decl1(dd).some(c => c.i === idE6 && c.dq === seq06);
+    dd = await O1([{ op: 'declClear', seq: seq06 }]);
+    const phGone = !decl1(dd).some(c => c.ref === idD6);
+    const costTrashed = trash1(dd).find(c => c.i === idE6) || null;
+    chk('DC-06', 'declClear：该 seq 的幻影被删除，未支付的费用卡一并进墓地（规则 1168：费用不退）',
+      '新建第 2 条连锁（dq=2）→ 费用卡挂上去 → declClear{seq:2} 后：该 ref 的幻影消失、费用卡出现在 trash 且无 dq',
+      `第 2 条 dq=${seq06}（幻影=${JSON.stringify(ph06)}）；费用卡挂上=${costInDecl}；`
+      + `清后幻影消失=${phGone}；trash 里的费用卡=${JSON.stringify(costTrashed)}；decl=${JSON.stringify(decl1(dd).map(c => ({ i: c.i, dq: c.dq, g: c.g })))}`,
+      !!ph06 && seq06 === 2 && costInDecl && phGone && !!costTrashed && costTrashed.dq === undefined,
+      '1168「宣言が失敗しても支払った費用は戻らない」：清掉幻影时若把费用卡留在原地，它就变成一条没有宣言的孤儿卡，'
+      + '玩家只能手动拖出来 —— 那等于把「不退」偷偷改成了「可退」');
+
+    /* DC-07 move 到 decl 一律被拒 */
+    const idC7 = DI['CH-3003'];
+    const mv7 = await O1([{ op: 'move', ids: [idC7], zone: 'decl' }]);
+    chk('DC-07', 'move 到 decl 被拒：卡仍在原区（手牌），decl 里不出现无 dq 的孤儿条目',
+      'move{zone:"decl"} 后该卡仍在 hand；decl 里没有任何 i === 该卡的条目',
+      `仍在 hand=${hand1(mv7).some(c => c.i === idC7)}；decl 含该 i=${decl1(mv7).some(c => c.i === idC7)}；`
+      + `decl=${JSON.stringify(decl1(mv7).map(c => ({ i: c.i, dq: c.dq })))}`,
+      hand1(mv7).some(c => c.i === idC7) && !decl1(mv7).some(c => c.i === idC7),
+      'move 是无校验手动搬运，送进 decl 的卡没有 dq：前端按 dq 分组时会直接漏掉它 ——'
+      + '「卡拖进了宣言区，那儿却什么都没有」，而且 undo 也救不回来（快照里已经带着它）');
+
+    /* DC-08 幻影不可被 move（它不是真卡，移出去就等于凭空复制一张） */
+    const ghostIdx = (decl1(dd).find(c => c.g === 1) || {}).i;   // seq 1 的幻影（DC-05 已付，仍在）
+    const nB08 = decl1(dd).length;
+    const mv8 = ghostIdx ? await O1([{ op: 'move', ids: [ghostIdx], zone: 'trash' }]) : null;
+    chk('DC-08', '幻影不可被 move：对幻影的 i 发 move{zone:"trash"} → 幻影仍在 decl（条数不变、也不进墓地）',
+      'decl 条数不变；幻影仍在 decl 且仍带 g=1；trash 里没有该 i',
+      `幻影 i=${ghostIdx}；decl 条数 ${nB08}→${mv8 ? decl1(mv8).length : '（未发）'}；`
+      + `仍在 decl=${!!mv8 && decl1(mv8).some(c => c.i === ghostIdx && c.g === 1)}；`
+      + `混进 trash=${!!mv8 && ((mv8.zones['1'].trash || []).some(c => c.i === ghostIdx))}`,
+      !!ghostIdx && !!mv8 && decl1(mv8).length === nB08
+      && decl1(mv8).some(c => c.i === ghostIdx && c.g === 1)
+      && !(mv8.zones['1'].trash || []).some(c => c.i === ghostIdx),
+      '旧实现是 removeCard 直接取出再 unset(g)：幻影被洗成一张真卡，而本体还躺在 field ——'
+      + '一拖就凭空复制一张，悄悄破坏卡数守恒（比静默失效更糟）');
+
+    /* DC-09 从 decl 移出的卡字段干净：没有 dq / g / ref / pd */
+    const idF9 = DI['CH-3006'];
+    dd = await O1([{ op: 'move', ids: [idF9], zone: 'field', slot: 'I' }]);
+    dd = await O1([{ op: 'declAdd', id: idF9 }]);
+    const seq09 = (decl1(dd).find(c => c.ref === idF9) || {}).dq;
+    const idG9 = DI['CH-3003'];                       // DC-07 之后仍留在手牌
+    dd = await O1([{ op: 'declCost', seq: seq09, ids: [idG9] }]);
+    const inDecl09 = decl1(dd).some(c => c.i === idG9 && c.dq === seq09);
+    dd = await O1([{ op: 'move', ids: [idG9], zone: 'hand' }]);
+    const back9 = hand1(dd).find(c => c.i === idG9) || null;
+    chk('DC-09', '从 decl move 出的费用卡字段干净：回到手牌后**没有** dq（也没有 g/ref/pd）',
+      'declCost（本条新连锁的 dq）→ move{zone:"hand"} 后该卡在 hand，且 dq/g/ref/pd 四个字段全部 undefined',
+      `本条 dq=${seq09}；declCost 命中=${inDecl09}；回手=${JSON.stringify(back9)}`,
+      !!seq09 && inDecl09 && !!back9
+      && back9.dq === undefined && back9.g === undefined && back9.ref === undefined && back9.pd === undefined,
+      '费用卡带着旧 dq 回到手牌，下次 declCost 用的是新 seq，可卡上还挂着旧编号 ——'
+      + '前端按 dq 分组、日志按 dq 打印，玩家会看到「手牌里这张卡已经属于第 3 条连锁」的鬼数据');
   }
 
   /* ---------- X. P0 门禁 / 卡组隔离 / 回填 / 日志 ---------- */

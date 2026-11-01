@@ -195,6 +195,9 @@
 <script src="extras.js"></script>
 <!-- 构筑器瀑布流卡图视图（列表/瀑布流切换，只读 app.js 渲染结果） -->
 <script src="gallery.js"></script>
+<!-- v2.4 宣言区渲染（docs/17 §4.4）：独立 IIFE 模块，暴露 window.LyceeDecl = {render, hitTest}；
+     只画 DOM 与算槽位命中，菜单/列表/op 仍由 app.js 负责。必须排在 app.js 之后（renderTable 会调它）。 -->
+<script src="decl.js"></script>
 <!-- docs/14 Phase 1：轻量用户系统（登录/注册）+ 服务端卡组库（我的卡组 / 公开库 / 复制）。
      两者都是独立 IIFE 模块，通过 window.LyceeAuth / window.LyceeDeckLib 暴露能力，
      不修改 app.js 的内部状态机；只有「装载卡组」会调用 LyceeApp.setDeck 回到构筑器。 -->

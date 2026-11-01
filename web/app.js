@@ -34,16 +34,24 @@ const PILES = ['deck','trash','exile'];   // D1：side 已彻底删除（新几�
 // 纵向预算：每半场 420 = 230(手牌) + 20(隙) + 170(托盘行)；两半场中缝 40（1P 场顶 470 / 2P 场底 430）✓
 // v2.3.1（docs/16 §9）：卡组/墓地收窄成 **正好一个场地格子** 的 130×170（= CELL_W × CELL_H，不是改格子），
 // 省出的 130 横向预算全部给手牌（840→970），场地整体右移 130，中缝/贴 AF·DF 格行（相差一个行节距 194）全不变。
+// v2.4（docs/17 §2）：横置 / 除外收窄成 **130×170**（= 一个场地格子），省出的横向预算正好让出 650 给新的「宣言区」。
+//   横向预算：10 + 130(横置) + 30 + 130(除外) + 30 + 650(宣言) = 980 = 手牌右缘 ✓
+//   650 = 5 × 130 → 恰好 5 条连锁槽，槽宽 130 = 卡 84 + 左右各 23 缝
+// ⚠️ hand / field / deck / trash 的四个数字**一个都没动**（除外的相对位置导致上下半场的 deck/trash 键序不同，键序不影响渲染）。
 const ZR = {
-  '2': { hand:[10,10,970,230],   tapped:[10,260,470,170],  exile:[510,260,470,170],
+  '2': { hand:[10,10,970,230],  tapped:[10,260,130,170], exile:[170,260,130,170], decl:[330,260,650,170],
          field:[1010,10,420,420], trash:[1450,38,130,170],  deck:[1450,232,130,170] },
-  '1': { hand:[10,660,970,230],  tapped:[10,470,470,170],  exile:[510,470,470,170],
+  '1': { hand:[10,660,970,230], tapped:[10,470,130,170], exile:[170,470,130,170], decl:[330,470,650,170],
          field:[1010,470,420,420], deck:[1450,498,130,170],  trash:[1450,692,130,170] },
 };
 // tapped 的显示名 = 「横置区」（docs/13 契约冻结）：这块区域是卡效「横に置く」的横放暂存区，
 // 与「已行动」状态无关（规则 144-145 横置 vs 499-506 已行动）。键名仍叫 tapped 是为了老房间/快照兼容。
 // v2.3 后它搬到了「贴中线」的托盘行左半（不再跟随卡组/墓地所在的右侧竖列）。
-const ZNAME = {deck:'卡组',trash:'墓地',exile:'除外',hand:'手牌',field:'场地',tapped:'横置区'};
+const ZNAME = {deck:'卡组',trash:'墓地',exile:'除外',hand:'手牌',field:'场地',tapped:'横置区',decl:'宣言区'};
+// 横置区提示文案（v2.4 收窄到 130 后改由 renderPile 渲染，但这条文案**一个字都不能丢**：
+// 玩家最容易犯的错就是「角色横着 = 已行动」，而这块区只是卡效横放的暂存区，与规则 499-506 无关）
+const TAPPED_TIP = '横置区（卡效横置暂存）：卡被卡效「横に置く」时放在这里，与「已行动」状态无关'
+  + '（规则 144-145 vs 499-506）；不占格位，也没有唤醒';
 // 卡号前缀 → 层级（与服务端 cardLayer 同规则）；前端只用于渲染与菜单分流，不用于裁决放置
 const layerOf = cid => ({CH:'char', AR:'area', IT:'item'}[String(cid||'').slice(0,2).toUpperCase()] || 'other');
 // 「已行动」只看 field 上的 char：支付 [T] 后卡**留在原格**、r=1（原地旋转 90°），道具也不搬走
@@ -868,10 +876,15 @@ function renderTable() {
   // zones
   for (const p of ['2','1']) {
     const zs = S.zones[p];
-    for (const zn of PILES) renderPile(t, p, zn, zs[zn]);
+    for (const zn of PILES) renderPile(t, p, zn, zs[zn] || []);
     renderHand(t, p, zs.hand);
     renderField(t, p, zs.field);
-    renderTapped(t, p, zs.tapped || []);   // || []：服务端改造上线前没有这个字段
+    // v2.4：横置区收窄到 130×170 后与 deck/trash 同排版（只显示顶张），改由 renderPile 统一渲染；
+    // 卡片本身的拖拽 / 右键菜单在 renderPile 内单独补回（否则 130 宽下横置的卡再也拿不出来）
+    renderPile(t, p, 'tapped', zs.tapped || [], TAPPED_TIP);
+    // 宣言区（docs/17 §4.4）：渲染与槽位命中归 decl.js，菜单/列表/op 仍留在本文件（不造第二套浮层）
+    const dz = window.LyceeDecl?.render?.(t, p, zs.decl || [], ZR[p].decl) || null;
+    bindDeclZone(dz, p, zs.decl || []);
   }
   for (const tk of S.tokensUi||[]) renderToken(t, tk);
   // labels：放在两个场地区之间那条 430–470 的空白横带里，避免压住新布局下左/右两侧的个人竖栏
@@ -900,6 +913,9 @@ const PILE_ACTIONS = {
   trash:[['回手', c => op({op:'move', ids:[c[0].i], zone:'hand'})],
          ['回顶', c => op({op:'move', ids:[c[0].i], zone:'deck', where:'top'})],
          ['列表', c => showList(c)]],
+  // v2.4：横置区收窄到 130 后只画得下顶张，其余张数靠这个「列表」逐张取用
+  // （不能只留顶张可拖 —— 那样第 2 张起就变成「看不见也点不到」的卡）
+  tapped:[['列表', (c, p) => tappedListMenu(p, c)]],
 };
 function renderPileActions(d, p, zn, cards) {
   const defs = PILE_ACTIONS[zn];
@@ -913,28 +929,61 @@ function renderPileActions(d, p, zn, cards) {
     b.type = 'button'; b.className = 'pile-btn'; b.textContent = label;
     b.dataset.pileBtn = zn;
     // 必须用 click + stopPropagation：区容器的 onpointerdown 会开右键菜单，按钮不能触发它
-    b.onclick = e => { e.stopPropagation(); e.preventDefault(); fn(cards); };
+    b.onclick = e => { e.stopPropagation(); e.preventDefault(); fn(cards, p); };
     b.onpointerdown = e => e.stopPropagation();
     b.oncontextmenu = e => { e.stopPropagation(); e.preventDefault(); };
     box.appendChild(b);
   }
   d.appendChild(box);
 }
-function renderPile(t, p, zn, cards) {
+function renderPile(t, p, zn, cards, tip) {
   // v2.3.1：卡组/墓地只有 130×170（= 一个场地格子），DOM 结构不变，改由 style.css 里
-  // `.pile[data-zone="deck|trash"]` 那组规则把卡图收到 84×118 居中（top:20）、快捷条压成 10px 四小键贴底；
+  // `.pile[data-zone="deck|trash|exile|tapped"]` 那组规则把卡图收到 84×118 居中（top:20）、快捷条压成 10px 四小键贴底；
   // 标签行（top:2，左标签 ~36px / 右张数 ~14px）在 130 宽里仍放得下，故未改成纵向堆叠。
+  // v2.4：exile / tapped 也收窄到 130，一并走同一套排版（tapped 由本函数渲染，见 renderTable）。
+  // 第 5 参 tip = 可选的区名悬浮提示（目前只有横置区用），一律走 title 属性注入，不经 innerHTML。
   const [x,y,w,h] = ZR[p][zn];
   const d = document.createElement('div');
-  d.className='zone pile'; d.dataset.zone=zn; d.dataset.seat=p;
+  // tapped-zone：横置区的空态说明需要换行（style.css 有对应规则），收窄后这句长文案必须能折行
+  d.className = 'zone pile' + (zn==='tapped' ? ' tapped-zone' : '');
+  d.dataset.zone=zn; d.dataset.seat=p;
   d.style.cssText=`left:${x}px;top:${y}px;width:${w}px;height:${h}px`;
   d.innerHTML = `<span class="zlabel">${ZNAME[zn]}${p==='2'?' ↑':' ↓'}</span><span class="zcount">${cards.length}</span>`;
+  if (tip) {
+    const lb = d.querySelector('.zlabel');
+    if (lb) lb.title = tip;                        // title 用 property 赋值，天然不走 HTML 解析
+  }
   if (cards.length) {
     const top = cards[0];
     const im = document.createElement('img');
-    const showFace = (zn==='trash'||zn==='exile') && top.c;
+    // tapped 是公开区（服务端保证 f=true），必须看正面；否则横置的卡在 130 宽里只剩一张牌背
+    const showFace = (zn==='trash'||zn==='exile'||zn==='tapped') && top.c;
     im.src = showFace ? img(top.c) : back;
-    im.draggable=false; d.appendChild(im);
+    im.draggable=false;
+    // 横置区：保留 v1.6 以来的「可拖回场地/墓地 + 右键菜单」能力。renderPile 的其它堆只有顶张静态图，
+    // 但横置区的卡是真卡、必须拿得出来 —— 130 宽下只画顶张是排版需要，交互不能一起砍掉。
+    // 其余张数靠底部的「列表」快捷键（PILE_ACTIONS.tapped）逐张取用，不会出现「看不见也点不到」的卡。
+    if (zn==='tapped') {
+      im.className = 'cardimg';                   // 沿用卡片类名：cursor:grab / 选中描边等语义一致
+      // ⚠️ 必须写内联 left/top：attachDrag 的 pointermove 用 parseFloat(el.style.left) 累加位移，
+      // 位置全靠 CSS（left:calc(50% - 42px)）时读出来是 ''，累加结果 NaN → 一拖就跳到屏幕外。
+      // 取值与 style.css 那组规则完全一致（130 宽 → 23 = (130-84)/2，top 20）。
+      im.style.left = ((w - CW) / 2) + 'px';
+      im.style.top = '20px';
+      im.dataset.cardid = top.i;
+      if (top.c) im.dataset.cid = top.c;          // extras.js 的悬浮预览靠 dataset.cid
+      if (isMine(p)) attachDrag(im, [top.i], top, 'tapped');
+      im.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); tappedCardMenu(p, top); };
+    }
+    d.appendChild(im);
+  }
+  // 横置区空态提示：文案写清「与已行动无关」，并允许折行（130 宽竖着放得下 3~4 行）
+  if (zn==='tapped' && !cards.length) {
+    const e0 = document.createElement('span');
+    e0.className = 'slot-empty';
+    e0.textContent = '卡效横放暂存区（与「已行动」无关）';
+    e0.title = TAPPED_TIP;
+    d.appendChild(e0);
   }
   renderPileActions(d, p, zn, cards);
   // 命中快捷条按钮时不拉开区菜单（按钮自己会 stopPropagation，这里再挡一次防冒泡顺序差异）
@@ -970,7 +1019,8 @@ function renderHand(t, p, cards) {
     if (mode==='fan') { const off = i - (cards.length-1)/2; rot = off*3; top = baseY - Math.abs(off)*3; }
     im.style.cssText = `width:${CW}px;height:${CH}px;left:${left}px;top:${top}px`;
     if (rot) im.style.transform = `rotate(${rot}deg)`;
-    if (mine) { im.dataset.cid=c.c; im.dataset.cardid=c.i; attachDrag(im, [c.i]); }
+    // 第 4 参 = 来源区：手牌落位后要按契约补幻影 / 落到宣言区槽时是付费（docs/17 §4.5）
+    if (mine) { im.dataset.cid=c.c; im.dataset.cardid=c.i; attachDrag(im, [c.i], null, 'hand'); }
     d.appendChild(im);
     if (c.m && typeof c.m === 'object') addMarkerBadges(d, left, top, c.m, CW);
   });
@@ -999,7 +1049,7 @@ function drawFieldCard(d, p, c, left, top, w, h, z, cls) {
   if (c.r) im.style.transform = 'rotate(90deg)';
   im.dataset.cardid = c.i;
   // 自己的卡：attachDrag 内部顺带处理选中（两个 onpointerdown 会互相覆盖，只能留一个）
-  if (mine) attachDrag(im, [c.i], c);
+  if (mine) attachDrag(im, [c.i], c, 'field');
   else im.onpointerdown = e => { if (e.button===0 && !drag) { selected.clear(); selected.add(c.i); } };
   im.oncontextmenu = e => { e.preventDefault(); fieldCardMenu(p, c); };
   d.appendChild(im);
@@ -1077,53 +1127,60 @@ function renderField(t, p, cards) {
   for (const c of loose) drawFieldCard(d, p, c, c.x - CW/2, (c.y||0) - CH/2, CW, CH, 3, '');
   t.appendChild(d);
 }
-function renderTapped(t, p, cards) {
-  const [x,y,w,h] = ZR[p].tapped;
-  const d = document.createElement('div');
-  d.className='zone tapped-zone'; d.dataset.zone='tapped'; d.dataset.seat=p;
-  d.style.cssText=`left:${x}px;top:${y}px;width:${w}px;height:${h}px`;
-  // 区名/提示必须写清「与已行动无关」：玩家最容易犯的错就是「角色横着 = 已行动」，而这块区只是卡效横放暂存
-  const ztip = '横置区（卡效横置暂存）：卡被卡效「横に置く」时放在这里，与「已行动」状态无关'
-    + '（规则 144-145 vs 499-506）；不占格位，也没有唤醒';
-  d.innerHTML = `<span class="zlabel" title="${esc(ztip)}">${ZNAME.tapped}${p==='2'?' ↑':' ↓'}</span><span class="zcount">${cards.length}</span>`;
-  if (!cards.length) {
-    const e = document.createElement('span');
-    e.className = 'slot-empty'; e.textContent = '卡效横放暂存区（与「已行动」无关 · 规则 144-145 vs 499-506）';
-    e.title = ztip;
-    d.appendChild(e);
+// v2.4（docs/17 §4.2）：renderTapped 已删除 —— 横置区收窄成 130×170 后与 deck/trash 同排版，
+// 由 renderPile(t, p, 'tapped', cards, TAPPED_TIP) 统一渲染（那句「与已行动无关」的文案随之搬进 TAPPED_TIP）。
+// 卡片本身的拖拽 / 右键菜单在 renderPile 内对 zn==='tapped' 单独补回，能力没有丢。
+
+/* ── 宣言区（decl.js 渲染后的交互接线）── */
+// 渲染归 decl.js，这里只接线三件事：槽右键菜单、费用卡拖出、双击看列表（双击在 bindZoneDblClick 里按坐标命中）。
+// 为什么菜单留在这里而不是 decl.js：modal() / showList() / op() 都在本文件，另造一套会出现第二个浮层与第二套转义面。
+function bindDeclZone(d, p, cards) {
+  if (!d) return;
+  // 槽右键：确认支付 / 移除幻影 / 查看该条费用卡（仅「有内容的槽」才弹，空格右键不做事）
+  d.oncontextmenu = e => {
+    e.preventDefault();
+    const tp = toTable(e);
+    const h = window.LyceeDecl?.hitTest?.(tp.x, tp.y);
+    if (!h || h.seat !== p || !h.seq) return;
+    declSlotMenu(p, h.seq, cards);
+  };
+  // 费用卡是**真卡**：允许拖回手牌 / 墓地 / 场地（服务端 move 出 decl 时会清掉 dq/g/ref，docs/17 §3.5）。
+  // 幻影卡 pointer-events:none（decl.js 里写死），所以这里只会选到 .decl-cost。
+  if (!isMine(p)) return;
+  for (const im of d.querySelectorAll('.decl-cost[data-cardid]')) {
+    const id = Number(im.dataset.cardid);
+    if (!Number.isFinite(id)) continue;
+    attachDrag(im, [id], null, 'decl');
   }
-  const n = cards.length, cw = 58, chh = 80;        // 横置区用小图，一行能放下 5 张以上
-  // 旋转 90° 后视觉宽度取 chh：5 张内等距 88，再多则逐步重叠
-  const step = n > 1 ? Math.min(88, Math.max(16, (w - 12 - chh)/(n - 1))) : 0;
-  const baseY = (h - chh)/2;
-  cards.forEach((c, i) => {
-    const left = 6 + i*step, top = baseY;
-    const im = document.createElement('img');
-    im.src = (c.f && c.c) ? img(c.c) : back;        // 横置区是公开区，服务端保证 f=true
-    im.className = 'cardimg rotated' + (selected.has(c.i)?' sel':'');
-    im.style.cssText = `width:${cw}px;height:${chh}px;left:${left}px;top:${top}px;transform:rotate(90deg)`;
-    im.dataset.cardid = c.i;
-    // 横置区是公开区，直接把卡号挂上去：extras.js 的悬浮预览不必改 zones 遍历也能认出来
-    if (c.c) im.dataset.cid = c.c;
-    if (isMine(p)) attachDrag(im, [c.i], c);        // 可拖回场地 / 拖去墓地
-    im.oncontextmenu = e => { e.preventDefault(); tappedCardMenu(p, c); };
-    d.appendChild(im);
-    // 横置区里的卡一律只有「横置」这一个语义（v1.6，docs/13 §3.2）：
-    // 它不写 fromSlot、不进 997 唤醒名单、不占格位，所以**不再有**「已G/已H」这种来源格角标。
-    // 为什么删：v1.2~v1.5 把「已行动」状态借住在这块区里，才需要来源格角标；现在已行动＝field 上 r=1，
-    // 两种卡各有自己的角标（field 用 .badge-done，这里用 .badge-sideways），再留着来源格角标只会误导。
-    const b = document.createElement('span');
-    b.className = 'fromslot-badge badge-sideways';
-    b.textContent = '横置';
-    b.title = '横置（规则 144-145）：只是被横着摆放（多为卡效「横に置く」造成），'
-      + '与「已行动」状态无关（499-506），没有来源格、也不能唤醒';
-    // right:auto 是必须的：.badge-done/.badge-sideways 在 CSS 里写了 right:2px，
-    // 与这里的 inline left 同时生效 + width:auto → 盒子被拉伸成整行宽（实测 390px / 326px）。
-    b.style.cssText = `left:${left - (chh-cw)/2}px;top:${top + (chh-cw)/2 - 14}px;right:auto`;
-    d.appendChild(b);
-    if (c.m && typeof c.m === 'object') addMarkerBadges(d, left, top, c.m, cw);
+}
+function declSlotMenu(p, seq, cards) {
+  const all = (cards || []).filter(c => Number(c.dq) === Number(seq));
+  const costs = all.filter(c => c.g !== 1);          // 真卡（费用卡）
+  const phantoms = all.filter(c => c.g === 1);       // 幻影（g=1，不是真卡）
+  const paid = phantoms.some(c => c.pd === 1);
+  modal(`<h3>宣言区 · 第 ${seq} 条连锁（费用 ${costs.length} 张${paid?' · 已支付':''}）</h3>`, b => {
+    let n = 0;                       // 已挂的菜单项数：b.children 里还有那个 <h3>，不能拿它判「有没有菜单项」
+    const mk = (label, fn, tip) => {
+      const x = document.createElement('button');
+      x.className = 'mitem'; x.textContent = label;
+      if (tip) x.title = tip;
+      x.onclick = () => { closeModal(); fn(); };
+      b.appendChild(x); n++;
+    };
+    // 官方 0603 步骤 3 / 1160：支付本应在宣言成立时立即处理；本作把粒度延后到玩家点确认（docs/17 §5）
+    if (isMine(p)) {
+      if (costs.length && !paid) mk('确认支付（→ 墓地）', () => op({op:'declPay', seq}),
+        '该 seq 下所有费用卡移入墓地，幻影保留并标记「已支付」（规则 1168：宣言失败费用也不退）');
+      if (phantoms.length) mk('移除幻影', () => op({op:'declClear', seq}),
+        '删除该条连锁的幻影；若有未支付费用卡，一并送入墓地（规则 1168：已付费用不退）');
+    }
+    if (costs.length) mk('查看该条费用卡…', () => showList(costs));
+    if (!n) {
+      const e = document.createElement('div');
+      e.className = 'hint'; e.textContent = '（对方宣言：只能查看）';
+      b.appendChild(e);
+    }
   });
-  t.appendChild(d);
 }
 function renderToken(t, tk) {
   const d = document.createElement('div');
@@ -1146,14 +1203,16 @@ function zoneAt(x,y) {
   }
   return null;
 }
-function attachDrag(el, ids, fc) {
+// src = 拖拽**来源区**（'hand' / 'field' / 'tapped' / 'decl' / undefined=未知）。
+// 只有它能让落点分流知道「手牌 → 场上/墓地」要不要顺带补一张幻影，以及「手牌 → 宣言区槽」是不是付费。
+function attachDrag(el, ids, fc, src) {
   el.onpointerdown = e => {
     if (drag || e.button!==0) return;
     // 选中与拖拽同源：同一个元素只能挂一个 onpointerdown，挂两个会互相覆盖（场地卡曾因此拖不动）
     if (fc && !e.ctrlKey) { selected.clear(); selected.add(fc.i); }
     e.preventDefault(); el.setPointerCapture(e.pointerId);
     const st = toTable(e);
-    drag = { ids, el, sx:st.x, sy:st.y, ox:st.x, oy:st.y, fc, moved:false };
+    drag = { ids, el, sx:st.x, sy:st.y, ox:st.x, oy:st.y, fc, src, moved:false };
   };
   el.onpointermove = e => {
     if (!drag || drag.el!==el) return;
@@ -1172,19 +1231,38 @@ function attachDrag(el, ids, fc) {
     const d = drag; drag = null;
     if (!d.moved) return;         // click, not drag
     const st = toTable(e);
-    // 三路分流，顺序不能颠倒：格位 ⊂ 场地容器矩形，先判格位才不会把落点退化成容器空白
+    // ① 宣言区槽（v2.4，docs/17 §4.5）：手牌 → 某条连锁 = 付费（declCost）。先于格位判定：
+    //    宣言区在 x330..980，和场地（x1010..）不重叠，但它整块都在 zoneAt 的命中表里，
+    //    若不先拦截，落到槽上会退化成一次必然被服务端拒绝的 move{zone:'decl'}。
+    const dh = window.LyceeDecl?.hitTest?.(st.x, st.y);
+    if (dh) {
+      // 只能往**自己的**宣言区付费（连锁号是双方共用的一条串，但费用只能由本方手牌出）
+      if (dh.seq && d.src === 'hand' && dh.seat === mySeat()) op({op:'declCost', seq:dh.seq, ids:d.ids});
+      return;                     // 非手牌来源（或空格 / 对方区）一律吞掉，不落到下面的 move 分支
+    }
+    // ② 三路分流，顺序不能颠倒：格位 ⊂ 场地容器矩形，先判格位才不会把落点退化成容器空白
     const hit = slotAt(st.x, st.y);
     if (hit) {
       // 只报格位：host 由服务端反查写入，前端不许自选（契约 §7.0）
-      op({op:'move', ids:d.ids, zone:'field', dstSeat:hit.seat, slot:hit.slot});
+      const r = op({op:'move', ids:d.ids, zone:'field', dstSeat:hit.seat, slot:hit.slot});
+      if (d.src === 'hand') autoPhantom(r, d.ids);       // 手牌 → 场上：落位成功后补幻影
       return;
     }
     const z = zoneAt(st.x, st.y);
     if (!z) return;
-    if (z.zone==='tapped') op({op:'move', ids:d.ids, zone:'tapped', dstSeat:z.seat});
-    else if (z.zone==='field') op({op:'move', ids:d.ids, zone:'field', dstSeat:z.seat});   // 容器空白 → 服务端自动补空
-    else op({op:'move', ids:d.ids, zone:z.zone, dstSeat:z.seat});
+    let r;
+    if (z.zone==='tapped') r = op({op:'move', ids:d.ids, zone:'tapped', dstSeat:z.seat});
+    else if (z.zone==='field') r = op({op:'move', ids:d.ids, zone:'field', dstSeat:z.seat});   // 容器空白 → 服务端自动补空
+    else r = op({op:'move', ids:d.ids, zone:z.zone, dstSeat:z.seat});
+    // 手牌 → 墓地 = 「事件/弃牌落墓」，按契约也补一张幻影（其它组合一律不补：docs/17 §4.5 的 ⚠️）
+    if (d.src === 'hand' && (z.zone==='field' || z.zone==='trash')) autoPhantom(r, d.ids);
   };
+}
+// 落位成功后自动生成幻影（docs/17 §4.5）：服务端按 ref 去重，重复调用安全；
+// op() 失败时返回 null —— 此时**不发** declAdd，否则会为一次没成的搬运凭空造出幻影。
+function autoPhantom(p, ids) {
+  if (!p || typeof p.then !== 'function') return;
+  p.then(j => { if (!j) return; for (const id of ids) op({op:'declAdd', id}); });
 }
 window.addEventListener('pointermove', e => { if (drag?.moved) e.preventDefault(); }, {passive:false});
 
@@ -1214,6 +1292,24 @@ function bindModalDismiss() {
     if (e.key !== 'Escape' || m.hidden) return;
     e.preventDefault();
     closeModal();
+  });
+}
+// 横置区「逐张取用」入口（v2.4）：130 宽只画得下顶张，其余卡不能因此失去入口 ——
+// 点区上的「列表」快捷键 → 逐张打开该卡自己的菜单（搬运 / 标记 / 公开）。
+// 与 showList 的区别：showList 是**只读**的整区列表，这里每一项都可以继续操作。
+function tappedListMenu(p, cards) {
+  if (!cards || !cards.length) return;
+  modal(`<h3>横置区（${cards.length} 张）— 点一张查看操作</h3>
+    <div class="rowwrap" style="max-height:50vh;overflow:auto"></div>`, b => {
+    const w = b.querySelector('.rowwrap');
+    for (const c of cards) {
+      const dd = document.createElement('div');
+      dd.className = 'peekcard'; dd.style.cursor = 'pointer';
+      // 卡名来自服务端状态 -> 一律 esc()（SEC-1 存储型 XSS）
+      dd.innerHTML = `<img src="${c.c?img(c.c):back}" onerror="this.src='${back}'"><div>${c.c?esc(cname(c.c)):'??'}</div>`;
+      dd.onclick = () => { closeModal(); tappedCardMenu(p, c); };
+      w.appendChild(dd);
+    }
   });
 }
 function pileMenu(p, zn, cards) {
@@ -1251,6 +1347,25 @@ function showList(cards) {
       d.innerHTML=`<img src="${c.c?img(c.c):back}" onerror="this.src='${back}'"><div>${c.c?esc(cname(c.c)):'??'}</div>`;
       w.appendChild(d);
     }
+  });
+}
+// v2.4（docs/17 §4.3）：双击区矩形 → 列表浮层（复用 showList，不新写浮层）。
+// 为什么挂在 document 上按**坐标**命中，而不是给区容器绑 ondblclick：
+//   卡组/墓地/除外/横置的单击（onpointerdown）会立刻弹菜单，把 #modal 遮罩铺满全屏；
+//   第二次点击的 target 于是变成遮罩，原生 dblclick 的 target 退化成 body —— 绑在区容器上永远收不到。
+//   坐标命中（zoneAt）不受 target 影响，且**不动**任何既有的 onpointerdown（单击菜单语义原样保留）。
+// deck **不做**：卡组有私有的「查看卡组顶 5 张」（op:'see'），不能让人随手翻。
+const DBL_LIST_ZONES = { trash:1, exile:1, tapped:1, decl:1 };
+function bindZoneDblClick() {
+  document.addEventListener('dblclick', e => {
+    if (!S || !S.zones) return;
+    // 浮层内部的双击（连点菜单按钮等）不算「双击区」；这些容器的坐标也可能恰好压在桌面上
+    if (e.target && e.target.closest &&
+        e.target.closest('#modalBox, #peekPanel, #creatorOverlay, #authOverlay, #deckLibOverlay, #jankenPanel')) return;
+    const tp = toTable(e);
+    const z = zoneAt(tp.x, tp.y);
+    if (!z || !DBL_LIST_ZONES[z.zone]) return;
+    showList(S.zones[z.seat][z.zone] || []);
   });
 }
 function showPeek(title, list, zone, from) {
@@ -1646,6 +1761,7 @@ function init() {
     arrBtn.textContent = '手牌:' + (localStorage.getItem('lycee_hand_arrange') === 'overlap' ? '重叠' : '扇形');
     $('#table').onclick = null;
     bindModalDismiss();                    // 遮罩点击 / Escape 一次性绑定（docs/15 §3）
+    bindZoneDblClick();                    // 双击 trash/exile/tapped/decl 看列表（docs/17 §4.3）
     applyLogPanel();                      // 恢复上次的日志展开状态（默认展开）
     // M7：URL 观战链接自动进桌 / 上次会话重连提示
     resumeSession();

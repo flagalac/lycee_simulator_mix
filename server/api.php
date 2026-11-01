@@ -21,8 +21,13 @@ require_once __DIR__ . '/store.php';
 // ⚠️ 反向操作（从常量里删元素）比加元素更危险：加漏一处只是静默失效，删漏一处会让老前端仍在发的
 // zone:'side' 走进「判非法直接 break」的分支 —— 卡既不移动也不报错，玩家只看到 UI 卡住。
 // 所以 move / shuffle 都留了显式兜底（收编为 trash + 写日志），保证卡永远有明确去向。
-const ZONES = ['deck', 'hand', 'trash', 'exile', 'field'];
+// v2.4（docs/17 §3.1）：第 8 区「宣言区」decl。**必须进 ZONES，不许像 TAPPED 那样外挂** ——
+// newZones() / sanitize() / move 的搜卡循环都是 foreach (ZONES)，加进来即自动覆盖三处；
+// 外挂就得在 8 个遍历点各补一次，漏一处就是静默失效（v0.9 的老账，docs/16 §8）。
+const ZONES = ['deck', 'hand', 'trash', 'exile', 'field', 'decl'];
 // 私密区：对非本人一律隐藏卡号，与 f 无关（draw 后手牌 f=true，但对手仍不可见）
+// decl 不在此列：宣言区是**公开区**（双方都要能看见对面对应了什么），
+// 幻影只是「本体在场/在墓」的视觉锚点，本身不含任何隐藏信息。
 const PRIVATE_ZONES = ['deck', 'hand'];
 // 第 7 区「横置区」（键名仍叫 tapped，改键名会让所有老房间与历史快照同时失效，docs/13 §3.2）：
 // 它是卡效「横に置く」的**暂存区** —— 任何 layer 的卡都能进，r 恒为 1，不写 fromSlot，
@@ -465,6 +470,9 @@ function relayItems(array &$r, string $seat, string $dstSeat, int $hostId, strin
 function migrateZones(array &$r): void {
     foreach (['1', '2'] as $p) {
         if (!isset($r['zones'][$p]) || !is_array($r['zones'][$p])) { $r['zones'][$p] = newZones(); continue; }
+        // ⚠️ v2.4：下面这条循环就是「老房间没有 decl 键」的**唯一**补齐点（decl 已并入 ZONES）。
+        // 不要再单独写一遍 `zones[p]['decl'] ?? []`：两处补键迟早不同步，而且真正会 Notice 的是**读**，
+        // 读一律写 `?? []`（declAdd/declCost/declPay/declClear 全部如此），只有**写**才依赖这个键存在。
         foreach (array_merge(ZONES, [TAPPED]) as $zn)
             if (!isset($r['zones'][$p][$zn]) || !is_array($r['zones'][$p][$zn])) $r['zones'][$p][$zn] = [];
     }
@@ -682,6 +690,21 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 continue;
             }
         }
+        // v2.4 宣言区：declPay 的拒绝必须在**压快照之前**分流（理由同 rotate / wakeup / pay / warmup）——
+        // 「没有待付费用」时若照样把 rev 顶上去，撤销栈里就多一帧什么都没变的快照：
+        // 玩家看到的却是「点了确认支付、画面没动、还凭空多了一步可撤销」。
+        if ($t === 'declPay') {
+            $paySeq = (int)($op['seq'] ?? 0);
+            $hasCost = false;
+            // 只认**自己** decl 里、同 dq、且**没有 g**（= 不是幻影）的卡。幻影带 pd 也不影响本判断：
+            // 判的是「有没有还能付的钱」，不是「这条宣言有没有被付过」。
+            foreach (($r['zones'][$seat]['decl'] ?? []) as $c)
+                if ((int)($c['dq'] ?? 0) === $paySeq && !isset($c['g'])) { $hasCost = true; break; }
+            if (!$hasCost) {
+                $secret['warn'][] = ['op' => 'declPay', 'ids' => [], 'msg' => '该宣言没有待付费用'];
+                continue;                            // rev 不变、不压快照
+            }
+        }
         // 每个非 undo op 执行前：操作序号 +1，并压入快照（深拷贝，≤20）
         if ($t !== 'undo') {
             if (!isset($r['hist'])) $r['hist'] = ['1' => [], '2' => []];
@@ -753,6 +776,12 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $ids = $op['ids'] ?? [];
                 if (!is_array($ids)) break;
                 $dst = $op['zone'] ?? ''; $where = $op['where'] ?? 'top';
+                // v2.4（docs/17 §3.5-①）：**dst === 'decl' 一律拒绝**。
+                // decl 里的卡必须带连锁号 dq（幻影还得带 g/ref），而 move 是「无校验手动搬运」——
+                // 由它送进去的卡是没有 dq 的孤儿条目：前端按 dq 分组时直接漏掉，
+                // 表现为「卡拖进了宣言区但那儿什么都没有」，且 undo 也救不回来（快照里已经带着它）。
+                // 进 decl 只有两条路：declCost（付费用卡）/ declAdd（造幻影）。
+                if ($dst === 'decl') break;
                 // D1 兜底：老前端仍在发 zone:'side'。side 已从 ZONES 里摘掉，若跟着一起判非法 break，
                 // 卡就会「既不移动也不报错」地留在原区 —— 正是 v0.9 静默失效的翻版，玩家只会以为 UI 卡了。
                 // 显式收编为 trash（沿用本文件「规则不满足 → 破棄而非拒绝」的既有约定）并写日志，卡一定有明确去向。
@@ -770,11 +799,29 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     // 只在**自己座位**的区域内查找：跨座位搜卡会让对手偷走我方手牌/卡组顶并直接读到卡号。
                     // ⚠️ 必须带上 TAPPED：漏了这一步，横置区的卡永远移不出来（解除横置静默失效）
                     $found = null;
+                    // v2.4（docs/17 §3.5-③）：**幻影不可搬运**。
+                    // 必须先「探测」再删：旧写法 removeCard 直接取出，随后那句 unset(g) 会把幻影洗成一张真卡 ——
+                    // 而本体还躺在 field/trash 里，一拖就凭空复制一张（比静默失效更糟：它悄悄破坏卡数守恒）。
+                    // 幻影只允许由 declPay / declClear 收掉，move 一律不认。
                     foreach (array_merge(ZONES, [TAPPED]) as $zn) {
-                        if (($c = removeCard($r, $seat, $zn, (int)$cid)) !== null) { $found = $c; break; }
+                        $probe = null;
+                        foreach (($r['zones'][$seat][$zn] ?? []) as $c)
+                            if ((int)($c['i'] ?? 0) === (int)$cid) { $probe = $c; break; }
+                        if ($probe === null) continue;
+                        if (isset($probe['g'])) break;   // 命中幻影：放弃这张，不产生任何副作用
+                        $found = removeCard($r, $seat, $zn, (int)$cid);
+                        break;
                     }
-                    if (!$found) continue; // 不存在/属对手：静默跳过（与 stack/marker 语义一致）
+                    if (!$found) continue; // 不存在/属对手/是幻影：静默跳过（与 stack/marker 语义一致）
                     $cidI = (int)$found['i'];
+                    // v2.4（docs/17 §3.5-②）：从宣言区搬出来的卡必须**脱掉宣言字段**。
+                    // 费用卡带着 dq 回到手牌后，下一次 declCost 用的是新的 seq，可卡上还挂着旧编号 ——
+                    // 前端按 dq 分组、日志按 dq 打印，玩家会看到「手牌里这张卡已经属于第 3 条连锁」的鬼数据；
+                    // 若它再被搬回 decl，编号就直接串了。g/ref/pd 一并清：它们是幻影专有字段，
+                    // 跟着真卡走会把「这张是真卡还是幻影」这件事弄乱。
+                    // 无条件清（而不是只在来源是 decl 时清）：老快照 / 异常路径里也可能残留这几个键，
+                    // 顺手洗掉比事后按 dq 串号去排查便宜得多。
+                    unset($found['dq'], $found['g'], $found['ref'], $found['pd']);
                     // 已落过场的卡以持久化 layer 为准；缺 layer 的旧数据/普通牌堆卡再按卡号推导，
                     // 因而旧角色仍会被当成角色处理，而 IT/AR/EV 不会被误当角色。
                     $layer = sstr($found['layer'] ?? '');
@@ -901,7 +948,12 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     // 横置区的卡**照转**：那里本来就是横着放的暂存区，取反只是把它立起来，无规则后果。
                     foreach (array_merge(ZONES, [TAPPED]) as $zn) {
                         foreach ($r['zones'][$seat][$zn] as $k => $c)
-                            if ($c['i'] === (int)$cid) $r['zones'][$seat][$zn][$k]['r'] = ($c['r'] ? 0 : 1);
+                            // v2.4：幻影没有 r（它不是角色、也不该被当成已行动），必须跳过 ——
+                            // 否则对幻影发一次 rotate 就是一条 Undefined array key "r" 的 Warning，
+                            // 而 PHP 的 Warning 会直接打进响应体，把 JSON 污染成非法格式（前端整屏白）。
+                            // ?? 0 顺带兜住老快照里缺 r 的卡（原先那行同样会 Warning，只是没人发到而已）。
+                            if ((int)($c['i'] ?? 0) === (int)$cid && !isset($c['g']))
+                                $r['zones'][$seat][$zn][$k]['r'] = (($c['r'] ?? 0) ? 0 : 1);
                     }
                 }
                 break;
@@ -1180,6 +1232,118 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     if (!in_array($cid, array_map('intval', $r['wakeup'][$seat]), true)) $r['wakeup'][$seat][] = $cid;
                     addLog($r, $seat, '唤醒：卡 ' . $cid . '（格 ' . $slot . '）恢复未行动（r 1 → 0）');
                 }
+                break;
+            }
+            /* ---------- v2.4 宣言区（docs/17 §3.2-3.4）----------
+               decl 区里两种卡共处，只靠字段区分（前端也按这个分）：
+                 幻影卡  {i:新id, c:卡号, g:1, ref:本体id, dq:连锁序号}   —— **不是真卡**，只做视觉锚点
+                 费用卡  {原卡字段…, dq:连锁序号}                          —— 真卡，从手牌临时停在 decl
+               ref 指回 field/trash 里那张本体（双击查看时跳转用）；本体怎么动都不影响幻影。
+               连锁号 dq **不落房间字段**，每次 declAdd 现算 max(全场 dq)+1：undo 压的是 zones 快照，
+               若 seq 单独存字段，撤销后编号会重复/跳号；现算天然自愈（docs/17 §3.3）。
+               ⚠️ 下面每个「把卡搬出 decl」的分支都必须先 unset dq/g/ref/pd —— 理由见 case 'move' 里那段。 */
+            case 'declAdd': {
+                $cid = (int)($op['id'] ?? 0);
+                if ($cid <= 0) break;
+                // 只在**自己**座位的 field / trash 里找本体：跨座位造幻影 = 替对手宣布一次宣言。
+                // 先 field 后 trash：同一 id 全局唯一（nextId 全房间单调），两区不可能同时命中，顺序只为日志可读性。
+                $src = null;
+                foreach (['field', 'trash'] as $zn) {
+                    foreach (($r['zones'][$seat][$zn] ?? []) as $c) {
+                        if ((int)($c['i'] ?? 0) === $cid) { $src = $c; break; }
+                    }
+                    if ($src !== null) break;
+                }
+                if ($src === null) break;   // 找不到 / 属对手 / 还在手牌：静默跳过（与 stack/marker 语义一致）
+                // 同一张本体只允许一个幻影。按 ref 去重（不是按卡号：同名卡是两张不同的本体），
+                // 且必须放在服务端 —— 前端「落位后补发 declAdd」一定会重发（拖拽 + 手工双击两条路径）。
+                $dup = false;
+                foreach (($r['zones'][$seat]['decl'] ?? []) as $c)
+                    if (isset($c['ref']) && (int)$c['ref'] === $cid) { $dup = true; break; }
+                if ($dup) break;            // 已有同 ref 幻影：静默跳过
+                // 现算连锁号，**跨两个座位取最大**：连锁是双方共用的一条串（docs/17 §4.4），不是各算各的
+                $maxDq = 0;
+                foreach (['1', '2'] as $p) foreach (($r['zones'][$p]['decl'] ?? []) as $c)
+                    $maxDq = max($maxDq, (int)($c['dq'] ?? 0));
+                $seq = $maxDq + 1;
+                $r['zones'][$seat]['decl'][] = [
+                    'i' => $r['nextId']++,      // 幻影要独立实例 id：sanitize / move / marker 都按 i 认卡
+                    'c' => sstr($src['c'] ?? ''),
+                    // ⚠️ f=1 不能省。hideCard() 的规则是「非私密区 + f 为真」才对对手公开卡号，
+                    // 而幻影没有 f 就会被当成盖伏卡：对手只看到一张牌背，根本不知道你宣言的是哪张 ——
+                    // 宣言区的全部意义（对手能对应、日志能对账）当场作废。本体已在 field/trash（公开区），
+                    // 卡号本来就不是秘密，这里只是把它照抄给对手看。
+                    'f' => 1,
+                    'g' => 1,                   // g=1 → 幻影（ghost）。**不给 r**：它不可转、不能当已行动
+                    'ref' => $cid,
+                    'dq' => $seq,
+                ];
+                addLog($r, $seat, '宣言 #' . $seq . '：' . sstr($src['c'] ?? ''));
+                break;
+            }
+            case 'declCost': {
+                $seq = (int)($op['seq'] ?? 0);
+                $ids = $op['ids'] ?? [];
+                if ($seq <= 0 || !is_array($ids)) break;
+                // seq 必须真实存在：任一座位上有同 dq 且带 g 的**幻影**才算「一次宣言」。
+                // 不存在的 seq 一律跳过 —— 否则费用卡会挂在一个没有对应宣言的孤儿编号上，
+                // 前端按 dq 分组时既进不了任何槽、也永远付不掉/清不掉（只能靠 move 硬拖出来）。
+                $hasSeq = false;
+                foreach (['1', '2'] as $p) {
+                    foreach (($r['zones'][$p]['decl'] ?? []) as $c)
+                        if ((int)($c['dq'] ?? 0) === $seq && isset($c['g'])) { $hasSeq = true; break; }
+                    if ($hasSeq) break;
+                }
+                if (!$hasSeq) break;
+                $n = 0;
+                foreach ($ids as $cid) {
+                    if (!is_scalar($cid)) continue;
+                    // 只从**自己**的手牌取：跨座位取卡等于拿对手的手牌当自己的费用（信息也顺带泄露）
+                    $card = removeCard($r, $seat, 'hand', (int)$cid);
+                    if ($card === null) continue;   // 不在自己手牌：静默跳过（该 id）
+                    // 真卡进 decl：只留 dq，脱掉一切幻影字段 —— g/ref/pd 若跟着进来，前端会把它画成幻影
+                    unset($card['g'], $card['ref'], $card['pd']);
+                    $card['dq'] = $seq;
+                    $card['f'] = true;              // 宣言区是公开区：费用卡对双方可见（盖着的手牌在这里要翻开）
+                    $r['zones'][$seat]['decl'][] = $card;
+                    $n++;
+                }
+                if ($n) addLog($r, $seat, '宣言 #' . $seq . ' 支付费用（' . $n . ' 张）');
+                break;
+            }
+            case 'declPay': {
+                $seq = (int)($op['seq'] ?? 0);
+                // 「有没有可付费用卡」已在上方前置分流里判过（没有就 secret.warn + continue，rev 不动）。
+                // 这里不再重复拒绝：分流点只有一个，重复判只会让两处条件慢慢长得不一样。
+                $keep = []; $paid = 0;
+                foreach (($r['zones'][$seat]['decl'] ?? []) as $c) {
+                    if ((int)($c['dq'] ?? 0) !== $seq) { $keep[] = $c; continue; }   // 别的连锁：原样留下
+                    if (isset($c['g'])) { $c['pd'] = 1; $keep[] = $c; continue; }    // 幻影保留，只标「这条已支付」
+                    // 费用卡是真卡：进墓地。⚠️ 必须先脱 dq —— trashCard 不认这个字段，
+                    // 留着它，卡下次被搬回手牌/再进 decl 就会带着上一条连锁的编号。
+                    unset($c['dq'], $c['g'], $c['ref'], $c['pd']);
+                    trashCard($r, $seat, $c);
+                    $paid++;
+                }
+                $r['zones'][$seat]['decl'] = $keep;
+                if ($paid) addLog($r, $seat, '宣言 #' . $seq . ' 支付：' . $paid . ' 张费用卡 → 墓地');
+                break;
+            }
+            case 'declClear': {
+                $seq = (int)($op['seq'] ?? 0);
+                $keep = []; $hit = false;
+                foreach (($r['zones'][$seat]['decl'] ?? []) as $c) {
+                    if ((int)($c['dq'] ?? 0) !== $seq) { $keep[] = $c; continue; }
+                    $hit = true;
+                    if (isset($c['g'])) continue;   // 幻影：直接删除（= 移除幻影）
+                    // 1168：宣言失败/被无效化，**已付费用不退** —— 同 seq 下残留的费用卡一并进墓地。
+                    // 与 declPay 一样先脱 dq，理由同上（卡要能干净地回到墓地）。
+                    unset($c['dq'], $c['g'], $c['ref'], $c['pd']);
+                    trashCard($r, $seat, $c);
+                }
+                $r['zones'][$seat]['decl'] = $keep;   // 没有命中时 $keep 与原数组全等，写回无害
+                if (!$hit) break;                   // seq 不存在：静默跳过（不写日志，也不留半截状态）
+                addLog($r, $seat, '宣言 #' . $seq . ' 已解决');
                 break;
             }
         }
