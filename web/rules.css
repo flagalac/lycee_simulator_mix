@@ -86,3 +86,21 @@
   pointer-events: none;
 }
 #ruleGeom[hidden] { display: none; }
+
+/* ══ T-007 · 位置指定只读提示（#rulePos，#ruleGeom 的兄弟，同属 #ruleBar）══
+   与 #ruleGeom 同口径：整排 pointer-events:none → title 是死代码，JS 只用 textContent
+   写可见文本，这里也不新增任何可点热点。
+   允许折行且不限高：确保「以裁定为准」这句不会被 ellipsis 截掉；顶栏变高由
+   rules.js 的 syncTopbarH() 实测写回 --tbH，此处不写死任何 top / 定位。
+   rules.css 在 style.css 之后加载；窄屏覆盖沿用 v3.1 的 #tbMain > #ruleBar 提权写法。 */
+#rulePos {
+  flex: 0 1 auto; min-width: 0; max-width: min(420px, 40vw);
+  font-size: 10px; font-weight: 400; color: var(--tx2);
+  white-space: normal; overflow-wrap: anywhere; line-height: 1.45;
+  padding: 2px 6px; border-left: 1px solid var(--line);
+  pointer-events: none;
+}
+#rulePos[hidden] { display: none; }
+@media (max-width:900px){
+  #tbMain > #ruleBar > #rulePos{max-width:min(240px,42vw);padding:2px 4px}
+}

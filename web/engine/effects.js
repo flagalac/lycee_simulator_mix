@@ -26,9 +26,21 @@
     var RE_ONCE_GAME = /[１1]ゲームに[１1]回/;
 
     // 位置指定原文片段，如 [○－○／○－○] / [●○●/○●○] / [○○○／－○－]
-    // 本轮只提取原文，不解释语义（契约 §6）
+    // posSpecs 仍只存原文片段，不解释语义（契约 §6 / E-01 依赖）。
     var RE_POS      = /\[[○●－／\/\s]+\]/g;
     var RE_POS_MARK = /[○●－]/;   // 排除纯空白的 [+]
+
+    // 位置记法「结构化解析」专用：全部顶层预编译，parse()/parsePosSpec() 内不复建 RegExp。
+    // 白名单只含 ○ ● － ／ / 与空白；[ ] 仅作片段定界符先剥除，残留即判未知字符。
+    var RE_POS_TRIM    = /^\s+|\s+$/g;
+    var RE_POS_ALLOWED = /^[○●－／\/\s]+$/;
+    var RE_POS_ROW_SEP = /[／\/]/;      // 行分隔符：全角 ／ 或半角 /
+    var RE_POS_WS      = /\s/g;         // 排版空白，剔除（不占格）
+    var RE_POS_MARKS   = /^[○●－]+$/;   // 每行去空白后只允许三种标记
+
+    // 语义层命名常量（Master 2026-11-06 裁决）：左段 = 前列、右段 = 后列；每段 3 格
+    var BAND_NAMES = ['front', 'back'];
+    var COL_NAMES  = ['left', 'center', 'right'];
 
     /* ---- keys 固定 8 个 tag，顺序即输出顺序 ---- */
     var KEY_DEFS = [
@@ -60,8 +72,96 @@
         rels: { col: false, adj: false, order: false },
         keys: [],
         once: { turn: false, game: false },
-        posSpecs: []
+        posSpecs: [],
+        posGrids: []
       };
+    }
+
+    /* ⚠️ 待确认：语义由 Master 2026-11-06 裁决；`●` 可出、`○` 不可出（Master 2026-11-06 修正）；
+     * 「哪一方的场地」仍待确认；`○` 与 `－` 是否需进一步区分仍待确认。
+     * （规则书全文原无该图形记法定义：658/673 指列 / オーダー基准，416 行「○－無限大」是数学符号。）
+     * 读法：以 ／ 或 / 分两段 → 左段 = 前列(front)，右段 = 后列(back)；
+     * 每段第 0/1/2 字符 = 左列(left) / 中列(center) / 右列(right)。
+     * ● = 可以出 → placeable；○ / － = 不能出 → forbidden；unknown 恒空（无未定义标记）。
+     * bands 仅在 2 段 × 3 列时 = ['front','back']；其它合法形状 bands=[]，
+     * 三组数组的 band/col 填 null、r/c 照填（不臆造列位）。
+     * 全库 9728 卡仅 5 张 / 3 种片段，均为 2 段 × 3 列。
+     * validCount / invalidCount 是纯语法计数（非 － 个数 / － 个数），与「可否出场」无关，
+     * 不改名、不改口径；语义一律看 placeable / forbidden。
+     * 边界：不映射 A~L 字母、不点亮桌面格子、不做任何规则判定、不输出 seat/slot。
+     * 非法输入（null / 非字符串 / 空串 / 行列数不等 / 无有效标记 / 未知字符）
+     * 一律返回 ok:false 的安全默认值，绝不抛异常；三个语义数组保持为空。
+     */
+    function parsePosSpec(raw) {
+      var res = {
+        raw: typeof raw === 'string' ? raw : '',
+        ok: false,
+        nRows: 0, nCols: 0,
+        rows: [], cells: [],
+        validCount: 0, invalidCount: 0,
+        bands: [], placeable: [], forbidden: [], unknown: []
+      };
+      if (typeof raw !== 'string' || raw.length === 0) return res;
+
+      var s = raw.replace(RE_POS_TRIM, '');
+      if (s.charAt(0) === '[' && s.charAt(s.length - 1) === ']') s = s.slice(1, -1);
+      if (!s || !RE_POS_ALLOWED.test(s)) return res;   // 空内容 / 含未知字符
+
+      var parts = s.split(RE_POS_ROW_SEP);
+      var rows = [], colCount = -1, i, j, line, rowChars;
+      for (i = 0; i < parts.length; i++) {
+        line = parts[i].replace(RE_POS_WS, '');
+        if (!RE_POS_MARKS.test(line)) return res;      // 空行 / 残留未知字符
+        rowChars = line.split('');
+        if (colCount === -1) colCount = rowChars.length;
+        else if (rowChars.length !== colCount) return res;   // 行数列数不等
+        rows.push(rowChars);
+      }
+      if (colCount <= 0) return res;                  // 无列
+
+      var cells = [], validCount = 0, invalidCount = 0, mark;
+      for (i = 0; i < rows.length; i++) {
+        for (j = 0; j < rows[i].length; j++) {
+          mark = rows[i][j];
+          cells.push({ r: i, c: j, mark: mark });   // ⚠️ 待确认：mark 保留原字符以区分 ○ 与 －
+          // 纯语法计数，与「可否出场」无关；语义一律看 placeable / forbidden（口径 v1 起不变）
+          if (mark === '○' || mark === '●') validCount++;
+          else if (mark === '－') invalidCount++;
+        }
+      }
+      if (validCount === 0) return res;               // 无有效标记
+
+      res.ok = true;
+      res.nRows = rows.length;
+      res.nCols = colCount;
+      res.rows = rows;
+      res.cells = cells;
+      res.validCount = validCount;
+      res.invalidCount = invalidCount;
+
+      // 语义层（Master 2026-11-06 裁决 + 同日修正）：● → placeable；○ / － → forbidden；unknown 恒 []。
+      // 仅「2 段 × 3 列」给 band=front/back、col=left/center/right；其它合法形状 bands 为空，
+      // 三组数组的 band/col 填 null、r/c 照填。cells 保持 v1 原样（未追加 band/col）。
+      var isGrid23 = (res.nRows === 2 && res.nCols === 3);
+      if (isGrid23) res.bands = BAND_NAMES.slice();
+      var placeable = [], forbidden = [], unknown = [], item, r, c, mk;
+      for (r = 0; r < rows.length; r++) {
+        for (c = 0; c < rows[r].length; c++) {
+          mk = rows[r][c];
+          item = {
+            band: isGrid23 ? BAND_NAMES[r] : null,
+            col:  isGrid23 ? COL_NAMES[c] : null,
+            r: r, c: c
+          };
+          if (mk === '●') placeable.push(item);
+          else if (mk === '○' || mk === '－') forbidden.push(item);
+          // 白名单已挡住其它字符，unknown 保持为空数组
+        }
+      }
+      res.placeable = placeable;
+      res.forbidden = forbidden;
+      res.unknown = unknown;
+      return res;
     }
 
     function parse(card) {
@@ -99,7 +199,10 @@
       var pm = text.match(RE_POS);
       if (pm) {
         for (i = 0; i < pm.length; i++) {
-          if (RE_POS_MARK.test(pm[i])) out.posSpecs.push(pm[i]);
+          if (RE_POS_MARK.test(pm[i])) {
+            out.posSpecs.push(pm[i]);
+            out.posGrids.push(parsePosSpec(pm[i]));   // 与 posSpecs 等长同序
+          }
         }
       }
 
@@ -110,7 +213,7 @@
       return parse(card).rels;
     }
 
-    return { parse: parse, relationsOf: relationsOf };
+    return { parse: parse, relationsOf: relationsOf, parsePosSpec: parsePosSpec };
   })();
 
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

@@ -161,6 +161,9 @@
       // docs/19 §9.6 遗留项：几何说明要「真正可见」。#ruleExpl / #ruleRel 整排 pointer-events:none，
       // 往它们身上写 title 是死代码（hover 永不触发），故另起一个兄弟节点用可见文本承载。
       '<span id="ruleGeom" class="rule-geom" hidden></span>' +
+      // T-007：位置指定只读提示。刻意做成 #ruleGeom 的**兄弟**（同属 #ruleBar），
+      // 与按卡解释共用一排 pointer-events:none，因此只用 textContent 写可见文本、绝不写 title。
+      '<span id="rulePos" class="rule-pos" hidden></span>' +
       '<button id="ruleSort" class="rule-btn" hidden>整理</button>';
     // 顶栏已分两层（docs/18 §2.3）：规则条属于对局常驻区，必须进 #tbMain 而不是 #topbar，
     // 否则会排在「⋯ 更多」下拉之后、被下拉的绝对定位盖住。
@@ -288,6 +291,9 @@
     updateTurnBar(S, seat, isPlayer);   // P1-A：回合・阶段面包屑（只认 S.turn，绝不猜）
     updateDeck(S, seat);
     updateAssist(S, seat);
+    // T-007：位置指定提示与「按卡解释」同刷新节奏（选中态已计入 stateKey 指纹）。
+    // 关开关 / 离桌不会走到这里（上面两个早退分支会 clearAll → clearRelations → posIndicator(null)）。
+    posIndicator(posSelected(S));
   }
 
   // 回合指示器：先攻来自 S.first（可靠）；当前回合尝试从日志识别，可手动切换（本地 UI）
@@ -608,6 +614,7 @@
     });
     relIndicator(null);
     explIndicator(null);       // P4：关开关 / 离开桌面时「此卡关心」也一并收起，不许残留
+    posIndicator(null);        // T-007：位置指定提示同属辅助层，一并收起（hidden + textContent 归零）
   }
 
   // 顶栏关系图例：只写「哪一类 + 几格」（表格里的 .slot-cell 是 pointer-events:none，
@@ -655,6 +662,125 @@
       // 既忠实于引擎结果，也不会与 #ruleExpl 的中文「同序列 / 相邻」关心项文案撞词。
       geo.textContent = '此格几何：\n' + lines.join(' ｜ ');
     }
+  }
+
+  // ══ T-007 · 位置指定结构化信息：只读软辅助提示（#rulePos）════════════════════
+  // 消费 LyceeEngine.effects.parse(card).posGrids（T-007；已包含契约 v2 / v3）。
+  // 语义由 Master 2026-11-06 裁决并同日修正：● 可出、○ 与 － 不可出；
+  // 只做「是什么」的解释：前列/后列 × 左中右 + 可否出场，仍不讲「哪一方场地」（⚠️ 待确认）。
+  // v1 基础设施（#rulePos 节点 / gating / 静默降级 / CSS）原样保留，仅文案按 v2 → v3 升级。
+  // 不做 seat/slot 映射、不做格位高亮、不做规则判定、不替玩家自动结算（AGENTS.md §0）。
+  // 规则书全文原无该图形记法定义（T-002 考古），语义以 Master 裁决为准。
+  // ⚠️ #ruleBar 这一排 pointer-events:none，往节点写 title 是死代码（hover 永不触发）：
+  //    一律用 textContent 写可见文本，U-E11 扫 body 文本节点也能直接看到。
+  // 位置指定是卡效文本的属性，与卡当前是否在场（有无格位）无关，故不套用
+  // selectedItems() 的 fieldRefOf 过滤 —— 那条是桌面关系高亮专用的，套上去会让
+  // 手牌里的位置指定卡永远不显示提示。出现条件仍与「按卡解释」一致：
+  // 同一 DOM 来源 .cardimg.sel，恰好选中 1 张。
+  function posSelected(S) {
+    const out = [];
+    const imgs = document.querySelectorAll('#table .cardimg.sel');
+    for (const im of imgs) {
+      const id = im.dataset && im.dataset.cardid; if (!id) continue;
+      const f = findCardObj(S, id); if (!f) continue;
+      out.push({ c: f.c, id });
+    }
+    return out;
+  }
+
+  // 引擎整块缺失 / effects 不在 / parse 不在 / T-005 尚未落盘（parsePosSpec 未导出）
+  // → 静默返回 []，绝不抛错、不 console.error，页面其余部分照常渲染。
+  function posGridsOf(item) {
+    const E = engine();
+    if (!E || !E.effects || typeof E.effects.parse !== 'function') return [];
+    if (typeof E.effects.parsePosSpec !== 'function') return [];
+    if (!item || !item.c || item.c.c == null) return [];        // 盖伏 / 无卡号
+    const cards = getCards();
+    const cd = cards ? cards[item.c.c] : null;
+    if (!cd) return [];
+    let pr = null;
+    try { pr = E.effects.parse(cd); } catch (e) { return []; }
+    const g = pr && pr.posGrids;
+    return Array.isArray(g) ? g : [];
+  }
+
+  // 契约 v2 / v3（Master 2026-11-06 裁决 + 同日修正；已包含契约 v2 / v3）：
+  //   ／ 或 / 分两段 → 左段 = 前列(front)、右段 = 后列(back)；每段第 0/1/2 字符 = 左 / 中 / 右列。
+  //   ● = 可以出 → placeable；○ 与 － = 不能出 → forbidden；unknown 恒 []（未知字符走 ok:false）。
+  // 「可出与否」只认引擎的 placeable / forbidden / unknown，UI 不自己判字符、不臆造列位；
+  // cells[].mark 仅提供原图形字符用于显示。仍不映射 A~L 字母、不讲「哪一方场地」（Master 未指定）、
+  // 不点亮格子、不阻断、不替玩家自动结算（AGENTS.md §0）。
+  // ⚠️ 不使用 validCount / invalidCount：那是纯语法计数，与「可否出场」无关（v3 明令）。
+  const BAND_ZH = { front: '前列', back: '后列' };
+  const COL_ZH  = { left: '左', center: '中', right: '右' };
+
+  // 单个网格 → v3 语义行；返回 '' = 无法解释（引擎未落语义字段 / 形状非 2×3 / 字段不全），
+  // 调用方退回「原图 + 具体格位以裁定为准」，绝不猜格位、绝不把 ● / ○ 判反。
+  function posSemanticLine(g) {
+    const cells = (g && Array.isArray(g.cells)) ? g.cells : [];
+    if (!cells.length) return '';
+    const hasSem = !!(g && (Array.isArray(g.placeable) || Array.isArray(g.forbidden) || Array.isArray(g.unknown)));
+    if (!hasSem) return '';                    // 静默降级：不抛错、不 console.error、不自己判字符
+    const kindOf = new Map(), bandOf = new Map(), colOf = new Map();
+    const put = (arr, kind) => {
+      for (const e of (arr || [])) {
+        if (!e || e.r == null || e.c == null) continue;
+        const k = Number(e.r) + '|' + Number(e.c);
+        kindOf.set(k, kind);
+        if (BAND_ZH[e.band]) bandOf.set(k, BAND_ZH[e.band]);
+        if (COL_ZH[e.col]) colOf.set(k, COL_ZH[e.col]);
+      }
+    };
+    put(g.placeable, '可出');
+    put(g.forbidden, '不可出');
+    put(g.unknown, '待确认');                 // v3 恒 []；防御性保留，绝不猜成可出 / 不可出
+    for (const cell of cells) {
+      if (!cell || typeof cell !== 'object') return '';
+      const k = Number(cell.r) + '|' + Number(cell.c);
+      // 任何一格缺 band/col/kind（非 2×3 形状时引擎把 band/col 填 null）→ 不臆造列位，整条退回降级文案
+      if (!kindOf.has(k) || !bandOf.has(k) || !colOf.has(k)) return '';
+    }
+    const bands = new Map();
+    for (const cell of cells) {
+      const r = Number(cell.r), c = Number(cell.c), k = r + '|' + c;
+      const mark = String(cell.mark == null ? '' : cell.mark);
+      const band = bandOf.get(k), col = colOf.get(k), kind = kindOf.get(k);
+      if (!bands.has(band)) bands.set(band, new Map());
+      bands.get(band).set(c, col + mark + kind);
+    }
+    const lines = [];
+    for (const [band, cols] of bands) {
+      lines.push(band + ' ' + Array.from(cols.keys()).sort((a, b) => a - b).map(c => cols.get(c)).join(' / '));
+    }
+    return lines.join('；');
+  }
+
+  function posText(grids) {
+    const parts = [];
+    for (const g of grids) {
+      if (!g || g.ok !== true) continue;
+      const raw = stripRuleNums(g.raw);
+      const sem = posSemanticLine(g);
+      // U-E11：玩家可见字符串一律不含「规则+数字」；stripRuleNums 再兜一层。
+      // 正常路径 = 带相对语义的只读提示（v3 例：位置指定：前列 左●可出 / …；后列 …）；
+      // 无法解释时退回原图 + 免责，保留 v1「以裁定为准」措辞，且不误报可出格数。
+      parts.push(sem || ((raw || '') + '（具体格位以裁定为准）'));
+    }
+    return parts.length ? stripRuleNums('位置指定：' + parts.join(' ｜ ')) : '';
+  }
+
+  // 出现条件：恰好选中 1 张、该卡 posGrids 非空且至少一项 ok===true。
+  // 多选 / 引擎缺失 → 此处收起；关总开关 / 离桌 → clearRelations() 里 posIndicator(null) 收起。
+  // 刻意不碰 #ruleExpl / #ruleGeom 的 textContent 语义（U-E04 / U-E09 依赖），
+  // 也不改 slotsRelated() 返回形状与桌面点亮逻辑。
+  function posIndicator(items) {
+    const el = $('#rulePos');
+    if (!el) return;
+    const one = (items && items.length === 1) ? items[0] : null;
+    const text = one ? posText(posGridsOf(one)) : '';
+    if (!text) { el.hidden = true; el.textContent = ''; return; }
+    el.hidden = false;
+    el.textContent = text;       // 可见文本，不是 title（整排 pointer-events:none）
   }
 
   // 在 #table 的某张卡容器（zone）上叠加角标；坐标与卡图一致（同属 zone，绝对定位）

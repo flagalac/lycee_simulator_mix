@@ -409,6 +409,264 @@ if (effects) {
       }
       return { ok: bad.length === 0, actual: bad.length ? J(bad) : '4/4 安全' };
     });
+
+  /* ═════ P · 位置记法结构化解析（T-005 实现 / T-006 冻结契约） ═════
+     冻结契约：effects.parsePosSpec(raw) -> {raw, ok, nRows, nCols, rows, cells, validCount, invalidCount}
+               effects.parse(card).posGrids 与 .posSpecs 等长同序，逐项 raw 严格相等。
+     三种实样取自 web/cards.json（CH-3229 / CH-4626 / CH-3228 系列），字符已核对码点：
+       ○=U+25CB  ●=U+25CF  －=U+FF0D  ／=U+FF0F  /=U+002F  [ ]=U+005B/005D
+     ⚠ 语义层（图形对应哪 6 格）无权威定义，本组只验语法层形状与计数，不做格位映射。 */
+  section('P · 位置记法解析 parsePosSpec / posGrids（T-006 冻结契约）');
+
+  const RAW_A = '[○－○／○－○]';   // CH-3229
+  const RAW_B = '[●○●/○●○]';     // CH-4626（半角 / 分隔符）
+  const RAW_C = '[○○○／－○－]';   // CH-3228 / 3228K / 3228B
+  const rowsEq = (a, b) => J(a) === J(b);
+
+  test('P-01', 'parsePosSpec([○－○／○－○]) → ok / 2×3 / rows 逐格 [[○,－,○],[○,－,○]] / valid4 invalid2',
+    'ok=true nRows=2 nCols=3 rows 双行 ○－○ valid=4 invalid=2',
+    () => {
+      const r = effects.parsePosSpec(RAW_A);
+      const exp = [['○', '－', '○'], ['○', '－', '○']];
+      const ok = !!(r && r.ok === true && r.nRows === 2 && r.nCols === 3
+        && Array.isArray(r.rows) && rowsEq(r.rows, exp)
+        && r.validCount === 4 && r.invalidCount === 2
+        && Array.isArray(r.cells));
+      return { ok, actual: J(r) };
+    });
+
+  /* P-02：T-006 建议表写 validCount=5，但按冻结契约 validCount = ○/● 个数，
+     实样 CH-4626 为 3●+3○=6 个有效标记、0 个 －（P-01/P-03 的 4+2=6 亦印证），
+     故正确值为 6；若 lead 另裁口径，复跑时改。详见交接回报「遗留风险」。 */
+  test('P-02', 'parsePosSpec([●○●/○●○]) → 半角 / 分隔符可解析、● 计入 validCount、invalid0',
+    '2×3 rows [[●,○,●],[○,●,○]] valid=6 invalid=0',
+    () => {
+      const r = effects.parsePosSpec(RAW_B);
+      const exp = [['●', '○', '●'], ['○', '●', '○']];
+      const ok = !!(r && r.ok === true && r.nRows === 2 && r.nCols === 3
+        && Array.isArray(r.rows) && rowsEq(r.rows, exp)
+        && r.validCount === 6 && r.invalidCount === 0
+        && Array.isArray(r.cells));
+      return { ok, actual: J(r) };
+    });
+
+  test('P-03', 'parsePosSpec([○○○／－○－]) → valid4 invalid2、rows[1]=[－,○,－]',
+    '2×3 rows [[○,○,○],[－,○,－]] valid=4 invalid=2',
+    () => {
+      const r = effects.parsePosSpec(RAW_C);
+      const exp = [['○', '○', '○'], ['－', '○', '－']];
+      const ok = !!(r && r.ok === true && r.nRows === 2 && r.nCols === 3
+        && Array.isArray(r.rows) && rowsEq(r.rows, exp)
+        && Array.isArray(r.rows[1]) && rowsEq(r.rows[1], ['－', '○', '－'])
+        && r.validCount === 4 && r.invalidCount === 2
+        && Array.isArray(r.cells));
+      return { ok, actual: J(r) };
+    });
+
+  /* P-04 / P-05 复用 E-01 已加载的 C / CIDS，不第二次 readFileSync 5MB cards.json。 */
+  test('P-04', 'parse(card).posGrids 与 posSpecs 等长同序、逐项 raw 严格相等（全量 9728 张）',
+    '等长同序且 raw 全等',
+    () => {
+      if (!C) return { ok: false, actual: 'web/cards.json 读不到' };
+      const bad = [];
+      let withSpec = 0;
+      for (const cid of CIDS) {
+        try {
+          const r = effects.parse(C[cid]);
+          const specs = r && Array.isArray(r.posSpecs) ? r.posSpecs : null;
+          const grids = r ? r.posGrids : undefined;
+          if (!specs) bad.push(cid + ': posSpecs 非数组');
+          else if (!Array.isArray(grids)) bad.push(cid + ': posGrids 非数组');
+          else if (grids.length !== specs.length) bad.push(cid + ': 长度 ' + grids.length + '≠' + specs.length);
+          else {
+            if (specs.length) withSpec++;
+            for (let i = 0; i < specs.length; i++) {
+              const g = grids[i];
+              if (!g || typeof g !== 'object') bad.push(cid + '#' + i + ': posGrids[i] 非对象');
+              else if (g.raw !== specs[i]) bad.push(cid + '#' + i + ': raw ' + J(g.raw) + '≠' + J(specs[i]));
+            }
+          }
+        } catch (e) { bad.push(cid + ': THROW ' + ((e && e.message) || e)); }
+        if (bad.length >= 5) break;
+      }
+      return { ok: bad.length === 0 && withSpec > 0, actual: bad.length ? J(bad.slice(0, 5)) : ('9728 张全通过 / 含位置记法 ' + withSpec + ' 张') };
+    });
+
+  test('P-05', '9728 张卡全量 parse() 不抛错、posGrids 恒为数组（复用 E-01 的 C/CIDS，不重读 5MB 文件）',
+    '9728 张全通',
+    () => {
+      if (!C) return { ok: false, actual: 'web/cards.json 读不到' };
+      const bad = [];
+      let n = 0;
+      for (const cid of CIDS) {
+        try {
+          const r = effects.parse(C[cid]);
+          if (!r || typeof r !== 'object') bad.push(cid + ': 返回非对象');
+          else if (!Array.isArray(r.posGrids)) bad.push(cid + ': posGrids 非数组');
+        } catch (e) { bad.push(cid + ': THROW ' + ((e && e.message) || e)); }
+        n++;
+        if (bad.length >= 5) break;
+      }
+      return { ok: bad.length === 0 && n === 9728 && CIDS.length === 9728, actual: bad.length ? J(bad.slice(0, 5)) : (n + ' 张全通') };
+    });
+
+  test('P-06', 'parsePosSpec 非法输入 null / "" / 123 / [＋＋＋] / [○／○○]（行列不齐）→ ok=false 不抛错、rows/cells 空、计数 0',
+    '5/5 安全默认值',
+    () => {
+      const ins = [[null, 'null'], ['', "''"], [123, '123'], ['[＋＋＋]', '[＋＋＋]'], ['[○／○○]', '[○／○○]']];
+      const bad = [];
+      for (const [v, tag] of ins) {
+        try {
+          const r = effects.parsePosSpec(v);
+          if (!r || typeof r !== 'object') { bad.push(tag + ': 非对象'); continue; }
+          if (r.ok !== false) bad.push(tag + ': ok=' + J(r.ok));
+          if (!Array.isArray(r.rows) || r.rows.length !== 0) bad.push(tag + ': rows=' + J(r.rows));
+          if (!Array.isArray(r.cells) || r.cells.length !== 0) bad.push(tag + ': cells=' + J(r.cells));
+          if (r.validCount !== 0) bad.push(tag + ': validCount=' + J(r.validCount));
+          if (r.invalidCount !== 0) bad.push(tag + ': invalidCount=' + J(r.invalidCount));
+        } catch (e) { bad.push(tag + ': THROW ' + ((e && e.message) || e)); }
+      }
+      return { ok: bad.length === 0, actual: bad.length ? J(bad) : '5/5 安全' };
+    });
+
+  /* P-07：blank() 未导出，但 effects.parse(null)/parse({}) 即返回 blank() 的默认对象
+     （effects.js parse 开头 var out = blank(); if (!isObj(card)) return out;）。 */
+  test('P-07', 'parsePosSpec 返回值每次新建（改一个不影响另一个），blank 默认 posGrids 与各缓存不共享引用',
+    '引用互不共享',
+    () => {
+      const bad = [];
+      try {
+        const a = effects.parsePosSpec(RAW_A);
+        const b = effects.parsePosSpec(RAW_A);
+        if (a === b) bad.push('两次 parsePosSpec 同一对象');
+        if (a && b) {
+          if (a.rows === b.rows) bad.push('rows 共享引用');
+          if (a.cells === b.cells) bad.push('cells 共享引用');
+          const snap = J(b);
+          if (Array.isArray(a.rows) && Array.isArray(a.rows[0])) a.rows[0][0] = 'X';
+          a.validCount = 999;
+          if (J(b) !== snap) bad.push('改 a 后 b 变化（引用泄漏）');
+          if (b.validCount === 999) bad.push('validCount 共享');
+        }
+        const p1 = effects.parse(null);
+        const p2 = effects.parse({});
+        if (!p1 || !p2) bad.push('parse(null)/parse({}) 返回空');
+        else if (!Array.isArray(p1.posGrids) || !Array.isArray(p2.posGrids)) bad.push('blank posGrids 非数组');
+        else {
+          if (p1.posGrids === p2.posGrids) bad.push('两次 parse 默认 posGrids 共享引用');
+          p1.posGrids.push('X');
+          if (p2.posGrids.length !== 0) bad.push('改 p1.posGrids 影响 p2');
+          if (a && p1.posGrids === a.rows) bad.push('blank posGrids 与 parsePosSpec.rows 共享');
+          if (a && p1.posGrids === a.cells) bad.push('blank posGrids 与 parsePosSpec.cells 共享');
+        }
+      } catch (e) { bad.push('THROW ' + ((e && e.message) || e)); }
+      return { ok: bad.length === 0, actual: bad.length ? J(bad) : '引用隔离全通过' };
+    });
+
+  /* ── P-08~P-10 · 契约 v3 语义（Master 2026-11-06 修正）：
+       ● 实心 = 可以出 → placeable；○ 空心 与 － = 不能出 → forbidden；unknown 恒空。
+       validCount/invalidCount 仍是 v1 纯语法计数，语义一律看三个数组。 ── */
+  const sem = (r) => {
+    const pick = (arr) => (Array.isArray(arr) ? arr : []).map(x => x.band + ':' + x.col).sort().join(',');
+    return { yes: pick(r.placeable), no: pick(r.forbidden), unk: pick(r.unknown) };
+  };
+
+  test('P-08', '契约 v3 归类：三种真实片段的 placeable/forbidden 逐格正确（front/back × left/center/right）',
+    'A/C 无可出格、B 三格可出',
+    () => {
+      const a = sem(effects.parsePosSpec(RAW_A));
+      const b = sem(effects.parsePosSpec(RAW_B));
+      const c = sem(effects.parsePosSpec(RAW_C));
+      const ok = !!(a.yes === '' && a.unk === '' && a.no.split(',').length === 6
+        && b.unk === '' && b.yes === 'back:center,front:left,front:right'
+        && b.no === 'back:left,back:right,front:center'
+        && c.yes === '' && c.unk === '' && c.no.split(',').length === 6);
+      return { ok, actual: J({ A: a, B: b, C: c }) };
+    });
+
+  test('P-09', '契约 v3 边界：● 只进 placeable、○/－ 只进 forbidden、unknown 恒空；非法输入三数组为空',
+    '归类互斥且无遗漏',
+    () => {
+      const bad = [];
+      for (const raw of [RAW_A, RAW_B, RAW_C]) {
+        const r = effects.parsePosSpec(raw);
+        const n = (r.placeable || []).length + (r.forbidden || []).length;
+        if (n !== 6) bad.push(raw + ': 归类总数 ' + n + '≠6');
+        if (!Array.isArray(r.unknown) || r.unknown.length !== 0) bad.push(raw + ': unknown 非空');
+        for (const p of r.placeable || []) if (!p || !p.band || !p.col) bad.push(raw + ': placeable 缺 band/col');
+        for (const p of r.forbidden || []) if (!p || !p.band || !p.col) bad.push(raw + ': forbidden 缺 band/col');
+      }
+      for (const v of [null, '', 123, '[＋＋＋]', '[○／○○]']) {
+        const r = effects.parsePosSpec(v);
+        if (!Array.isArray(r.placeable) || r.placeable.length) bad.push('非法输入 placeable 非空');
+        if (!Array.isArray(r.forbidden) || r.forbidden.length) bad.push('非法输入 forbidden 非空');
+        if (!Array.isArray(r.unknown) || r.unknown.length) bad.push('非法输入 unknown 非空');
+      }
+      return { ok: bad.length === 0, actual: bad.length ? J(bad) : '三片段 6/6 归类 + 5 种非法输入全空' };
+    });
+
+  test('P-10', 'validCount 是纯语法计数（非－ 个数），不等于可出格数 placeable.length',
+    'B: validCount=6 但 placeable=3；A/C: validCount=4 但 placeable=0',
+    () => {
+      const a = effects.parsePosSpec(RAW_A), b = effects.parsePosSpec(RAW_B), c = effects.parsePosSpec(RAW_C);
+      const ok = !!(a.validCount === 4 && a.placeable.length === 0
+        && b.validCount === 6 && b.placeable.length === 3
+        && c.validCount === 4 && c.placeable.length === 0
+        && a.invalidCount === 2 && b.invalidCount === 0 && c.invalidCount === 2);
+      return { ok, actual: J({ A: [a.validCount, a.placeable.length], B: [b.validCount, b.placeable.length], C: [c.validCount, c.placeable.length] }) };
+    });
+
+  /* P-11 = 契约 v3「另补一条」：钉住 validCount 是纯语法计数、≠ placeable.length；
+     同时补齐 P-08~P-10 未覆盖的 bands / r,c / cells[].mark 级归类核验。
+     P-01~P-10 一字不动（P-08~P-10 已由并行进程按 v3 口径写入，此处不重写、不重复）。 */
+  test('P-11', '契约 v3 加固：bands=[front,back]、三数组 band/col/r/c 与 cells[].mark 严格对应（●→placeable；○/－→forbidden），并钉住 validCount 为纯语法计数 ≠ placeable.length',
+    'validCount=○/● 个数；placeable 只数 ●；forbidden 数 ○/－',
+    () => {
+      const cases = [
+        [RAW_A, 4, 2, 0, 6],
+        [RAW_B, 6, 0, 3, 3],
+        [RAW_C, 4, 2, 0, 6],
+      ];
+      const bad = [];
+      for (const [raw, vc, ic, pl, fb] of cases) {
+        let r;
+        try { r = effects.parsePosSpec(raw); }
+        catch (e) { bad.push(J(raw) + ': THROW ' + ((e && e.message) || e)); continue; }
+        if (!r || r.ok !== true) { bad.push(J(raw) + ': ok 非 true'); continue; }
+        if (r.validCount !== vc || r.invalidCount !== ic)
+          bad.push(J(raw) + ': 语法计数 ' + r.validCount + '/' + r.invalidCount + ' 期望 ' + vc + '/' + ic);
+        if (!Array.isArray(r.placeable) || r.placeable.length !== pl)
+          bad.push(J(raw) + ': placeable.length=' + J(r.placeable && r.placeable.length) + ' 期望 ' + pl);
+        if (!Array.isArray(r.forbidden) || r.forbidden.length !== fb)
+          bad.push(J(raw) + ': forbidden.length=' + J(r.forbidden && r.forbidden.length) + ' 期望 ' + fb);
+        if (r.validCount === r.placeable.length)
+          bad.push(J(raw) + ': validCount 与 placeable.length 相等 → 语法/语义混淆');
+        if (Array.isArray(r.forbidden) && r.forbidden.length <= r.invalidCount)
+          bad.push(J(raw) + ': forbidden 未包含 ○（只数了 －）');
+        if (r.validCount + r.invalidCount !== r.nRows * r.nCols)
+          bad.push(J(raw) + ': 语法计数未覆盖全部格');
+        if (!Array.isArray(r.bands) || J(r.bands) !== J(['front', 'back']))
+          bad.push(J(raw) + ': bands=' + J(r.bands) + ' 期望 [front,back]');
+        const markAt = (e) => {
+          for (const x of (Array.isArray(r.cells) ? r.cells : []))
+            if (x && x.r === (e && e.r) && x.c === (e && e.c)) return x.mark;
+          return '<none>';
+        };
+        for (const e of (Array.isArray(r.placeable) ? r.placeable : [])) {
+          const m = markAt(e);
+          if (m !== '●') bad.push(J(raw) + ': placeable 指向 mark=' + J(m) + ' @' + J(e));
+          if (!e || e.band !== (e.r === 0 ? 'front' : 'back') || !['left', 'center', 'right'].includes(e.col) || e.c !== ['left', 'center', 'right'].indexOf(e.col))
+            bad.push(J(raw) + ': placeable 的 band/col/r/c 不自洽 @' + J(e));
+        }
+        for (const e of (Array.isArray(r.forbidden) ? r.forbidden : [])) {
+          const m = markAt(e);
+          if (m !== '○' && m !== '－') bad.push(J(raw) + ': forbidden 指向 mark=' + J(m) + ' @' + J(e));
+          if (!e || e.band !== (e.r === 0 ? 'front' : 'back') || !['left', 'center', 'right'].includes(e.col) || e.c !== ['left', 'center', 'right'].indexOf(e.col))
+            bad.push(J(raw) + ': forbidden 的 band/col/r/c 不自洽 @' + J(e));
+        }
+      }
+      return { ok: bad.length === 0, actual: bad.length ? J(bad) : '3/3 片段语法/语义分离 + band/col/r/c + mark 归类全通过' };
+    });
 }
 
 /* ═══════════════════ S / V · 假 state 下的快照与校验 ═══════════════════ */
