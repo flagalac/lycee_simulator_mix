@@ -41,7 +41,7 @@ php -S 127.0.0.1:8642 server/router.php      # 入口 http://127.0.0.1:8642/web/
 ## 3. 测试基线（说"绿了"必须带数字）
 
 ```bash
-node tools/engine_check.js      # 52 条（含 P-01~P-10 位置记法解析），纯 Node，零浏览器零服务器
+node tools/engine_check.js      # 53 条（含 P-01~P-11 位置记法解析），纯 Node，零浏览器零服务器
 node tools/ui_flow_check.js     # ~138 条，需要 8642 在跑（L-U52 已加固 [hidden] !important / --tbH 护栏）
 node tools/e2e_check.js         # 221 条，需要 8642 在跑（自建自清测试房间）
 ```
