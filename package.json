@@ -1,0 +1,17 @@
+{
+  "name": "lycee-simulator-mix",
+  "version": "0.0.0",
+  "private": true,
+  "description": "LYCEE OVERTURE Web 复刻：仅固化测试依赖 jsdom 与验收脚本；前端为原生 ES Module，无构建链。",
+  "scripts": {
+    "test": "node tools/engine_check.js",
+    "verify": "node tools/collab.js verify",
+    "verify:full": "node tools/collab.js verify --full"
+  },
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "devDependencies": {
+    "jsdom": "30.1.3"
+  }
+}

@@ -68,3 +68,21 @@
 
 /* 中文卡名小字（hover tip / 列表行 / 详情面板共用） */
 .zh-jp { font-size: 11px; color: var(--tx2); margin-left: 6px; font-weight: 400; }
+
+/* ══ 按卡解释 · 几何说明（docs/19 §9.6 遗留项）══
+   explainRelations() 的 3 行几何说明原先没接进 #ruleExpl；而 #ruleExpl / #ruleRel /
+   .slot-cell 整排是 pointer-events:none，把说明写进这些节点的 title 是死代码（hover 永不触发）。
+   这里用独立兄弟节点 #ruleGeom 承载**可见文本**：JS 用 textContent 写真文本、CSS 允许换行，
+   玩家不必 hover 就能读到同列 / 同オーダー / 隣接 各自的格位字母，U-E11 也能直接扫到文本节点。
+   顶栏这一排统一 pointer-events:none（与 #ruleExpl 同口径，不新增可点热点）；
+   可见文本不依赖 pointer 事件，故 pointer-events:none 不影响「看得见」。
+   ⚠️ 不写死任何 top/定位：顶栏高度变化由 rules.js 的 syncTopbarH() 实测写回 --tbH。 */
+#ruleGeom {
+  flex: 0 1 auto; min-width: 0; max-width: min(300px, 28vw);
+  font-size: 10px; font-weight: 400; color: var(--tx2);
+  white-space: pre-line;            /* 保留 JS 写入的 \n，让标题与几何说明分行 */
+  line-height: 1.45; overflow: visible;
+  padding: 2px 6px; border-left: 1px solid var(--line);
+  pointer-events: none;
+}
+#ruleGeom[hidden] { display: none; }

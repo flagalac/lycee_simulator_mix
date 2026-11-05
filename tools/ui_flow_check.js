@@ -13,7 +13,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const ROOT = 'C:/Users/Flagalac/WorkBuddy/lycee_simulator_mix';
+const ROOT = process.env.LYCEE_ROOT || path.resolve(__dirname, '..');
 const WEBDIR = path.join(ROOT, 'web');
 const WEB = 'http://127.0.0.1:8642/web/';
 const API = 'http://127.0.0.1:8642/server/api.php';
@@ -546,16 +546,25 @@ function tapOps(w) {
       'docs/18 §2.2：低频项只是「移容器」到 #tbMoreMenu（仍在 #topbar 内，故 querySelectorAll("#topbar button") 仍命中）。'
       + '这里用 RegExp 逐项匹配是因为 I-05 已把「手牌:扇形」切成「手牌:重叠」—— 判的是控件仍在，不是文案冻结');
 
-    /* ── L-U52 日志收起归还宽度（CSS 回归护栏）── */
+    /* ── L-U52 日志收起归还宽度 + [hidden] !important + --tbH（CSS 回归护栏）── */
     const logCssBody52 = ((/#tableScreen:has\(#logPanel\[hidden\]\)\s*#tableWrap\s*\{([^}]*)\}/.exec(STYLE) || [])[1] || '');
     const logW52 = /width\s*:\s*100%/.test(logCssBody52);
     const logPad52 = /padding-right\s*:\s*0/.test(logCssBody52);
-    chk('L-U52', '#logPanel 收起时 #tableWrap 归还宽度（width:100% + padding-right:0）',
-      'style.css 存在 #tableScreen:has(#logPanel[hidden]) #tableWrap{...width:100%...padding-right:0...}',
-      logCssBody52 ? JSON.stringify(logCssBody52.trim()) : '未找到匹配规则',
-      logW52 && logPad52,
+    // ⚠️ 必须行首锚定：style.css:121 的注释里也写着 [hidden]{display:none!important} 字面量，
+    //    不加 ^/m 时即使删掉 :13 的 !important 也会命中注释 → 护栏自身假绿。
+    const hiddenImp52 = /^\[hidden\]\s*\{[^}]*display\s*:\s*none\s*!\s*important\s*\}/m.test(STYLE);
+    const logTopVar52 = /#logPanel\s*\{[^}]*top\s*:\s*calc\(var\(--tbH\)/.test(STYLE);
+    const logTopPx52 = /#logPanel\s*\{[^}]*\btop\s*:\s*\d+px/.test(STYLE);
+    chk('L-U52', '#logPanel 收起时 #tableWrap 归还宽度（width:100% + padding-right:0），并守 [hidden] !important 与 --tbH',
+      'style.css 存在 #tableScreen:has(#logPanel[hidden]) #tableWrap{...width:100%...padding-right:0...}；'
+      + '且 [hidden]{...display:none!important...}、#logPanel{...top:calc(var(--tbH)...} 存在、#logPanel 不含 top:Npx',
+      `${logCssBody52 ? JSON.stringify(logCssBody52.trim()) : '未找到匹配规则'}；hiddenImp=${hiddenImp52} logTopVar=${logTopVar52} logTopPx=${logTopPx52}`,
+      logW52 && logPad52 && hiddenImp52 && logTopVar52 && !logTopPx52,
       'docs/18 §1：这条规则是「日志收起不再白占 280px」的唯一实现（实测 tableWrap 1360→1656、padding-right 296→0）。'
-      + '删掉它不会报错、只会静默把桌面压窄 —— 所以必须留一条文本护栏');
+      + '删掉它不会报错、只会静默把桌面压窄 —— 所以必须留一条文本护栏。'
+      + '同时守 [hidden] !important 与 --tbH：#logPanel 自带 display:flex（ID 1,0,0），普通 [hidden]{display:none}(0,1,0) 会被压过，'
+      + '而 :has(#logPanel[hidden]) 因属性仍在照常命中、桌面照常扩到 100%，属静默回归；'
+      + 'fixed 浮层 top 不许写死 px，须消费由 syncTopbarH() 实测写回的 --tbH');
 
     /* ── L-U53 右键空白格菜单（源码 + DOM 双段）── */
     const appSrc53 = SRC['app.js'] || '';
@@ -592,7 +601,7 @@ function tapOps(w) {
       + `#slot-put-char=${!!btnChar53} #slot-put-area=${!!btnArea53}`,
       defMenu53 && wireMenu53 && !!cellH53 && modalOpen53 && /空格 H/.test(h3_53)
       && !!btnChar53 && !!btnArea53,
-      'docs/09 §4.4 与 docs/18 §1 第 2 行：菜单早已实现，但 docs/09 标着未完成、也没断言 —— 谁把 oncontextmenu 改回 #table.onclick'
+      'docs/09 §4.4 与 docs/18 §1：右键空白格菜单曾标未完成，2026-11-01 复核为已实现（docs/09 进度表已更新），v2.5 起由 L-U53 守源码+DOM 双段 —— 谁把 oncontextmenu 改回 #table.onclick'
       + '（和 #btnToken 同一个陷阱）或删掉 slotAt 反查，这条会立刻红');
     h1.w.eval('closeModal()');
     h1.w.prompt = prevPrompt;                 // 还回 I-02 的 stub，别影响 J 段

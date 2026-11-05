@@ -158,6 +158,9 @@
       // P4：按卡解释（docs/19 §4-3）。刻意做成 #ruleRel 的**兄弟**而不是子节点 ——
       // relIndicator() 每次都整块重写 #ruleRel 的 innerHTML，塞进去会被下一帧覆盖掉。
       '<span id="ruleExpl" class="rule-expl" hidden></span>' +
+      // docs/19 §9.6 遗留项：几何说明要「真正可见」。#ruleExpl / #ruleRel 整排 pointer-events:none，
+      // 往它们身上写 title 是死代码（hover 永不触发），故另起一个兄弟节点用可见文本承载。
+      '<span id="ruleGeom" class="rule-geom" hidden></span>' +
       '<button id="ruleSort" class="rule-btn" hidden>整理</button>';
     // 顶栏已分两层（docs/18 §2.3）：规则条属于对局常驻区，必须进 #tbMain 而不是 #topbar，
     // 否则会排在「⋯ 更多」下拉之后、被下拉的绝对定位盖住。
@@ -506,6 +509,35 @@
     return { order: !!r.order, adj: !!r.adj, col: !!r.col };
   }
 
+  // docs/19 §9.6 遗留项：把 validate.explainRelations() 的 3 行几何说明接进「按卡解释」区域。
+  // ⚠️ 文案铁律 / U-E11：引擎给的是「同列（规则 640-658）：B E H K」这类人读文本，
+  //    行号只允许留在代码注释与 docs/，显示前必须先剥掉（只留「是什么」，不留「第几行」）。
+  //    两段式：先整段删「（规则 …）」括号，再兜底删任何残留的「规则+数字」。
+  function stripRuleNums(s) {
+    return String(s == null ? '' : s)
+      .replace(/[（(]\s*规则[^）)]*[）)]/g, '')
+      .replace(/规则\s*[0-9０-９][0-9０-９\-\s、，,]*/g, '')
+      .trim();
+  }
+
+  // 取选中卡所在格位的几何说明（同列 / 同オーダー / 隣接，字母为配置例Ｂ 的固定屏幕系）。
+  // 引擎整块缺失 / validate 不在 / 任何输入异常 → 静默返回 []，绝不抛错、不 console.error。
+  // ⚠️ 观察者 obs 的取法与 slotsRelated() 完全一致：me.seat 或退 '1'，否则字母表会镜像错位。
+  // ⚠️ 两层护栏不混：这里是**几何层**（col/order 含自身）的人读说明，剥行号后原样展示；
+  //    桌面点亮的格由 applyRelations() 单独算（不含自身），本函数一个格都不改、不减 self。
+  function geomExplain(ref) {
+    const E = engine();
+    if (!E || !E.validate || typeof E.validate.explainRelations !== 'function' || !E.geom) return [];
+    if (!ref) return [];
+    const me = getMe();
+    const obs = (me && (me.seat === '1' || me.seat === '2')) ? me.seat : '1';
+    let ex;
+    try { ex = E.validate.explainRelations(E.geom, obs, ref.seat, ref.slot); }
+    catch (e) { return []; }
+    const lines = (ex && Array.isArray(ex.lines)) ? ex.lines : [];
+    return lines.map(stripRuleNums).filter(Boolean);
+  }
+
   // 幂等核心：每次都对全部 12 个 .slot-cell 重算期望态并写满（有则加、无则删），
   // 不做增量累加 —— 所以 700ms 一次的全量重绘既不会残留也不会叠加。
   // P4：`want` 的算法多了「按卡过滤」这一层 —— 每张选中卡各自问 caredKinds()，
@@ -559,7 +591,10 @@
        多选时 cared 是各卡关心项的并集，文案里的「此卡」已经不成立 —— 实测选中 A（关心同列）
        与 B（不关心任何关系）时，顶栏写「此卡关心：同列」，桌面却因为 B 走「三类全亮」兜底
        而亮了 adj/order，两处对不上。按 §1-3「无法准确解释时宁可不显示」，≥2 张一律收起。 */
-    explIndicator((items.length === 1 && (cared.order || cared.adj || cared.col)) ? cared : null);
+    const showCared = (items.length === 1 && (cared.order || cared.adj || cared.col)) ? cared : null;
+    // 几何说明与「此卡关心」同一出现条件（恰好 1 张且该卡声明关心项）；多选 / 引擎缺失一并收起。
+    const geomLines = showCared ? geomExplain(items[0].ref) : [];
+    explIndicator(showCared, geomLines);
   }
 
   // 清空关系 class（关开关 / 离开桌面）：必须把三个类名与 data-rel / title 一起摘干净
@@ -594,18 +629,32 @@
   // 只有「选中卡的效果文本确实命中了关系类关键词」时才出现（cared 为 null 就整条 hidden）——
   // 三类全 false 的卡（含无 eff 的）说明它压根不吃几何关系，此时不该凭空多出一条说明。
   // 用 textContent 而非 innerHTML：内容里没有任何需要标记的结构，少一次 HTML 解析、也就少一个注入面。
-  function explIndicator(cared) {
-    const el = $('#ruleExpl'); if (!el) return;
-    // 收起时 textContent 与 title 必须一起清：留着的 title 会让「已收起的空 span」还能弹出
-    // 上一张卡的说明（鼠标扫过顶栏就冒出来一句对不上的话）。
+  // docs/19 §9.6：几何说明改由兄弟节点 #ruleGeom 以**可见文本**承载（不再是 title）。
+  // #ruleExpl / #ruleRel / .slot-cell 整排 pointer-events:none，往这些节点写 title 是死代码，
+  // hover 永不触发；可见文本节点不依赖 pointer 事件，真正看得见，U-E11 也能直接扫到文本节点。
+  function explIndicator(cared, geomLines) {
+    const el = $('#ruleExpl'), geo = $('#ruleGeom');
+    // 收起时两个容器一起清零：#ruleExpl 的 textContent / title 必须归零（U-E09 多选态要求
+    // textContent==='' 且 title===null），#ruleGeom 的可见文本也不能残留上一张卡的格位字母。
     if (!cared || !(cared.order || cared.adj || cared.col)) {
-      el.hidden = true; el.textContent = ''; el.removeAttribute('title'); return;
+      if (el) { el.hidden = true; el.textContent = ''; el.removeAttribute('title'); }
+      if (geo) { geo.hidden = true; geo.textContent = ''; }
+      return;
     }
-    el.hidden = false;
-    el.textContent = '此卡关心：' + REL_KINDS.filter(k => cared[k]).map(k => REL_LABEL[k]).join(' / ');
-    el.title = '按卡面效果文本判定：这张卡的效果只涉及' +
-      REL_KINDS.filter(k => cared[k]).map(k => REL_LABEL[k]).join(' / ') +
-      '，所以只点亮这几类关系' + DISCLAIMER;
+    if (el) {
+      el.hidden = false;
+      el.textContent = '此卡关心：' + REL_KINDS.filter(k => cared[k]).map(k => REL_LABEL[k]).join(' / ');
+      // 故意不再写 el.title：pointer-events:none 的 title 是死代码，几何说明已搬到可见的 #ruleGeom。
+    }
+    if (geo) {
+      const lines = (geomLines && geomLines.length) ? geomLines : [];
+      if (!lines.length) { geo.hidden = true; geo.textContent = ''; return; }
+      geo.hidden = false;
+      // 可见文本、不是 title：每行都经 geomExplain → stripRuleNums 剥过行号（U-E11 扫文本节点会命中）。
+      // 同列 / 同オーダー / 隣接 是引擎 explainRelations() 的原文术语，原样保留不翻中文，
+      // 既忠实于引擎结果，也不会与 #ruleExpl 的中文「同序列 / 相邻」关心项文案撞词。
+      geo.textContent = '此格几何：\n' + lines.join(' ｜ ');
+    }
   }
 
   // 在 #table 的某张卡容器（zone）上叠加角标；坐标与卡图一致（同属 zone，绝对定位）

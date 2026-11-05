@@ -5,12 +5,18 @@
  * 覆盖：A 单机流程（大厅+构筑器） / B 联机 19(实为18) op 全流程+双视角信息隐藏
  *      C 新增模块 M3/M4/M5 / D 回归 / E 性能与健壮性 / F N1·N2 修复确认
  *
- * 依赖 jsdom（本机临时安装，路径可用 LYCEE_JSDOM 覆盖）：
- *   mkdir %TEMP%\lycee_qa && cd %TEMP%\lycee_qa && npm i jsdom
+ * 依赖 jsdom：仓库根 package.json 的 devDependencies 固定版本，npm i 后
+ *   require('jsdom') 自动解析；仍可用 LYCEE_JSDOM 指向任意安装路径覆盖。
  *
- * 说明：本机无浏览器/playwright，前端行为通过 jsdom 加载**真实脚本源码**验证，
- *       jsdom 不执行 <script type="module">，故脚本按真实浏览器执行顺序
- *       （zh.js → detail.js → rules.js → app.js，module 延后）手动注入。
+ * 说明：本机无浏览器/playwright，前端行为通过 jsdom 加载**真实脚本源码**验证。
+ *       jsdom 不执行 <script type="module">、也不加载外链 <script src>，故手动注入。
+ *       真实接线见 web/index.html:198-222：app.js 是 type="module"（延后执行），
+ *       普通 script 依次为 zh.js → detail.js → engine/geom.js → effects.js → snapshot.js
+ *       → validate.js → rules.js → extras.js → gallery.js → decl.js → auth.js → decklib.js。
+ *       引擎四件套固定 geom → effects → snapshot → validate，且必须排在 rules.js 之前
+ *       （snapshot/validate 加载时抓 geom 引用，顺序反了会整体静默降级）。
+ *       本脚本只注入核心子集 zh.js → detail.js → rules.js → app.js（classic 先、module 后）；
+ *       引擎四件套由 tools/ui_flow_check.js 的 injectEngine 显式注入。
  *       服务端一律通过真实 HTTP（127.0.0.1:8642 的 PHP）驱动，非 mock。
  */
 'use strict';
@@ -19,7 +25,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 
-const ROOT = 'C:/Users/Flagalac/WorkBuddy/lycee_simulator_mix';
+const ROOT = process.env.LYCEE_ROOT || path.resolve(__dirname, '..');
 const BASE = 'http://127.0.0.1:8642';
 const WEB = BASE + '/web/';
 const API = BASE + '/server/api.php';
@@ -235,7 +241,7 @@ async function boot(o) {
     },
   });
   const w = dom.window;
-  // 真实浏览器执行顺序：classic(zh/detail/rules) 先，module(app) 后
+  // 只注入核心子集（完整接线见文件头注释）；相对顺序对齐 index.html：classic 先、module(app.js) 后
   const inject = src => { const s = w.document.createElement('script'); s.textContent = src; w.document.body.appendChild(s); };
   inject(SRC['zh.js']); inject(SRC['detail.js']); inject(SRC['rules.js']); inject(SRC['app.js']);
 
