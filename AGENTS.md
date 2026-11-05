@@ -35,14 +35,14 @@ php -S 127.0.0.1:8642 server/router.php      # 入口 http://127.0.0.1:8642/web/
 
 1. `act` 参数必须走 **query**，不能放 body（`act=list/create/join/state/op/leave`，注意参数名是 `act`）
 2. 成功响应判「**无 `err`**」，不要用 `!j.ok` —— `act=op` / `act=state` 成功时返回裸 state，没有 `ok` 字段。用 `!j.ok` 会让桌面永不渲染
-3. 私密区 = `PRIVATE_ZONES = ['deck','hand','side']`；`field`（盖伏除外）/`trash`/`exile` 是公开区。
+3. 私密区 = `PRIVATE_ZONES = ['deck','hand']`（v1.0 起已移除 `side`，以 `server/api.php:31` 为准）；`field`（盖伏除外）/`trash`/`exile`/`decl` 是公开区。
    隐藏发生在**服务端序列化层** `sanitize()` —— 前端拿不到数据就没有秘密
 
 ## 3. 测试基线（说"绿了"必须带数字）
 
 ```bash
 node tools/engine_check.js      # 42 条，纯 Node，零浏览器零服务器
-node tools/ui_flow_check.js     # ~138 条，需要 8642 在跑
+node tools/ui_flow_check.js     # ~138 条，需要 8642 在跑（L-U52 已加固 [hidden] !important / --tbH 护栏）
 node tools/e2e_check.js         # 221 条，需要 8642 在跑（自建自清测试房间）
 ```
 
@@ -50,6 +50,7 @@ node tools/e2e_check.js         # 221 条，需要 8642 在跑（自建自清测
 - 已知偶发：`e2e B-05b`（观战隔离）约 1/5 概率假红，**复跑即绿**，不要为它改产品代码
 - `store_conformance.php` 94 条需本机 MySQL（`127.0.0.1:3306` / root / 空密码 / 库 `lycee_test`），**只有动 `server/store*` 才跑**
 - 断言数有变动 = 必须同步更新本节 + `.collab/STATE.md`
+- jsdom 30 需 **Node ≥20.19**：本机 PATH 的 v16 会报「找不到 jsdom」。全量验收须用 Node ≥20 的可执行文件直接跑 `tools/collab.js verify --full`（子进程继承 `process.execPath`）；`npm i` 后 `require('jsdom')` 从项目根解析，`LYCEE_JSDOM` 仍可覆盖。
 
 ## 4. 文案铁律（v3.0.1 起，写给玩家的字符串）
 
