@@ -15,6 +15,9 @@ tools/tmp/
 tools/sample_120.json
 tools/types_dump.txt
 
+# 协作域锁（运行时状态：谁正占着哪个文件域，不该入库；任务卡与交接单要入库，便于审计）
+.collab/locks/
+
 # 环境 / 编辑器
 .workbuddy/
 *.pyc

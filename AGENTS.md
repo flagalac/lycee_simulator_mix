@@ -1,0 +1,136 @@
+# AGENTS.md — 双端协作规则（唯一真源）
+
+> **本项目所有 AI agent 的规则只认这一份。** 规则要改，先改这里，再改代码。
+> 读者：**WB** = WorkBuddy（无人值守长任务、脚本、测试闸门）· **CB** = CodeBuddy（IDE 内，人在旁盯着改）。
+> 派生文档：`docs/`（技术细节，可长）· `.collab/STATE.md`（当前看板，自动生成段落勿手改）。
+> 本文件保持 ≤ 150 行。超了要删旧内容，不要追加。
+
+---
+
+## 0. 项目一句话
+
+LYCEE OVERTURE 卡牌游戏的 Web 复刻（原版 Unity 2021，已停服）。原版是**纯手动 TCG 虚拟桌面，没有规则引擎**；
+本项目唯一的延展空间就是「规则辅助 + AI」。所以：**不要替玩家自动结算**，只做解释、提示、校验。
+
+## 1. 启动（唯一正确命令）
+
+```bash
+php -S 127.0.0.1:8642 server/router.php      # 入口 http://127.0.0.1:8642/web/
+```
+
+- 🚨 **禁止 `-t .`**。那会把整个仓库当 web root：`server/rooms/*.json`（双方手牌 + 座位 token）、`.git/config` 全部可下载。
+  `server/router.php` 是唯一门禁（前缀白名单：只放行 `/web/` 与 `/server/api.php`）。
+- ⚠️ **8642 由 WB 托管**。CB 不要自己再起一个 —— 会抢端口，自己那个会被 reap 并报 exit code 1（别误判成崩溃）。
+
+## 2. 技术栈铁律
+
+| 层 | 约束 |
+|---|---|
+| 前端 | 原生 ES Module，**无构建链**。`web/app.js` 单文件 + gallery/detail/extras/rules 四个 IIFE 模块 |
+| 后端 | PHP 7.4，`server/api.php`。房间 = JSON 文件 + `flock`，**无数据库** |
+| 通信 | `rev` 版本号轮询（桌面 700ms）。`rev` 相同返回 `{same:true}` 空荷 |
+| 测试 | 纯 Node + jsdom，**不引入测试框架、不引入打包器** |
+
+**三个绝不能忘的约定**
+
+1. `act` 参数必须走 **query**，不能放 body（`act=list/create/join/state/op/leave`，注意参数名是 `act`）
+2. 成功响应判「**无 `err`**」，不要用 `!j.ok` —— `act=op` / `act=state` 成功时返回裸 state，没有 `ok` 字段。用 `!j.ok` 会让桌面永不渲染
+3. 私密区 = `PRIVATE_ZONES = ['deck','hand','side']`；`field`（盖伏除外）/`trash`/`exile` 是公开区。
+   隐藏发生在**服务端序列化层** `sanitize()` —— 前端拿不到数据就没有秘密
+
+## 3. 测试基线（说"绿了"必须带数字）
+
+```bash
+node tools/engine_check.js      # 42 条，纯 Node，零浏览器零服务器
+node tools/ui_flow_check.js     # ~138 条，需要 8642 在跑
+node tools/e2e_check.js         # 221 条，需要 8642 在跑（自建自清测试房间）
+```
+
+- 三个脚本全部依赖 `node --check` 全通过的 js
+- 已知偶发：`e2e B-05b`（观战隔离）约 1/5 概率假红，**复跑即绿**，不要为它改产品代码
+- `store_conformance.php` 94 条需本机 MySQL（`127.0.0.1:3306` / root / 空密码 / 库 `lycee_test`），**只有动 `server/store*` 才跑**
+- 断言数有变动 = 必须同步更新本节 + `.collab/STATE.md`
+
+## 4. 文案铁律（v3.0.1 起，写给玩家的字符串）
+
+**不写规则行号。** `规则 640-658`、`（规则 1289）` 这类一律不进可见文本 / `title` / 右键菜单 / 确认弹窗。
+行号只允许出现在**代码注释**与 `docs/`。要解释判定就写「是什么」：
+
+- ✅ `同列 3 格` ❌ `同列 3 格（规则 640-658）`
+- ✅ `横置（仅摆放方向，不代表「已行动」）` ❌ `横置（…规则 144-145，不代表「已行动」）`
+
+- 两个**故意不改**的地方：源码注释里的行号 · `web/engine/validate.js` 的 `reasons[].rule`（机器可读字段，无 UI 渲染）
+- 护栏 `U-E11` 会扫 body 文本节点 + 全部 `[title]`，命中 `/规则\s*[0-9０-９]/` 即红
+- ⚠️ `#ruleRel` / `#ruleExpl` / `.slot-cell` 整排 `pointer-events:none` → 往这些节点写 `title` 是**死代码**
+
+## 5. 最容易踩的五个坑（新会话先看这条）
+
+1. **契约里的字段名必须 grep 源码确认**。盖伏字段是 `f` 不是 `hidden`（`app.js` 里写着 `c.f && c.c`）。
+   凭印象写进契约 → 整条分支变死代码，而且不报错。
+2. **`#modal` 是 `inset:0; z-index:60` 全屏遮罩** → 「点桌面」交互不能挂 `#table.onclick`（不在事件路径上），
+   必须挂 `#modal` 的 **capture** `pointerdown` + `rect` 反算坐标。一次性监听要在 `closeModal()` 里摘。
+3. **任何 fixed 浮层的 `top` 都不许硬编码**（用 `--tbH` + `syncTopbarH()`）。`#logPanel` 曾硬编码 52px，
+   窄屏顶栏折行后把 `#ruleExpl` 整块盖死且零报错。
+4. **跨域删的中间态 = 静默失效**：`renderTable()` 在 `op()` 的 then 里抛错 → 被 catch 吞 → 表现「点了没反应」，
+   而 HTTP 全 200。判据：直接 eval 一次 `renderTable()` 看是否抛错。
+5. **`zones.tapped` 不是「已行动区」，是「横置区」**（卡效「横向に置く」的横放暂存）。
+   `[T]` / 行動済み 都在 `field` 上（`r=1`），不离场、不搬家。
+
+规则书是唯一权威：`rule/lycee_verture_rule_text_all.txt`。任何设计争议以原文行号定案，不靠记忆。
+考古纪律：**动词类条文必须同时核对「进行手顺列表」与「○术语定义节」**，不一致时以 ○定义节为准
+（官方自己在 `997` 里把「ウェイクアップ」误写成「ウォームアップ」）。
+
+## 6. 文件域（并行前必须认领，禁止跨域偷改）
+
+| 域 | 文件 | 默认归属 |
+|---|---|---|
+| **A** | `server/api.php`、`server/*.php`、`server/router.php` | WB |
+| **B** | `web/app.js`、`web/index.html`、`web/style.css` | CB |
+| **C** | `web/detail.js`、`web/rules.js`、`web/extras.js`、`web/gallery.js`、`web/rules.css` | CB |
+| **D** | `tools/*.js`（`e2e_check.js` 除外） | WB |
+| **E** | `web/engine/*`、`docs/*`、`AGENTS.md` | WB |
+
+- 一个任务只能认领一个域；跨域就拆成两个任务，各自 `claim`
+- `docs/*` 只在**代码已定稿后**由 WB 统一写，CB 不写 docs（避免两边各写一份漂移）
+- **接口契约先冻结再开工**：字段名 / 参数名 / 返回结构先落到任务卡，再动代码
+
+## 7. 协作协议（`.collab/` 是双端共用的信箱）
+
+```
+.collab/
+  STATE.md              当前看板（自动段落别手改）
+  tasks/T-xxx.md        任务卡：目标 / 域 / 契约 / 验收命令
+  outbox/wb/  outbox/cb/  交接单（谁写给谁）
+  locks/<domain>.lock   域锁（运行时，不进 git）
+  archive/              已完成任务卡
+```
+
+```bash
+node tools/collab.js status                       # 现在谁占着什么、有没有待收的交接单
+node tools/collab.js claim T-012 b --by cb        # 认领 B 域（有人占着会拒绝，退出码 2）
+node tools/collab.js handoff --to wb --title "..." --body "..."   # 写交接单
+node tools/collab.js inbox --by wb                # 看别人交给我什么
+node tools/collab.js done T-012 --by cb --note "..."              # 归档任务 + 释放域锁
+node tools/collab.js verify                       # 语法 + engine 42 条
+node tools/collab.js verify --full                # 再加 ui_flow + e2e（需 8642 在跑）
+```
+
+**分工原则（按能力差异，不是按平均分）**
+
+- **WB**：编排、后端（A）、工具与测试（D）、引擎（E）、docs 归档。优势是无人值守跑长任务、有跨会话记忆。
+- **CB**：前端 B/C 域的视觉迭代。优势是 Master 能实时看 diff、能开浏览器肉眼验收。
+- **没人该做的事**：两端同时改同一文件。真需要就串行：一个 `done` 之后另一个才 `claim`。
+
+**git 闸门**：commit message 前缀 `[wb]` / `[cb]`，便于 `git log --grep "^\[cb\]"` 审计。
+提交前必须 `collab verify` 通过。两端提交到同一分支，**不各开分支**（这个项目没有 PR 流程，分支只会增加合并成本）。
+
+## 8. 硬约束：CB 无法被同步调用
+
+`buddycn chat "<prompt>"` 是**单向投递** —— 退出码 0、stdout 为空，prompt 只是被塞进 CB 的对话框。
+没有 `--output-format json`、没有 headless 权限跳过、拿不到返回值。
+
+所以：
+
+- WB → CB：可以投递（`collab push "..."`），但**不能等结果**，只能事后读 `.collab/outbox/cb/`
+- CB → WB：只能落文件（交接单 / 任务卡 / commit）
+- **不要设计"WB 自动调度 CB 并等待返回"的流程**，那条路物理上不通
