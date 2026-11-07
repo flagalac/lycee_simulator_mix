@@ -98,6 +98,14 @@ function requireBy(opt) {
   return by;
 }
 
+// 任务卡的「文件域」写法有两种：`E（见 ...）` 与 `**E**（...）`，还有「非 A~E 字母域」这类描述。
+// 只认冒号后紧跟的独立字母，避免把 T-004 的「非 A~E」误读成 A 域。
+function domainOf(body) {
+  const line = (body.match(/\*\*文件域\*\*[：:]([^\n]*)/) || [])[1] || '';
+  const m = line.replace(/\*/g, '').match(/^\s*([a-eA-E])\b/);
+  return m ? m[1] : '-';
+}
+
 // ── 锁 ────────────────────────────────────────────────────
 function lockPath(domain) { return path.join(LOCKS, domain + '.lock'); }
 
@@ -161,9 +169,9 @@ function cmdStatus() {
   if (!tasks.length) console.log('  （无进行中任务）');
   for (const t of tasks) {
     const body = fs.readFileSync(path.join(TASKS, t), 'utf8');
-    const title = (body.split('\n')[0] || '').replace(/^#\s*/, '');
+    const title = (body.split('\n')[0] || '').replace(/^#\s*/, '').trim(); // CRLF 文件会留下 \r
     const owner = (body.match(/\*\*归属\*\*[：:]\s*(\w+)/) || [])[1] || '-';
-    const dom = (body.match(/\*\*文件域\*\*[：:]\s*([a-eA-E])/) || [])[1] || '-';
+    const dom = domainOf(body);
     console.log(`  ${wpad(title, 46)} [${dom.toUpperCase()}] by ${owner}`);
   }
   console.log('');
@@ -280,7 +288,7 @@ function cmdDone(pos, opt) {
   if (!fs.existsSync(p)) die(`找不到任务卡 .collab/tasks/${task}.md`);
 
   const body = fs.readFileSync(p, 'utf8');
-  const dom = ((body.match(/\*\*文件域\*\*[：:]\s*([a-eA-E])/) || [])[1] || '').toLowerCase();
+  const dom = domainOf(body).toLowerCase();
 
   fs.mkdirSync(path.join(ARCHIVE, 'tasks'), { recursive: true });
   const out = path.join(ARCHIVE, 'tasks', task + '.md');
@@ -419,7 +427,7 @@ function cmdSync() {
   if (!tasks.length) lines.push('无。');
   for (const t of tasks) {
     const body = fs.readFileSync(path.join(TASKS, t), 'utf8');
-    lines.push(`- ${(body.split('\n')[0] || '').replace(/^#\s*/, '')}`);
+    lines.push(`- ${(body.split('\n')[0] || '').replace(/^#\s*/, '').trim()}`);
   }
 
   const block = AUTO_BEGIN + '\n' + lines.join('\n') + '\n' + AUTO_END;

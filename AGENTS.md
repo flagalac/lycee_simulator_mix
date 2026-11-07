@@ -112,7 +112,7 @@ node tools/collab.js claim T-012 b --by cb        # 认领 B 域（有人占着�
 node tools/collab.js handoff --to wb --title "..." --body "..."   # 写交接单
 node tools/collab.js inbox --by wb                # 看别人交给我什么
 node tools/collab.js done T-012 --by cb --note "..."              # 归档任务 + 释放域锁
-node tools/collab.js verify                       # 语法 + engine 42 条
+node tools/collab.js verify                       # 语法 + engine 53 条
 node tools/collab.js verify --full                # 再加 ui_flow + e2e（需 8642 在跑）
 ```
 
