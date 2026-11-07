@@ -13,7 +13,7 @@
 | HEAD | `2368bc1` `[cb] docs: 同步engine断言数52->53与契约v3残留口径` | `git log -1` |
 | 远程 | `origin/main` ahead/behind `0 0`，**已 push**，工作区干净 | `git status -sb` / `git rev-list --left-right --count` |
 | 协作资产 | `a7c678a` ~ `2368bc1` 共 **9 笔 `[cb]` 提交**，7 张任务卡，1 份交接单（本轮已 ack） | `.collab/` |
-| 全量基线 | **18 个 js 语法 · engine 53/53 · ui_flow 138/138 · e2e 221/221**（110s，exit 0） | `node tools/collab.js verify --full`，2026-11-07 |
+| 全量基线 | **18 个 js 语法 · engine 54/54 · ui_flow 138/138 · e2e 221/221**（110s，exit 0） | `node tools/collab.js verify --full`，2026-11-07 |
 | 最近交付 | v3.1 测试可复现性（`db6c5a2`）· v3.2 位置记法契约 v3（`0668cbd`，engine 42→53） | `git log` |
 | 未确认 | 位置记法 v3 剩 2 项语义：`○` 与 `－` 是否区分、哪一方的场地 | `.collab/STATE.md` §11 |
 | 已暂缓 | M6 部署上线（Master：「M6暂时不需要」） | T-003 |
@@ -65,7 +65,7 @@ G2~G5 + 全量验收 + 提交。判据：`collab verify --full` 四个数字不�
 
 严格照 `.collab/tasks/T-001.md` 执行，逐条核证据再落笔：
 
-1. `docs/README.md:4-6` 头部 → `v3.2` + 当前基线；`L93/L96` 脚本注释 → `e2e 221` / `ui_flow 138`，补 `engine 53` 与 `store_conformance 94`
+1. `docs/README.md:4-6` 头部 → `v3.2` + 当前基线；`L93/L96` 脚本注释 → `e2e 221` / `ui_flow 138`，补 `engine 54` 与 `store_conformance 94`
 2. 历史交付快照（`L58/L70/L79/L88` 等）**保留原数字 + 补一行「为当时验收快照，非当前基线」**（lead 已裁决，禁止统一改写）
 3. `docs/03:79` `21 个` → `29 个`，补齐 12 个缺 op（`tokenDel`/`turnEnd`/`phaseNext`/`turnPass`/`warmup`/`handAdjust`/`pay`/`wakeup`/`declAdd`/`declCost`/`declPay`/`declClear`），删掉 `L96` 把 HTTP `act=leave` 误算成 op 的条目
 4. `docs/05:36-39` → 「已交付；仅房间状态仍为 JSON 文件 + `flock`」

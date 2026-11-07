@@ -563,28 +563,33 @@ if (effects) {
       return { ok: bad.length === 0, actual: bad.length ? J(bad) : '引用隔离全通过' };
     });
 
-  /* ── P-08~P-10 · 契约 v3 语义（Master 2026-11-06 修正）：
-       ● 实心 = 可以出 → placeable；○ 空心 与 － = 不能出 → forbidden；unknown 恒空。
+  /* ── P-08~P-10 · 契约 v4 语义（Master 2026-11-07 裁决「官方记法不统一」）：
+       官方在同一套记法里符号约定不统一 ——
+         [○－○／○－○]（CH-3229）、[○○○／－○－]（CH-3228/K/B）：○ 能出、－ 不能出
+         [●○●/○●○]（CH-4626）：● 能出、○ 不能出
+       引擎规则（覆盖全库 5 张卡 / 3 种片段）：`－` 恒不能出；
+       片段含 `●` → `●` 能出、`○` 不能出；片段不含 `●` → `○` 能出。
+       ⚠️ 不可全局固定「● 恒能出」——那会让 CH-3229 / CH-3228 系得出「0 格能出」。
        validCount/invalidCount 仍是 v1 纯语法计数，语义一律看三个数组。 ── */
   const sem = (r) => {
     const pick = (arr) => (Array.isArray(arr) ? arr : []).map(x => x.band + ':' + x.col).sort().join(',');
     return { yes: pick(r.placeable), no: pick(r.forbidden), unk: pick(r.unknown) };
   };
 
-  test('P-08', '契约 v3 归类：三种真实片段的 placeable/forbidden 逐格正确（front/back × left/center/right）',
-    'A/C 无可出格、B 三格可出',
+  test('P-08', '契约 v4 归类：三种真实片段的 placeable/forbidden 逐格正确（front/back × left/center/right）',
+    'A/C ○ 能出 4 格、B ● 能出 3 格',
     () => {
       const a = sem(effects.parsePosSpec(RAW_A));
       const b = sem(effects.parsePosSpec(RAW_B));
       const c = sem(effects.parsePosSpec(RAW_C));
-      const ok = !!(a.yes === '' && a.unk === '' && a.no.split(',').length === 6
+      const ok = !!(a.yes === 'back:left,back:right,front:left,front:right' && a.unk === '' && a.no === 'back:center,front:center'
         && b.unk === '' && b.yes === 'back:center,front:left,front:right'
         && b.no === 'back:left,back:right,front:center'
-        && c.yes === '' && c.unk === '' && c.no.split(',').length === 6);
+        && c.yes === 'back:center,front:center,front:left,front:right' && c.unk === '' && c.no === 'back:left,back:right');
       return { ok, actual: J({ A: a, B: b, C: c }) };
     });
 
-  test('P-09', '契约 v3 边界：● 只进 placeable、○/－ 只进 forbidden、unknown 恒空；非法输入三数组为空',
+  test('P-09', '契约 v4 边界：能出标记只进 placeable、其余只进 forbidden、unknown 恒空；非法输入三数组为空',
     '归类互斥且无遗漏',
     () => {
       const bad = [];
@@ -605,27 +610,27 @@ if (effects) {
       return { ok: bad.length === 0, actual: bad.length ? J(bad) : '三片段 6/6 归类 + 5 种非法输入全空' };
     });
 
-  test('P-10', 'validCount 是纯语法计数（非－ 个数），不等于可出格数 placeable.length',
-    'B: validCount=6 但 placeable=3；A/C: validCount=4 但 placeable=0',
+  test('P-10', 'validCount 是纯语法计数（○+● 个数），与可出格数 placeable.length 是两回事',
+    'B: validCount=6 但 placeable=3；A/C: validCount=4 且 placeable=4（该片段 ○ 恰是能出标记）',
     () => {
       const a = effects.parsePosSpec(RAW_A), b = effects.parsePosSpec(RAW_B), c = effects.parsePosSpec(RAW_C);
-      const ok = !!(a.validCount === 4 && a.placeable.length === 0
+      const ok = !!(a.validCount === 4 && a.placeable.length === 4
         && b.validCount === 6 && b.placeable.length === 3
-        && c.validCount === 4 && c.placeable.length === 0
+        && c.validCount === 4 && c.placeable.length === 4
         && a.invalidCount === 2 && b.invalidCount === 0 && c.invalidCount === 2);
       return { ok, actual: J({ A: [a.validCount, a.placeable.length], B: [b.validCount, b.placeable.length], C: [c.validCount, c.placeable.length] }) };
     });
 
-  /* P-11 = 契约 v3「另补一条」：钉住 validCount 是纯语法计数、≠ placeable.length；
+  /* P-11 = 契约 v4 加固：钉住 validCount 是纯语法计数（○+● 总数）；
      同时补齐 P-08~P-10 未覆盖的 bands / r,c / cells[].mark 级归类核验。
-     P-01~P-10 一字不动（P-08~P-10 已由并行进程按 v3 口径写入，此处不重写、不重复）。 */
-  test('P-11', '契约 v3 加固：bands=[front,back]、三数组 band/col/r/c 与 cells[].mark 严格对应（●→placeable；○/－→forbidden），并钉住 validCount 为纯语法计数 ≠ placeable.length',
-    'validCount=○/● 个数；placeable 只数 ●；forbidden 数 ○/－',
+     P-01~P-10 一字不动（P-08~P-10 已按 v4 口径改写）。 */
+  test('P-11', '契约 v4 加固：bands=[front,back]、三数组 band/col/r/c 与 cells[].mark 严格对应（能出标记按片段是否含 ● 定：含→●、不含→○；－ 恒 forbidden），并钉住 validCount = ○+● 总数（纯语法计数）',
+    'validCount=○+● 个数；placeable 只数能出标记；forbidden 数其余（含全部 －）',
     () => {
       const cases = [
-        [RAW_A, 4, 2, 0, 6],
+        [RAW_A, 4, 2, 4, 2],
         [RAW_B, 6, 0, 3, 3],
-        [RAW_C, 4, 2, 0, 6],
+        [RAW_C, 4, 2, 4, 2],
       ];
       const bad = [];
       for (const [raw, vc, ic, pl, fb] of cases) {
@@ -639,10 +644,14 @@ if (effects) {
           bad.push(J(raw) + ': placeable.length=' + J(r.placeable && r.placeable.length) + ' 期望 ' + pl);
         if (!Array.isArray(r.forbidden) || r.forbidden.length !== fb)
           bad.push(J(raw) + ': forbidden.length=' + J(r.forbidden && r.forbidden.length) + ' 期望 ' + fb);
-        if (r.validCount === r.placeable.length)
-          bad.push(J(raw) + ': validCount 与 placeable.length 相等 → 语法/语义混淆');
-        if (Array.isArray(r.forbidden) && r.forbidden.length <= r.invalidCount)
-          bad.push(J(raw) + ': forbidden 未包含 ○（只数了 －）');
+        const cells = Array.isArray(r.cells) ? r.cells : [];
+        const countMark = (ch) => cells.filter(x => x && x.mark === ch).length;
+        if (r.validCount !== countMark('○') + countMark('●'))
+          bad.push(J(raw) + ': validCount ≠ ○+● 总数');
+        if (r.invalidCount !== countMark('－'))
+          bad.push(J(raw) + ': invalidCount ≠ － 个数');
+        if (r.forbidden.length < r.invalidCount)
+          bad.push(J(raw) + ': forbidden 未包含全部 －（invalidCount=' + r.invalidCount + '）');
         if (r.validCount + r.invalidCount !== r.nRows * r.nCols)
           bad.push(J(raw) + ': 语法计数未覆盖全部格');
         if (!Array.isArray(r.bands) || J(r.bands) !== J(['front', 'back']))
@@ -652,20 +661,66 @@ if (effects) {
             if (x && x.r === (e && e.r) && x.c === (e && e.c)) return x.mark;
           return '<none>';
         };
+        const wantMark = raw.indexOf('●') !== -1 ? '●' : '○';   // 契约 v4：含 ● → ● 能出；否则 ○ 能出
         for (const e of (Array.isArray(r.placeable) ? r.placeable : [])) {
           const m = markAt(e);
-          if (m !== '●') bad.push(J(raw) + ': placeable 指向 mark=' + J(m) + ' @' + J(e));
+          if (m !== wantMark) bad.push(J(raw) + ': placeable 指向 mark=' + J(m) + '（期望 ' + wantMark + '）@' + J(e));
           if (!e || e.band !== (e.r === 0 ? 'front' : 'back') || !['left', 'center', 'right'].includes(e.col) || e.c !== ['left', 'center', 'right'].indexOf(e.col))
             bad.push(J(raw) + ': placeable 的 band/col/r/c 不自洽 @' + J(e));
         }
         for (const e of (Array.isArray(r.forbidden) ? r.forbidden : [])) {
           const m = markAt(e);
-          if (m !== '○' && m !== '－') bad.push(J(raw) + ': forbidden 指向 mark=' + J(m) + ' @' + J(e));
+          if (m === wantMark) bad.push(J(raw) + ': forbidden 混入了能出标记 mark=' + J(m) + ' @' + J(e));
+          if (m !== '○' && m !== '－' && m !== '●') bad.push(J(raw) + ': forbidden 指向未知 mark=' + J(m) + ' @' + J(e));
           if (!e || e.band !== (e.r === 0 ? 'front' : 'back') || !['left', 'center', 'right'].includes(e.col) || e.c !== ['left', 'center', 'right'].indexOf(e.col))
             bad.push(J(raw) + ': forbidden 的 band/col/r/c 不自洽 @' + J(e));
         }
       }
       return { ok: bad.length === 0, actual: bad.length ? J(bad) : '3/3 片段语法/语义分离 + band/col/r/c + mark 归类全通过' };
+    });
+
+  /* P-12 = 契约 v4 专属：钉住「官方记法不统一」这条规则本身。
+     全库只有 3 种真实片段（5 张卡），规则按「片段是否含 ●」自适应；
+     本条另加两个构造片段（只有 ○ / 只有 ●），验证规则在未出现过的形状上不退化。 */
+  test('P-12', '契约 v4「官方记法不统一」：含 ● 的片段 ● 能出 / ○ 不能；不含 ● 的片段 ○ 能出；－ 恒不能出',
+    '3 种真实片段 + 2 个构造片段全覆盖',
+    () => {
+      const cases = [
+        ['[○－○／○－○]', 'circle'],   // CH-3229
+        ['[○○○／－○－]', 'circle'],   // CH-3228 系
+        ['[●○●/○●○]', 'filled'],     // CH-4626
+        ['[○／○]', 'circle'],         // 构造：只有 ○（官方无此例）
+        ['[●／●]', 'filled'],         // 构造：只有 ●（官方无此例）
+      ];
+      const bad = [];
+      for (const [raw, mode] of cases) {
+        let r;
+        try { r = effects.parsePosSpec(raw); }
+        catch (e) { bad.push(J(raw) + ': THROW ' + ((e && e.message) || e)); continue; }
+        if (!r || r.ok !== true) { bad.push(J(raw) + ': ok 非 true'); continue; }
+        const wantMark = mode === 'filled' ? '●' : '○';
+        const cells = Array.isArray(r.cells) ? r.cells : [];
+        const nWant = cells.filter(x => x && x.mark === wantMark).length;
+        if ((r.placeable || []).length !== nWant)
+          bad.push(J(raw) + ': placeable.length=' + J(r.placeable && r.placeable.length) + ' 期望 ' + nWant + '（能出标记 ' + wantMark + '）');
+        for (const e of (r.placeable || [])) {
+          const cell = cells.find(x => x && x.r === e.r && x.c === e.c);
+          if (!cell || cell.mark !== wantMark) bad.push(J(raw) + ': placeable 的 mark ≠ ' + wantMark + ' @' + J(e));
+        }
+        for (const e of (r.forbidden || [])) {
+          const cell = cells.find(x => x && x.r === e.r && x.c === e.c);
+          if (!cell) { bad.push(J(raw) + ': forbidden 指向不存在的格 @' + J(e)); continue; }
+          if (cell.mark === wantMark) bad.push(J(raw) + ': forbidden 混入了能出标记 ' + wantMark + ' @' + J(e));
+          if (cell.mark !== '○' && cell.mark !== '－' && cell.mark !== '●') bad.push(J(raw) + ': forbidden 指向未知 mark=' + J(cell.mark));
+        }
+        for (const cell of cells) {
+          if (cell && cell.mark === '－') {
+            const inForbidden = (r.forbidden || []).some(e => e.r === cell.r && e.c === cell.c);
+            if (!inForbidden) bad.push(J(raw) + ': `－` 未进 forbidden @' + J(cell));
+          }
+        }
+      }
+      return { ok: bad.length === 0, actual: bad.length ? J(bad) : '5/5 片段的能出标记判定全对' };
     });
 }
 

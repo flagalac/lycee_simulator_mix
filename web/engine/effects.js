@@ -77,16 +77,28 @@
       };
     }
 
-    /* ⚠️ 待确认：语义由 Master 2026-11-06 裁决；`●` 可出、`○` 不可出（Master 2026-11-06 修正）；
-     * 「哪一方的场地」仍待确认；`○` 与 `－` 是否需进一步区分仍待确认。
-     * （规则书全文原无该图形记法定义：658/673 指列 / オーダー基准，416 行「○－無限大」是数学符号。）
+    /* 语义裁决：Master 2026-11-06 裁决结构（／分前后列 × 左中右）；
+     * Master 2026-11-07 裁决「官方记法不统一」这一关键事实（契约 v4）。
+     * ⚠️ 仍待确认：「哪一方的场地」—— 它只影响 band/col 的语义与「能否映射 A~L 字母」，
+     *    不影响下面的「能出 / 不能出」判定，故与 v4 实施互不阻塞。
+     * （规则书全文原无该图形记法定义：658/673 指列 / オーダー基准，且以「効果の使用者」为基准；
+     *   416 行「○－無限大」是数学符号。官方卡面 CH-3229 实印为「登場場所」＝这张卡能站哪几格。）
      * 读法：以 ／ 或 / 分两段 → 左段 = 前列(front)，右段 = 后列(back)；
      * 每段第 0/1/2 字符 = 左列(left) / 中列(center) / 右列(right)。
-     * ● = 可以出 → placeable；○ / － = 不能出 → forbidden；unknown 恒空（无未定义标记）。
+     *
+     * 能出 / 不能出（契约 v4）：官方在同一套记法里用了**不统一**的符号约定 ——
+     *   [○－○／○－○]（CH-3229）、[○○○／－○－]（CH-3228/K/B）：○ = 能出、－ = 不能出
+     *   [●○●/○●○]（CH-4626）：● = 能出、○ = 不能出
+     *   → **不能**全局固定「● 恒能出」（那会让 CH-3229 / CH-3228 系得出「0 格能出」）。
+     *     判定规则（覆盖全库 5 张卡 / 3 种片段）：
+     *       `－` 恒不能出；
+     *       片段含 `●` → `●` 能出、`○` 不能出；
+     *       片段不含 `●` → `○` 能出。
+     * unknown 恒空（无未定义标记）。
      * bands 仅在 2 段 × 3 列时 = ['front','back']；其它合法形状 bands=[]，
      * 三组数组的 band/col 填 null、r/c 照填（不臆造列位）。
      * 全库 9728 卡仅 5 张 / 3 种片段，均为 2 段 × 3 列。
-     * validCount / invalidCount 是纯语法计数（非 － 个数 / － 个数），与「可否出场」无关，
+     * validCount / invalidCount 是纯语法计数（○ 与 ● 合计 / － 的个数），与「可否出场」无关，
      * 不改名、不改口径；语义一律看 placeable / forbidden。
      * 边界：不映射 A~L 字母、不点亮桌面格子、不做任何规则判定、不输出 seat/slot。
      * 非法输入（null / 非字符串 / 空串 / 行列数不等 / 无有效标记 / 未知字符）
@@ -139,11 +151,18 @@
       res.validCount = validCount;
       res.invalidCount = invalidCount;
 
-      // 语义层（Master 2026-11-06 裁决 + 同日修正）：● → placeable；○ / － → forbidden；unknown 恒 []。
+      // 语义层（契约 v4 · Master 2026-11-07 裁决）：官方记法**不统一** —— 不能全局固定「● 恒能出」。
+      //   `－` 恒不能出；片段含 `●` → `●` 能出、`○` 不能出；片段不含 `●` → `○` 能出。
       // 仅「2 段 × 3 列」给 band=front/back、col=left/center/right；其它合法形状 bands 为空，
       // 三组数组的 band/col 填 null、r/c 照填。cells 保持 v1 原样（未追加 band/col）。
       var isGrid23 = (res.nRows === 2 && res.nCols === 3);
       if (isGrid23) res.bands = BAND_NAMES.slice();
+      var hasFilled = false, hr, hc;
+      for (hr = 0; hr < rows.length && !hasFilled; hr++) {
+        for (hc = 0; hc < rows[hr].length; hc++) {
+          if (rows[hr][hc] === '●') { hasFilled = true; break; }
+        }
+      }
       var placeable = [], forbidden = [], unknown = [], item, r, c, mk;
       for (r = 0; r < rows.length; r++) {
         for (c = 0; c < rows[r].length; c++) {
@@ -153,8 +172,9 @@
             col:  isGrid23 ? COL_NAMES[c] : null,
             r: r, c: c
           };
-          if (mk === '●') placeable.push(item);
-          else if (mk === '○' || mk === '－') forbidden.push(item);
+          if (mk === '－') forbidden.push(item);
+          else if (mk === '●') { if (hasFilled) placeable.push(item); else forbidden.push(item); }
+          else if (mk === '○') { if (hasFilled) forbidden.push(item); else placeable.push(item); }
           // 白名单已挡住其它字符，unknown 保持为空数组
         }
       }

@@ -41,7 +41,7 @@ php -S 127.0.0.1:8642 server/router.php      # 入口 http://127.0.0.1:8642/web/
 ## 3. 测试基线（说"绿了"必须带数字）
 
 ```bash
-node tools/engine_check.js      # 53 条（含 P-01~P-11 位置记法解析），纯 Node，零浏览器零服务器
+node tools/engine_check.js      # 54 条（含 P-01~P-12 位置记法解析 · 契约 v4），纯 Node，零浏览器零服务器
 node tools/ui_flow_check.js     # ~138 条，需要 8642 在跑（L-U52 已加固 [hidden] !important / --tbH 护栏）
 node tools/e2e_check.js         # 221 条，需要 8642 在跑（自建自清测试房间）
 ```
@@ -112,7 +112,7 @@ node tools/collab.js claim T-012 b --by cb        # 认领 B 域（有人占着�
 node tools/collab.js handoff --to wb --title "..." --body "..."   # 写交接单
 node tools/collab.js inbox --by wb                # 看别人交给我什么
 node tools/collab.js done T-012 --by cb --note "..."              # 归档任务 + 释放域锁
-node tools/collab.js verify                       # 语法 + engine 53 条
+node tools/collab.js verify                       # 语法 + engine 54 条
 node tools/collab.js verify --full                # 再加 ui_flow + e2e（需 8642 在跑）
 ```
 
