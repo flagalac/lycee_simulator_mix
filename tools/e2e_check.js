@@ -974,12 +974,22 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   // op 全集清点
   const apiSrc = fs.readFileSync(path.join(ROOT, 'server', 'api.php'), 'utf8');
   const opCases = Array.from(apiSrc.matchAll(/case '([a-zA-Z]+)': \{/g)).map(m => m[1]);
+  // 全集 = 29 个（server/api.php applyOps switch 的实际 case 数，无 default）。
+  // ⚠️ 这份清单必须与 docs/03-architecture.md「已实现 ops 全集」逐个对齐：
+  //    少列 = 断言变成「只验列出的那几个存在」，新增 op 漏了也不会红（静默失效）。
   const expectOps = ['init', 'draw', 'move', 'shuffle', 'flip', 'rotate', 'see', 'exileAll', 'token', 'tokenDel',
-    'stack', 'marker', 'reveal', 'roll', 'coin', 'undo', 'janken', 'restart'];
+    'stack', 'marker', 'reveal', 'roll', 'coin', 'undo', 'janken', 'restart',
+    // v1.3 回合/阶段
+    'turnEnd', 'phaseNext', 'turnPass', 'warmup', 'handAdjust', 'pay', 'wakeup',
+    // v2.4 宣言区
+    'declAdd', 'declCost', 'declPay', 'declClear'];
   const missing = expectOps.filter(o => !opCases.includes(o));
-  chk('B-42', 'op 全集清点（docs/README 称 19 个 op）', '18 个 case 全部可用',
-    `实测 ${opCases.length} 个：[${opCases.join(',')}]；缺失=[${missing.join(',')}]`,
-    missing.length === 0, '文档称 19 个 op，代码 switch 实际 18 个 case（含 tokenDel）→ 文档与代码不符，交主控处理');
+  const extra = opCases.filter(o => !expectOps.includes(o));
+  chk('B-42', 'op 全集清点（docs/03 称 29 个 op）', '29 个 case 全部可用，且无清单外的多余 case',
+    `实测 ${opCases.length} 个：[${opCases.join(',')}]；缺失=[${missing.join(',')}]；清单外=[${extra.join(',')}]`,
+    missing.length === 0 && extra.length === 0,
+    '清单与 server/api.php 的 applyOps switch 双向对齐（缺=代码少实现，多=文档漏登记）；'
+    + '两边任一方向不一致都必须先对齐口径再改代码');
 
   // 异常参数健壮性
   const junk = await op(RID, T1, '', [{ op: 'move', ids: ['abc', null, -1], zone: '不存在区' }, { op: 'marker', ids: [99999], text: '', delta: 0 }, { op: 'roll', n: -5 }, { op: '未知op' }]);

@@ -12,7 +12,9 @@
 └────────────────────────────────┘      └─── server/rooms/*.json ──┘
 ```
 
-- 无数据库、无长连接：房间 = 一个 JSON 文件 + flock。重启 PHP 即清档。
+- **房间状态无长连接**：房间 = 一个 JSON 文件 + `flock`。重启 PHP 即清档。
+  ⚠️ 这是**房间状态**的存储方式；账号与卡组库已由 v2.0 / v2.1 交付双后端（`JsonFileStore` / `MysqlStore`，
+  见 `docs/14`），可用 `LYCEE_STORE_BACKEND=mysql` 切换 —— 但**房间状态本身仍是 JSON 文件**（`server/rooms/`）。
 - 双端渲染同一份状态快照，服务端不做规则判定（与原版一致，规则辅助层是纯前端）。
 
 ## 2. 房间状态模型（api.php 内部结构）
@@ -23,7 +25,10 @@
   "players": { "1": {"name":"Alice","token":"..."}, "2": {...}, "spec": [...] },
   "janken": {"1": 1, "2": 3},          // 1石2剪3布, 双方出手后裁决 first
   "first": "1",
-  "zones": {                            // 每个座位 7 区（v0.9 起：+tapped）
+  "zones": {                            // 每个座位 7 区：ZONES 常量 6 项(deck/hand/trash/exile/field/decl) + tapped
+                                        // ⚠️ tapped 故意不在 ZONES 常量里（否则任何卡都能 move 进横置区），
+                                        //   由 newZones() 显式建键 + 8 处 array_merge(ZONES,[TAPPED]) 手工接入
+                                        // ⚠️ decl 是 v2.4 新增；v1.0 删掉的 side 区已不存在
     "1": {
       "deck":  [ {"i":1,"c":"CH-0003","f":false} ],   // i=实例id f=faceup
       "hand":  [ {"i":2,"c":"CH-0004","f":true} ],
@@ -37,7 +42,8 @@
       // 独立横置区（Master 拍板的主动偏离：官方横置是卡片状态而非区域）
       // fromSlot 保证解除横置时能回到原格；道具跟着角色走，场地卡留在原格不动
       "tapped":[ {"i":3,"c":"CH-0001","f":true,"r":1,"slot":"tapped","layer":"char","fromSlot":"G"} ],
-      "trash": [], "exile": []          // v1.0 起 side 区已彻底删除（含服务端）
+      "trash": [], "exile": [],           // v1.0 起 side 区已彻底删除（含服务端）
+      "decl": []                          // v2.4 宣言区：幻影卡{g:1,ref:本体id,dq:连锁号} + 费用卡{dq}
     },
     "2": {...}
   },
@@ -76,10 +82,11 @@
 响应 = 操作者视角的完整 state（rev 递增）。其他玩家靠 `?act=state&rev=N` 轮询；
 rev 相同返回 `{same:true}` 空荷，省流量。
 
-### 已实现 ops 全集（v0.9，**21 个**）
+### 已实现 ops 全集（**29 个**，v3.2 口径）
 
-> 注：早期文档写的「19 个」有误。v0.9 新增 `tap` 相关语义**复用 `move` 的 `zone:tapped`**（不新增独立 op），
-> 本节清单以 `applyOps` 的 switch 实际 case 为准。
+> **计数真源**：`server/api.php` 的 `applyOps()` switch 的实际 `case` 分支数 = **29**（无 `default` 分支）。
+> 早期文档写的「19 个」（v0.8 前）与「21 个」（v0.9）均已过时。
+> ⚠️ `act=leave` 是 **HTTP 接口**（`AGENTS.md §2` 的 `act` 清单），**不是 op**，不要混进本清单计数。
 
 ```jsonc
 // —— 基础（v0.1）——
@@ -90,10 +97,10 @@ rev 相同返回 `{same:true}` 空荷，省流量。
 {"op":"flip","ids":[1]}  {"op":"rotate","ids":[1]} // rotate 对横置区的卡无效(归位须走 move)
 {"op":"shuffle"}                                   // 仅洗自己区
 {"op":"see","n":2,"from":"top"}                    // 看顶, 结果走 secret.see
-{"op":"janken","choice":1}  {"op":"token","text":"伤害2","x":400,"y":300}
-{"op":"restart"}                                   // 重开(同时清 hist/revealed)
 {"op":"exileAll"}                                  // 墓地全部除外
-{"op":"leave"}                                     // v0.8: 释放座位(HTTP act=leave, 非 op)
+{"op":"token","text":"伤害2","x":400,"y":300}
+{"op":"janken","choice":1}
+{"op":"restart"}                                   // 重开(同时清 hist/revealed)
 
 // —— 扩展（v0.3 新增）——
 {"op":"stack","ids":[5],"onto":3}                  // 叠卡: 只允许叠自己座位的牌; 子卡存于父卡 stack[]
@@ -102,7 +109,25 @@ rev 相同返回 `{same:true}` 空荷，省流量。
 {"op":"roll","n":6}                                // 骰子 n clamp[2,100]; 结果进 log 双方可见
 {"op":"coin"}                                      // 硬币; 同上
 {"op":"undo"}                                      // 回退本座位最近一次自己发起的 op
+{"op":"tokenDel","ids":[1]}                        // 删除卡上的计数标记(v0.7 P2 补属主校验)
+
+// —— 回合 / 阶段（v1.3 新增，docs/12）——
+{"op":"turnEnd"}                                   // スタートフェイズ終了: 清空本座位的唤醒名单
+{"op":"phaseNext"}                                 // start -> main -> end
+{"op":"turnPass"}                                  // TP 交棒、turn.no++、phase 复位 start、抽牌额度复位
+{"op":"warmup"}                                    // 抽牌手順: 抽 2 张(先攻第 1 回合 1 张); 记录 turn.drawn
+{"op":"handAdjust"}                                // 结束阶段手牌调整: 超过 7 张的部分从头依次弃置
+{"op":"pay","ids":[1]}                             // [T] 代償支付: 目标未行动角色原地旋转 90°(r=1), 不离场
+{"op":"wakeup","ids":[1]}                          // 唤醒: 场上已行动角色原地立回(r:1 -> 0); 记录 wakeup[seat]
+
+// —— 宣言区（v2.4 新增，docs/17）——
+{"op":"declAdd","id":1}                            // 在自己 field/trash 的本体旁建幻影(g=1, ref=本体id); 连锁号 dq 现算
+{"op":"declCost","seq":1,"ids":[2,3]}              // 为 seq 号宣言支付费用: 从自己手牌取卡进 decl
+{"op":"declPay","seq":1}                           // 支付完成: 费用卡 -> 墓地, 幻影保留并标 pd=1
+{"op":"declClear","seq":1}                         // 宣言失败/无效化: 幻影删除, 残留费用卡 -> 墓地(已付不退)
 ```
+
+**分组计数**：基础 12 + v0.3 扩展 6 + 回合/阶段 7 + 宣言区 4 = **29**。
 
 ### undo 语义（重要，v0.3 修订）
 `hist[$seat]` 每条存 `{z:zones快照, rv:revealed快照, tk:tokensUi快照, s1:opSeq1, s2:opSeq2}`。
@@ -112,7 +137,8 @@ rev 相同返回 `{same:true}` 空荷，省流量。
 栈上限 20 条。
 
 ### 待实现 ops（见 04-modules M2）
-`attach`、`revealRandom`、`stack` 指向 stack 子卡（当前 onto 只查顶层卡）。
+`attach`、`revealRandom`、`stack` 指向 stack 子卡（当前 `onto` 只查顶层卡）。
+（2026-11-07 复核：这三个在 `server/api.php` 的 `applyOps` switch 里**仍无对应 case**，结论未变。）
 
 ## 5. 前端渲染要点
 
