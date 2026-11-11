@@ -1,6 +1,7 @@
 # docs/20 · v3.3 迭代计划（2026-11-07 拟定）
 
-> 状态：**待 Master 拍板**。本文只做计划与排序，不改任何运行时代码。
+> 状态：**P1 / P3 / P4 已收口**（2026-11-08 ~ 11-11）；本文只做计划与排序，不改任何运行时代码。
+> 仍待 Master 拍板的是 §6 与「卡背接入派单」。原始计划文本保留作沿革，各段顶部的完成注记优先。
 > 规则真源 `AGENTS.md` · 当前看板 `.collab/STATE.md` · 协作 CLI `tools/collab.js`
 > 拟定时已复跑全量验收，数字均为实测，不是沿用记忆。
 
@@ -45,7 +46,7 @@ v3.2 之后继续堆功能，只会让**已经明显失真的文档与协作资�
 | G4 | CB 交接单未 ack（仍躺在 `outbox/wb/`） | `20261106-from-cb-lycee-v31-handoff.md` | — | ✅ 本轮已 ack |
 | G5 | `collab status` 读不出 `**E**` 加粗写法的域，显示 `[-]` | T-005/006/007 卡片 | D | ✅ 本轮已修 |
 | G6 | `L-U52` 的 `logCssBody52` 用非全局 `exec`，只匹配 `web/style.css:405`，漏 `:483` 媒体内同选择器规则 | auditor 复核，STATE「后续债务」 | D | **封版中，需解封** |
-| G7 | 中文卡名 / 卡背 / 13 条 CDN 缺图 | `web/cards.zh.json` 不存在、仅 `.example`；`web/sleeves/` 空；`data/cdn_missing.json` 13 条 | 内容 | **阻塞**：缺素材来源 + 归属域 |
+| G7 | ~~中文卡名 / 卡背 / 13 条 CDN 缺图~~ → **仅剩「卡背接入」** | `.collab/tasks/T-004.md` §0 | 内容 → B/C + A | ✅ **2026-11-11 收口**：中文卡名 Master 取消；13 条缺图实测**全有本地兜底图**（`web/cards/` 9728 张里 13 张全在、`cards.json` 全在，7 条 CDN 已恢复 200）→ **不是缺口**；官方卡背原图已落盘 `web/sleeves/lycee-overture-official-back.jpg`。剩余仅「接入」：改 B/C 域 4 处 `back` + A 域 `e2e_check.js:2796` 的 `D-03` 断言，**两端须串行** |
 | G8 | 位置记法 2 项语义待裁决 | `.collab/STATE.md` 决策更新表 ⑥⑦ | E | ✅ **已结案**（契约 v4 `7e7039a` + 取证 T-009） |
 | G9 | 手牌 n>40 纯数量溢出（step 兜底 30 → 总宽 1274 > 970） | `docs/18:284-285` | B | 低优先，文档判定实际牌局不常见 |
 
@@ -104,11 +105,21 @@ CB lead 已封版：「任何人不得再修改 `tools/ui_flow_check.js` 的断�
 > （假名 42 万 / CJK 40 万，`?` 仅 61 个），只有 Unity 侧历史产物 `data/carddb.json` 是乱的，而**前端不使用它**。
 > 详见 `.collab/tasks/T-009.md §五`。**不构成待立项缺陷。**
 
-### P4 · T-004 内容补齐（**阻塞，需 Master 输入**）
+### P4 · T-004（✅ **2026-11-11 收口**，仅剩卡背接入）
 
-- 缺：中文卡名数据源、卡背素材、`data/cdn_missing.json` 13 条卡图
-- 需先指定**归属域**：`web/cards.zh.json` 位于 CB 的 `web/` 目录，直接 `claim b` 会撞车
-- 可先独立处理 13 条 CDN 缺图（纯素材，不涉及域冲突）
+> **Master 裁决**：「T-004中文卡名不需要。卡背网上找找素材。」
+
+| 原缺口 | 结果 |
+|---|---|
+| 中文卡名数据源 | ❌ **取消** —— `web/zh.js` 覆盖机制与 `cards.zh.json.example` 保留（已交付、无副作用），不补内容、不做众包入口。`docs/04` / `docs/05` 的「待补」口吻已同步 |
+| 卡背素材 | ✅ **官方原图已落盘** `web/sleeves/lycee-overture-official-back.jpg`（200×279 / 32,521 B，来源 `https://lycee-tcg.com/cardlist/images/format.jpg`）。依据规则书 `128`（全卡共通裏面）/ `134`（裏面 `ＬｙｃｅｅＯｖｅｒｔｕｒｅ` logo）+ 官方 2024-04 规则手册封面同款主视觉 |
+| 13 条 CDN 缺图 | ✅ **结案，不是缺口** —— 本地 9728 张导出图里 13 张全在、`cards.json` 全在（三级降级第二级即命中），CDN 重测 7 条已恢复 200。`data/cdn_missing.json` 降为历史快照 |
+
+**剩余唯一动作：接入**（非阻塞，需派 CB）。4 处 `back` 内联 SVG 常量在
+`web/app.js`（B）/ `detail.js` / `extras.js` / `gallery.js`（C），官方素材 200×279 与占位 200×280 尺寸几乎一致，替换不需改布局。
+⚠️ `tools/e2e_check.js:2796` 的 `D-03` 写死 `data:image/svg`，换 jpg **必红** →
+CB 定 `src` 形态 → WB 同步改 A 域断言（不增删 `chk()`）→ 一起 `verify --full`。
+三方案与禁止事项见 `.collab/outbox/cb/20261111-from-wb-cardback-asset-handoff.md`。
 
 ### 暂缓 / 不做（保持）
 
