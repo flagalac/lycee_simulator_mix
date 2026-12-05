@@ -29,7 +29,8 @@
  *   LYCEE_DEBUG_CHAIN=1                打印 chain 分支的等待/节流细节（排查卡顿用，默认关）
  *
  * 自动结算（v4）：AI 走服务端同一套 chain 状态机（docs/28 §3）——
- *   自己主阶段挑 EV 宣言 → 付费用 → 对方/自己 pass → resolve；对方宣言时只在自己有优先权时 pass 一次。
+ *   自己主阶段挑卡宣言（角色/场地带 slot，道具带 host，EV 无落点）→ 付费用 → 双方 pass → resolve；
+ *   对方宣言时只在自己有优先权时 pass 一次。
  *   后端还没有 chain 时会打印 `[chain] 后端未就绪，降级旧路径` 并退回老的「挑卡 → move」逻辑。
  *
  * 定位说明：本项目是「手动桌面 + 规则辅助」，不是裁决器。AI 只做桌面级动作
@@ -227,10 +228,10 @@ function freeItemSlot(field) {
 /* ────────────────────── chain 状态机（v4 自动结算 · 契约 docs/28 §3） ────────────────────── *
  * 真人前端和 AI 走同一套裁决：宣言 → 支付费用 → 询问对应 → 无对应才结算。
  * AI 在这个状态机里只做四件事（respond 留给人，AI 一律 pass，不做对应）：
- *   declare  在自己手牌里挑一张宣言（卡不移出手牌）
+ *   declare  在自己手牌里挑一张宣言（角色/场地带 slot、道具带 host、EV 固定进墓地）
  *   payCost  把自己那条链的费用逐张弃手牌付清（绝不用 op:'pay' —— 那是 [T] 代偿）
- *   pass     对应窗口里自己有优先权时 pass 一次（节流，绝不刷屏）
- *   resolve  window==='resolve' 且自己有优先权时让服务端结算（逆序由服务端负责）
+ *   pass     对应窗口里自己有优先权时 pass 一次（幂等，绝不刷屏）
+ *   resolve  window==='resolve' 且自己有优先权时让服务端结算（逆序与落卡都由服务端负责）
  * 空链 = chain:null → 完全走旧逻辑（不回归）。
  *
  * 降级：后端还没这 5 个 op 时，state 里根本没有 chain 键 —— 打印一行
@@ -258,40 +259,118 @@ function isChainOps(ops) {
 }
 
 /**
- * 挑一张「只能靠 chain 才用得出去」的卡来宣言：EV（layer==='other'）。
- * 为什么不挑角色 / 道具 / 场地：宣言只是把卡写进 chain.items，卡仍留在手牌、也不会落到格位上
- * （服务端 resolve 只执行 ast，不做落场）—— 那等于绕过「站位限制」。所以角色/道具/场地
- * 继续走旧路径的 move（站位 / 同名 / 逐卡付费三条能力原样保留），而 EV 在旧路径里本来就不出
- * （planMoves 只看 char/item/area），走 chain 是净新增。
+ * 挑一张要宣言的卡，并按 docs/28 §3.1 的 dst 规则带好落点（Master 01:13 契约更新）：
+ *   角色 / 场地 → 必须显式带 slot（服务端不带 slot 会用「第一个空格」兜底，那就绕过站位限制了）
+ *   道具       → 带 host = 链上**自己那条角色宣言**的 seq（服务端只认自己座位，指错会被拒）
+ *   EV(other)  → 不带落点，固定进墓地
+ * 挑卡顺序沿用旧路径：角色 → 道具 → 场地 → EV（EV 旧路径本来就不出，放最后）。
+ * 站位限制 / 同名过滤 / 逐卡付费三条能力仍由 freeAllowedCharSlot / VALIDATE.nameKey / planCost 判定。
+ *
+ * @returns {{card: object, body: object}|null}  null = 这一拍没有可宣言的牌
  */
-function pickDeclareCard(hand, ctx) {
+function planDeclare(hand, field, chain, ctx) {
+  const tag = ctx.tag || 'AI';
+  const done = ctx.declared || new Set();
+  const visible = (hand || []).filter(
+    (c) => typeof c.c === 'string' && c.c && !done.has(String(c.i))
+  );
+  const affordable = (c) => {
+    const pc = planCost(hand, c);
+    if (!pc.ok) console.log(`[${tag}] ${c.c} 宣言费用不足：${pc.detail}`);
+    return pc.ok;
+  };
+  const say = (c, extra) => console.log(`[${tag}] ${c.c} → declare${extra}`);
+
+  // ① 角色：登场制限 + 同名过滤 + 付得起
+  const onField = new Set(
+    field.filter((c) => c.layer === 'char' && c.c).map((c) => VALIDATE.nameKey(c.c)).filter(Boolean)
+  );
+  const chars = visible.filter((c) => layerOf(c.c) === 'char')
+    .filter((c) => { const k = VALIDATE.nameKey(c.c); return !k || !onField.has(k); });
+  const ready = chars.filter((c) => Number(c.r || 0) === 0);
+  for (const c of ready.concat(chars.filter((x) => Number(x.r || 0) !== 0))) {
+    const slot = freeAllowedCharSlot(field, c.c);
+    if (!slot) continue;                        // 允许格全满 → 这张不出，更不塞 AF
+    if (!affordable(c)) continue;
+    say(c, ` slot=${slot}`);
+    return { card: c, body: { op: 'declare', ids: [c.i], slot } };
+  }
+
+  // ② 道具：必须能挂到「链上自己那条角色宣言」（host = 那条 seq），否则留着别宣言
+  const items = visible.filter((c) => layerOf(c.c) === 'item');
+  if (items.length) {
+    const hostSeq = ((chain && chain.items) || [])
+      .filter((it) => String(it.seat) === String(ctx.seat) && it.layer === 'char')
+      .map((it) => Number(it.seq))[0] || 0;
+    if (hostSeq > 0) {
+      for (const c of items) {
+        if (!affordable(c)) continue;
+        say(c, ` host=#${hostSeq}`);
+        return { card: c, body: { op: 'declare', ids: [c.i], host: hostSeq } };
+      }
+    }
+  }
+
+  // ③ 场地卡：格子允许即可
+  const areas = visible.filter((c) => layerOf(c.c) === 'area');
+  if (areas.length) {
+    const slot = freeAreaSlot(field);
+    if (slot) {
+      for (const c of areas) {
+        if (!affordable(c)) continue;
+        say(c, ` slot=${slot}`);
+        return { card: c, body: { op: 'declare', ids: [c.i], slot } };
+      }
+    }
+  }
+
+  // ④ EV：固定进墓地，不带落点
+  for (const c of visible.filter((x) => layerOf(x.c) === 'other')) {
+    if (!affordable(c)) continue;
+    say(c, '');
+    return { card: c, body: { op: 'declare', ids: [c.i] } };
+  }
+
+  return null;
+}
+
+/**
+ * 链上已有自己那条角色宣言时，给它挂一张道具：body 带 host = 那条角色宣言的 seq。
+ * 服务端只认自己座位的 host（指错会被拒），所以这里只在自己那条 char item 上用。
+ */
+function planItemDeclare(hand, hostSeq, ctx) {
   const done = ctx.declared || new Set();
   for (const c of (hand || [])) {
     if (typeof c.c !== 'string' || !c.c) continue;
-    if (layerOf(c.c) !== 'other') continue;          // 只宣言 EV，别抢旧路径的活
-    if (done.has(String(c.i))) continue;             // 本回合已宣言过，不再重复
+    if (layerOf(c.c) !== 'item') continue;
+    if (done.has(String(c.i))) continue;
     const pc = planCost(hand, c);
     if (!pc.ok) { console.log(`[${ctx.tag || 'AI'}] ${c.c} 宣言费用不足：${pc.detail}`); continue; }
-    return c;
+    done.add(String(c.i));
+    console.log(`[${ctx.tag || 'AI'}] ${c.c} → declare host=#${hostSeq}`);
+    return { card: c, body: { op: 'declare', ids: [c.i], host: hostSeq } };
   }
   return null;
 }
 
 /**
  * chain===null 时自己开链：只有回合玩家在自己的主阶段才开（谁先宣言谁开链，
- * 规则 868-869 的 TP 先动）。返回 undefined = 不开，交旧逻辑。
+ * 规则 868-869 的 TP 先动）。自动结算开着时「出牌」就等于「宣言」，所以这里
+ * 也接管原来 move → field 的活；后端没这 5 个 op 时走不到这里（已降级）。
+ * 返回 undefined = 不开，交旧逻辑。
  */
 function openChain(state, seat, ctx) {
   const turn = state.turn || {};
   if (String(turn.tp) !== String(seat)) return undefined;
   if (String(turn.phase || '') !== 'main') return undefined;
-  if ((ctx.declareN || 0) >= 2) return undefined;    // 一拍最多 2 张，防同一张 EV 反复宣言
-  const pick = pickDeclareCard(((state.zones || {})[seat] || {}).hand || [], ctx);
-  if (!pick) return undefined;
-  ctx.declared.add(String(pick.i));
+  if ((ctx.declareN || 0) >= 12) return undefined;   // 硬上限：防状态机异常时无限宣言
+  const mine = (state.zones || {})[seat] || {};
+  const pick = planDeclare(mine.hand || [], mine.field || [], null, ctx);
+  if (!pick) return undefined;                       // 没牌 / 付不起 → 旧逻辑推进阶段
+  ctx.declared.add(String(pick.card.i));
   ctx.declareN = (ctx.declareN || 0) + 1;
-  console.log(`[chain] declare ${pick.c}（开链）`);
-  return [{ op: 'declare', ids: [pick.i] }];
+  console.log(`[chain] declare ${pick.card.c}（开链）`);
+  return [pick.body];
 }
 
 /**
@@ -312,6 +391,7 @@ function decideChain(state, seat, ctx) {
     ctx.declared = new Set();
     ctx.declareN = 0;
     ctx.payTry = new Map();
+    ctx.itemDeclared = false;
   }
 
   const ch = state.chain;
@@ -320,6 +400,7 @@ function decideChain(state, seat, ctx) {
   // 空链 = null：不挡旧路径，但 AI 自己可以「开链」（服务端 chainPrecheck 允许 chain===null 时 declare）
   if (!chOpen) {
     ctx.passTry = new Map();                   // 链关了 → 清 pass 重试台账，下一条链从头算
+    ctx.itemDeclared = false;                  // 新链可以再挂一张道具
     return openChain(state, seat, ctx);
   }
 
@@ -362,16 +443,29 @@ function decideChain(state, seat, ctx) {
 
   // ④ declare 窗口（契约里 window==='declare' 只在空链出现；这里留一份以防服务端前置空链态）
   if (win === 'declare') {
-    if (ctx.declareN >= 3) return undefined;   // 一拍最多宣言 3 张，剩下交给旧逻辑推进阶段
-    const pick = pickDeclareCard(hand, ctx);
+    if (ctx.declareN >= 12) return undefined;  // 硬上限，剩下交给旧逻辑推进阶段
+    const pick = planDeclare(hand, field, ch, ctx);
     if (!pick) return undefined;                // 没牌 / 付不起 → 旧逻辑推进阶段
-    ctx.declared.add(String(pick.i));
+    ctx.declared.add(String(pick.card.i));
     ctx.declareN++;
-    console.log(`[chain] declare ${pick.c}（宣言窗口）`);
-    return [{ op: 'declare', ids: [pick.i] }];
+    console.log(`[chain] declare ${pick.card.c}（宣言窗口）`);
+    return [pick.body];
   }
 
-  // ⑤ response 窗口：有优先权说明轮到我看对方宣言 —— AI 一律 pass。
+  // ⑤ 对应窗口、有优先权时：如果链上有自己那条**角色**宣言，顺手把道具挂上去（等价旧的「装备」）。
+  //    契约容许在 response 窗口继续 declare（只要 window!=='resolve' 且优先权在自己），
+  //    这是道具唯一能拿到 host 的时机 —— 每条链只挂一张，别把链无限延长。
+  if (win === 'response' && !ctx.itemDeclared) {
+    const hostSeq = items
+      .filter((it) => String(it.seat) === String(seat) && it.layer === 'char')
+      .map((it) => Number(it.seq))[0] || 0;
+    if (hostSeq > 0) {
+      const pick = planItemDeclare(hand, hostSeq, ctx);
+      if (pick) { ctx.itemDeclared = true; return [pick.body]; }
+    }
+  }
+
+  // ⑥ response 窗口：轮到我看对方宣言 —— AI 一律 pass。
   //    幂等靠**服务端记账**：自己那条 passes[seat] 已经是 true 就绝不再发（这是最准的
   //    「同一窗口只发一次」判据；比自己记代际可靠 —— 轮询可能跳过「链已关闭」那一帧）。
   //    另加一个重试上限：万一 pass 被拒（rev 不动），同一条链最多试 2 次，绝不刷屏。
@@ -623,6 +717,7 @@ async function runSeat(tag, room, token, seat, maxTurns, deck) {
    * chainOk: undefined=还没判过 / true=后端有 chain / false=已降级走旧路径 */
   const ctx = {
     tag,
+    seat,
     chainOk: undefined,
     turnNo: null,
     declared: new Set(),
