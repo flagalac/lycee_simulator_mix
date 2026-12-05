@@ -863,7 +863,9 @@ function chainPrecheck(array $r, string $seat, array $op): string {
         }
         case 'resolve': {
             if ($ch === null) return '没有进行中的连锁，无需结算';
-            if ($ch['window'] !== 'resolve') return '双方还没有都放弃对应，暂不能结算';
+            // 文案不要再说「双方都放弃」：非链主一 pass 就开结算窗口（单方即结算），
+            // 玩家看到「双方都放弃」会去找第二个「放弃对应」按钮 —— 而那个按钮根本不会出现。
+            if ($ch['window'] !== 'resolve') return '还没到结算窗口（等对方放弃对应）';
             if ($ch['priority'] !== $seat) return '现在不是自己的结算时机（优先权在 P' . $ch['priority'] . '）';
             return '';
         }
