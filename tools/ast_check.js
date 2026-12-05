@@ -194,6 +194,7 @@ const EXTRA = {
   it0102:  { type: 'unknown' },   // 持续性状态改变
   ev0144:  { type: 'unknown' },   // 多句里第 1 句不认得 → 整张降级
   ev0249:  { type: 'unknown' },   // ランダム弃牌 ≠ 玩家挑一张
+  ch0651:  { type: 'unknown' },   // 前两句可解析、第三句（手札上限）不可 → 整张降级，绝不只结算前两句
   zz0000:  { type: 'unknown' },   // 卡号不在卡库 → unknown(raw=无效果文本)
 };
 

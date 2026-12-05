@@ -399,6 +399,7 @@ function ast_selftest(): array
         ['it0102',  'IT-0102'],
         ['ev0144',  'EV-0144'],
         ['ev0249',  'EV-0249'],
+        ['ch0651',  'CH-0651'],
         ['zz0000',  'ZZ-0000'],
     ];
     foreach ($cards as $pair) {
