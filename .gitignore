@@ -51,3 +51,7 @@ server/store_data/*
 !server/store_data/web.config
 
 tmp_*.log
+# 子代理/临时探针的临时脚本（曾用 .tmp_probe.js / .tmp_chain.js 落根目录，别被 git add -A 带走）
+.tmp_*.js
+# 提交信息暂存（PowerShell 传中文长消息会被编码毁掉，一律写文件再 git commit -F）
+.collab/commit_msg.txt
