@@ -19,6 +19,9 @@ require_once __DIR__ . '/store.php';
 // v4.0 自动结算（docs/28 §3.3）：效果 AST v0 —— parseEffect() 解析白名单、applyEffect() 执行。
 // 放在独立文件里而不是塞进本文件：它只依赖 zones/log，不依赖房间锁与 auth，是唯一能被单测的一块。
 require_once __DIR__ . '/rules/effects.php';
+// T-029：JSON 序列化兜底。`json_encode()` 返回 false 时 `echo` 出去的是**空串** ——
+// 前端 JSON.parse('') 直接抛，表现为「桌面不刷新」。出口一律走 lycee_json()（永不空串）。
+require_once __DIR__ . '/json.php';
 
 // D1：side（侧边区）是自制区，官方规则里不存在，本次彻底删除。
 // ⚠️ 反向操作（从常量里删元素）比加元素更危险：加漏一处只是静默失效，删漏一处会让老前端仍在发的
@@ -102,7 +105,7 @@ function loadRoom(string $id): ?array {
     $r['_fp'] = $fp; // keep locked until saveRoom/unlock
     return $r;
 }
-function saveRoom(array &$r): void {
+function saveRoom(array &$r): bool {
     $id = $r['id'];
     $r['lastActive'] = time(); // M7：每次落盘刷新活动时间戳
     // §12.3-③：落盘前把明文 token 换成 sha256，明文只活在这次请求的内存里。
@@ -119,12 +122,27 @@ function saveRoom(array &$r): void {
         $fp = fopen($GLOBALS['ROOMS'] . "/$id.json", 'c+');
         flock($fp, LOCK_EX);
     }
+    // ⚠️ 顺序铁律（T-029）：**先编码、后截断**。原来是 ftruncate(0) 之后才 json_encode ——
+    // 编码一旦返回 false，写进去的就是空文件，下一次 loadRoom 读空 → 「房间不存在」，
+    // 玩家看到的是「对局没了」，而不是「保存失败」。失败路径绝不许动盘上的旧数据。
+    $json = json_encode($r, JSON_UNESCAPED_UNICODE);
+    if (!is_string($json) || $json === '') {
+        // 救一次：非法 UTF-8 换成 U+FFFD（坏字节被改写，但整局仍可继续）
+        $json = json_encode($r, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+    }
+    if (!is_string($json) || $json === '') {
+        flock($fp, LOCK_UN); fclose($fp);
+        $r['id'] = $id;
+        unset($r['_fp']);
+        return false;
+    }
     ftruncate($fp, 0); rewind($fp);
-    fwrite($fp, json_encode($r, JSON_UNESCAPED_UNICODE));
+    fwrite($fp, $json);
     fflush($fp);
     flock($fp, LOCK_UN); fclose($fp);
     $r['id'] = $id;
     unset($r['_fp']);
+    return true;
 }
 function unlockRoom(array $r): void {
     if (isset($r['_fp']) && is_resource($r['_fp'])) { flock($r['_fp'], LOCK_UN); fclose($r['_fp']); }
@@ -2202,7 +2220,7 @@ if ($act === 'state') {
     $out = sanitize($r, $seat);
     unlockRoom($r);
     $out['seat'] = $seat; $out['same'] = false;
-    echo json_encode($out); exit;
+    echo lycee_json($out); exit;
 }
 
 if ($act === 'op') {
@@ -2220,7 +2238,7 @@ if ($act === 'op') {
     $out = sanitize($r, $seat);
     unlockRoom($r);
     $out['seat'] = $seat; $out['secret'] = $secret;
-    echo json_encode($out); exit;
+    echo lycee_json($out); exit;
 }
 
 fail('unknown act');

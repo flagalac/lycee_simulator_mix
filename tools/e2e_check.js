@@ -2944,6 +2944,35 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       defaultOpen && rightRail && givesWay && restores);
   }
 
+  /* ---------- T-029 响应序列化兜底 ----------
+     缺陷现场：`json_encode()` 遇非法 UTF-8 / INF / NAN 返回 false，`echo false` 就是空串。
+     HTTP 仍然是 200，客户端 JSON.parse('') 抛错 → 表现成「桌面突然不刷新」而不是报错。
+     两条断言分工：X-08 钉出口（真实 HTTP 正常路径不空）、X-09 钉纯函数（坏字节也绝不空）。 */
+  {
+    const rmJ = await mkRoom('QA-X序列化房', '');
+    const r08 = await srvGetText('state', { room: rmJ.room, token: rmJ.token, pass: '', rev: 0 });
+    chk('X-08', 'act=state 响应体永不为空：正常房间拿到非空 body 且 JSON.parse 成功',
+      'HTTP 200；body 长度 > 0；可 parse；无 PHP 错误混入；不带 err',
+      `status=${r08.status}；len=${r08.txt.length}；parse=${!!r08.json}；尾段=${JSON.stringify(r08.txt.slice(-60))}`,
+      r08.status === 200 && r08.txt.length > 0 && !!r08.json && !r08.json.err && !DIRTY.test(r08.txt),
+      '空 body 是最难查的一类故障：状态码全对、没有报错日志，只有轮询端在抛 —— '
+      + '先把「出口不可能吐空串」钉死，后面任何序列化退化都会在这里立刻变红');
+
+    // X-09：\xFF 在 PHP 双引号串里就是裸字节 0xFF（非法 UTF-8），json_encode 必然失败
+    let out09 = '', err09 = '';
+    try {
+      out09 = execFileSync('php', ['-r', 'require "server/json.php"; echo lycee_json(["c"=>"CH-\\xFF"]);'],
+        { cwd: ROOT, encoding: 'utf8' });
+    } catch (e) { err09 = String(e.message || e).slice(0, 160); }
+    let j09 = null; try { j09 = JSON.parse(out09); } catch (e) { }
+    chk('X-09', 'lycee_json() 对非法 UTF-8 永不返回空串（php -r 直测纯函数）',
+      'php -r 输出非空、JSON.parse 成功、坏字节换成 U+FFFD、不含裸控制字节',
+      `out=${JSON.stringify(out09)}；err=${err09}`,
+      out09.trim() !== '' && !!j09 && typeof j09.c === 'string' && /^CH-/.test(j09.c)
+      && !/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(out09),
+      '单独成文件才测得到：api.php 一被 require 就跑请求逻辑，纯函数才能这样直接断言');
+  }
+
   /* ---------- F. N1 修复确认 ---------- */
   section('F · N1 文案修复确认（前端 alert 实测）');
   {
