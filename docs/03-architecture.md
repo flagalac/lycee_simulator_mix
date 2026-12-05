@@ -82,10 +82,10 @@
 响应 = 操作者视角的完整 state（rev 递增）。其他玩家靠 `?act=state&rev=N` 轮询；
 rev 相同返回 `{same:true}` 空荷，省流量。
 
-### 已实现 ops 全集（**29 个**，v3.2 口径）
+### 已实现 ops 全集（**34 个**，v4.0 口径）
 
-> **计数真源**：`server/api.php` 的 `applyOps()` switch 的实际 `case` 分支数 = **29**（无 `default` 分支）。
-> 早期文档写的「19 个」（v0.8 前）与「21 个」（v0.9）均已过时。
+> **计数真源**：`server/api.php` 的 `applyOps()` switch 的实际 `case` 分支数 = **34**（无 `default` 分支）。
+> 早期文档写的「19 个」（v0.8 前）、「21 个」（v0.9）、「29 个」（v3.2）均已过时。
 > ⚠️ `act=leave` 是 **HTTP 接口**（`AGENTS.md §2` 的 `act` 清单），**不是 op**，不要混进本清单计数。
 
 ```jsonc
@@ -125,9 +125,17 @@ rev 相同返回 `{same:true}` 空荷，省流量。
 {"op":"declCost","seq":1,"ids":[2,3]}              // 为 seq 号宣言支付费用: 从自己手牌取卡进 decl
 {"op":"declPay","seq":1}                           // 支付完成: 费用卡 -> 墓地, 幻影保留并标 pd=1
 {"op":"declClear","seq":1}                         // 宣言失败/无效化: 幻影删除, 残留费用卡 -> 墓地(已付不退)
+
+// —— 连锁 / 自动结算（v4.0 新增，docs/28）——
+{"op":"declare","ids":[5],"slot?":"G","host?":3}   // 宣言: 卡从手牌 -> 宣言区(dq=seq), 按 layer 算 dst; window='response', 优先权交对手
+{"op":"payCost","seq":1,"ids":[2,3]}               // 为链上某条宣言付费: 手牌 -> 宣言区(同 dq, pd=1); 本次 ids 全付完才 paid=true
+{"op":"pass"}                                      // 放弃对应: 非链主 pass -> 立刻 window='resolve'、优先权归链主; 链主 pass -> 优先权交对手
+{"op":"respond","ids":[6],"slot?":"G","host?":4}   // 对应: 追加到链尾(seq 续接), 卡进宣言区; 不能对应自己那条(判 items 末尾); passes 重置
+{"op":"resolve"}                                   // 结算 seq 最大的一条: ① 按 dst 送卡(复用 move 的破弃/6格满/站位限制) ② 执行 ast ③ 日志 ④ 移条目; 空链置 null
 ```
 
-**分组计数**：基础 12 + v0.3 扩展 6 + 回合/阶段 7 + 宣言区 4 = **29**。
+**分组计数**：基础 12 + v0.3 扩展 6 + 回合/阶段 7 + 宣言区 4 + 连锁 5 = **34**。
+自动结算关闭时走的是前 29 个（旧手动桌面路径），两条路不交叉。
 
 ### undo 语义（重要，v0.3 修订）
 `hist[$seat]` 每条存 `{z:zones快照, rv:revealed快照, tk:tokensUi快照, s1:opSeq1, s2:opSeq2}`。

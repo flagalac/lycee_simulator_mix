@@ -72,9 +72,9 @@
 | op | body | 前置校验 | 效果 |
 |---|---|---|---|
 | `declare` | `{ids:[i], slot?, host?}`（1 张） | 卡在**自己手牌**；`window!=='resolve'`；`seat===priority` | 卡 `move` 进 `zones.decl`（`dq=seq`）；按 layer 算出 `dst`（`char`/`area` 取 `slot`，`item` 取 `host`，`other` 固定 `trash`）；写 `ast`；`window='response'`；**`priority` 交给对手** |
-| `payCost` | `{ids:[i...]}` | 自己那条已 declare 且 `paid!==true`；卡在**自己手牌** | 逐张进 `zones.decl`（同一 `dq`，标 `pd` 费用卡）；全部付清后 `paid=true`；不改 `window` |
-| `pass` | `{seq?}` | `seat===priority`；`window==='response'` | `passes[seat]=true`；双方都 true → `window='resolve'`，`priority` 归还链主（`items[0].seat`） |
-| `respond` | `{ids:[i], slot?, host?}`（1 张） | `window==='response'`；`seat===priority`；**不能对应自己的宣言**；卡在**自己手牌** | 追加 `items` 末尾（`seq` 续接，算出的 `dst` 同上）；`priority` 交给对手；`passes` 重置为双方 false |
+| `payCost` | `{ids:[i...], seq?}` | 自己那条已 declare 且 `paid!==true`；卡在**自己手牌** | 逐张 手牌 → `zones.decl`（**同一 `dq`**，标 `pd=1`，与旧 `declCost` 存法一致，玩家看得见自己付了什么）；全部付清后 `paid=true`；不改 `window`。半付不写 `paid=true`；费用卡在 `resolve` 时由 `chainFlushCost` 统一送墓地 |
+| `pass` | `{seq?}` | `seat===priority`；`window==='response'` | `passes[seat]=true`。**`pass` 的人不是链主（`items[0].seat`）→ 立刻 `window='resolve'`、`priority` 归还链主**（Master 裁决：对方没对应就结算；规则 1105 下链主本来就不能对应自己的宣言，不该再让他点一次放弃）。链主自己 pass 只发生在「对手刚追加对应」之后 → 把 `priority` 交给对手 |
+| `respond` | `{ids:[i], slot?, host?}`（1 张） | `window==='response'`；`seat===priority`；**不能对应最后一条宣言（`items` 末尾）**；卡在**自己手牌** | 卡 `move` 进 `zones.decl`（`dq=seq`）；追加 `items` 末尾（`seq` 续接，算出的 `dst` 同上）；`priority` 交给对手；`passes` 重置为双方 false |
 | `resolve` | `{}` | `window==='resolve'`；`seat===priority` | 取 `seq` 最大的一条：**① 按 `dst` 把该条的卡从宣言区送出去**（`trash` → 墓地；`field+slot` → 该格位，沿用现有 `case 'move'` 的「已有角色则破弃 / 6 格已满」规则；`field+host` → 装到那个角色上；`dst:null` → 不动）**② 执行 `ast`** ③ 写日志 ④ 移除该 item；`items` 空 → `chain=null` |
 
 **统一拒绝口径**：不满足前置 → 与现有 op 一样进 `secret.warn`，**不改 rev、不改状态**（参考 `rotate` 被拒的写法）。
@@ -101,6 +101,19 @@
 - `1092-1099`：对应宣言**逆序**结算（最后宣言的先结算）。
 - `1105`：对应只允许「基本能力 / 特殊能力 / 事件 / 支持」；**不能对应自己的宣言**。
 - `1111`：带「对应宣言禁止」的卡跳过对应直接结算。
+
+### 3.5 契约修订记录（v2，2026-12-06 01:24）
+
+第一期三个代理的交付经主控逐条复核后，有四处偏离本契约，已全部退回返工，口径以本节为准：
+
+| # | 原实现 | 修订后 | 依据 |
+|---|---|---|---|
+| 1 | `pass` 要求**双方都 pass** 才开结算窗口（链主要多点一次「放弃对应」） | **非链主 pass 即结算** | Master 01:13「对方没对应则进行结算」；规则 1105 下链主无动作可做 |
+| 2 | `respond` 判「不能对应自己的宣言」取 `items[0].seat` | 取 **`items` 末尾**（最近一条宣言） | 规则 1105 指的是被对应的**那一条**；取 `items[0]` 会让 A→B→A 嵌套永远走不出来，而逆序结算（1092-1099）以此为前提 |
+| 3 | `declare` 不让卡离开手牌，`chain.items` 无 `dst`，`resolve` 不送卡 | 宣言/对应时卡 **`move` 进 `zones.decl`（`dq=seq`）**；条目必带 `dst`；`resolve` **先按 `dst` 送卡，再执行 `ast`** | Master 01:13「把宣言处理区域的卡各自送去所应到达的区域」；本契约 §3.1 |
+| 4 | 原实现无此约束 | `payCost` 的费用卡进 `zones.decl`（同一 `dq`、`pd=1`），`resolve` 时由 `chainFlushCost` 统一送墓地 | 实现比初稿的「直接进墓地」更好用：玩家在结算前看得见自己付了哪几张；规则上等价（费用卡最终仍进墓地） |
+
+**落点不确定时不猜**（本节留白口径）：`char` / `item` / `area` 的宣言若未带 `slot` / `host`，`resolve` 后卡**留在宣言区**，只写日志「请手动登场到指定格」。只有 `other`（EV）的 `trash` 是定死的，可以直接送。
 
 ---
 
@@ -134,7 +147,19 @@
 
 ```bash
 node tools/collab.js verify --full
-# 期望：engine 57 / ui_flow 143+4=147 / e2e 222+8=230 全绿
+# 实测 2026-12-06 02:4x：语法 20 js · engine 57/57 · ui_flow 152/152 · e2e 234/234（114.4s）
 ```
 
-外加手工判据（双 AI 自测）：一场对局里出现「宣告 → 对方 pass → 结算 → 日志写明抽了几张」。
+- `e2e` 增量 = `CH-01~CH-12`（12 条，不是当初设想的 8 条；编号按实际落地为准：`CH-09` 是嵌套对应 A→B→A，
+  `CH-10` EV→trash、`CH-11` 未指定 slot 留宣言区、`CH-12` 落进已有角色格 → 破弃）。
+- `ui_flow` 增量 = `A-U01~A-U09`（9 条）。
+- 外加手工判据（双 AI 自测）：一场对局里出现「宣告 → 对方 pass → 结算 → 日志写明抽了几张」。
+
+### 6.1 第三期入口条件（第一期遗留）
+
+| 事项 | 为什么必须做 |
+|---|---|
+| `respond` 的**类型限制**（规则 1105：基本能力/特殊能力/EV/支持） | 现在允许任意手牌对应，是规则缺口 |
+| 宣言时可选 `slot`（`dst` 落格） | 现在缺省留宣言区 + 提示手动登场；UX 上要补手势 |
+| `resolve` 校验 `paid` | 现在不校验，费用可白嫖（`payCost` UI 已补，但后端仍不拦） |
+| `ast.php` 接入 `effects.php` | 见 `docs/29 §9.3` 的执行口径表（**不要**写成「steps 非空就执行」） |

@@ -46,10 +46,12 @@ php -S 127.0.0.1:8642 server/router.php      # 入口 http://127.0.0.1:8642/web/
 
 ```bash
 node tools/engine_check.js      # 57 条（P-01~P-12 位置记法 · 契约 v4 / V-07a~c 同名与换装同名），纯 Node，零浏览器零服务器
-node tools/ui_flow_check.js     # 143 条，需要 8642 在跑（S-U07/U08 同名登场拦截 + 场内换位不误伤；S-U09 墓地单击直达列表；L-U55 事件卡拖进付费位二选一「使用 / 作为费用支付」）
-node tools/e2e_check.js         # 222 条，需要 8642 在跑（自建自清测试房间；N-01 守 init 默认起始手牌 7 张）
+node tools/ui_flow_check.js     # 152 条，需要 8642 在跑（S-U07/U08 同名登场拦截；S-U09 墓地单击直达；L-U55 事件卡二选一=手动模式；A-U01~A-U09 自动结算开关/窗口/declare 拖拽/付费手势/链卡隔离旧菜单）
+node tools/e2e_check.js         # 234 条，需要 8642 在跑（自建自清测试房间；N-01 起始手牌 7 张；CH-01~CH-12 chain 状态机五 op 全流程）
+node tools/ast_check.js         # 434 条，纯 Node + php CLI，零服务器（AST v1 定档与守门断言，docs/29；暂不进 collab verify）
 ```
 
+- 语法基线：`node --check` 全 **20** 个 js
 - 三个脚本全部依赖 `node --check` 全通过的 js
 - 已知偶发：`e2e B-05b`（观战隔离）约 1/5 概率假红，**复跑即绿**，不要为它改产品代码
 - `store_conformance.php` 94 条需本机 MySQL（`127.0.0.1:3306` / root / 空密码 / 库 `lycee_test`），**只有动 `server/store*` 才跑**
@@ -133,6 +135,9 @@ node tools/collab.js verify --full                # 再加 ui_flow + e2e（需 8
 
 **git 闸门**：commit message 前缀 `[wb]` / `[cb]`，便于 `git log --grep "^\[cb\]"` 审计。
 提交前必须 `collab verify` 通过。两端提交到同一分支，**不各开分支**（这个项目没有 PR 流程，分支只会增加合并成本）。
+⚠️ **多代理并行时共享同一个 git index**：`git add` 不是隔离的，谁先 `commit` 就会把别人已 staged 的文件一起带走
+（2026-12-06 实测：T-027 的三个新文件被 T-024 的提交带进 `08d2a5a`）。所以**每次 commit 前先 `git status --porcelain` 核对暂存清单**，
+且只 `git add <明确路径>`，永不用 `git add -A`。
 
 ## 8. 硬约束：CB 无法被同步调用
 

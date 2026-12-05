@@ -1,0 +1,6 @@
+# 为什么需要这个文件：本仓库 core.autocrlf=true，committed blob 是 LF，
+# 但全新 checkout 会把工作区文件改写成 CRLF。data/ast_pool_scan.csv 是全卡池定档的
+# 回归基准（docs/29 §9），一旦被改写成 CRLF，重跑 --csv 生成 LF 就会出现**整文件 diff**，
+# 基准就废了（逐卡变更清单变成 9729 行全红）。所以这两个数据文件强制 LF。
+
+data/ast_pool_scan.csv text eol=lf
