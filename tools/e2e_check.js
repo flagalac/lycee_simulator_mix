@@ -973,8 +973,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     `实际含=[${leaked.join(',')}]；state 顶层键=${Object.keys(stR).join(',')}`, leaked.length === 0);
   // op 全集清点
   const apiSrc = fs.readFileSync(path.join(ROOT, 'server', 'api.php'), 'utf8');
-  const opCases = Array.from(apiSrc.matchAll(/case '([a-zA-Z]+)': \{/g)).map(m => m[1]);
-  // 全集 = 29 个（server/api.php applyOps switch 的实际 case 数，无 default）。
+  // ⚠️ 只在 applyOps 的函数体内扫 case：api.php 里还有别的 switch（v4.0 起 chainPrecheck()
+  //    也用同一套 `case 'xxx': {` 写法前置换算 declare/payCost/...），整文件扫会把它们重复计一遍，
+  //    表现成「清单外多出 5 个 op」，而实际上一个都没多。
+  const applySrc = (apiSrc.match(/function applyOps\([\s\S]*?\n\}\n/) || [''])[0];
+  const opCases = Array.from(applySrc.matchAll(/case '([a-zA-Z]+)': \{/g)).map(m => m[1]);
+  // 全集 = 34 个（server/api.php applyOps switch 的实际 case 数，无 default）。
   // ⚠️ 这份清单必须与 docs/03-architecture.md「已实现 ops 全集」逐个对齐：
   //    少列 = 断言变成「只验列出的那几个存在」，新增 op 漏了也不会红（静默失效）。
   const expectOps = ['init', 'draw', 'move', 'shuffle', 'flip', 'rotate', 'see', 'exileAll', 'token', 'tokenDel',
@@ -982,12 +986,14 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     // v1.3 回合/阶段
     'turnEnd', 'phaseNext', 'turnPass', 'warmup', 'handAdjust', 'pay', 'wakeup',
     // v2.4 宣言区
-    'declAdd', 'declCost', 'declPay', 'declClear'];
+    'declAdd', 'declCost', 'declPay', 'declClear',
+    // v4.0 自动结算链（docs/28 §3.2）：与上面四个 decl op **并列**，不是替换
+    'declare', 'payCost', 'pass', 'respond', 'resolve'];
   const missing = expectOps.filter(o => !opCases.includes(o));
   const extra = opCases.filter(o => !expectOps.includes(o));
-  chk('B-42', 'op 全集清点（docs/03 称 29 个 op）', '29 个 case 全部可用，且无清单外的多余 case',
+  chk('B-42', 'op 全集清点（docs/03 称 34 个 op）', '34 个 case 全部可用，且无清单外的多余 case',
     `实测 ${opCases.length} 个：[${opCases.join(',')}]；缺失=[${missing.join(',')}]；清单外=[${extra.join(',')}]`,
-    missing.length === 0 && extra.length === 0,
+    missing.length === 0 && extra.length === 0 && opCases.length === expectOps.length,
     '清单与 server/api.php 的 applyOps switch 双向对齐（缺=代码少实现，多=文档漏登记）；'
     + '两边任一方向不一致都必须先对齐口径再改代码');
 
@@ -2533,6 +2539,313 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       && back9.dq === undefined && back9.g === undefined && back9.ref === undefined && back9.pd === undefined,
       '费用卡带着旧 dq 回到手牌，下次 declCost 用的是新 seq，可卡上还挂着旧编号 ——'
       + '前端按 dq 分组、日志按 dq 打印，玩家会看到「手牌里这张卡已经属于第 3 条连锁」的鬼数据');
+
+    /* ---------- CH. v4.0 自动结算链（docs/28 §3.1-3.2） ----------
+       与 DC 段同一间房、同一对 O1/O2：省一次建房 + 一次 join，也顺带验证「chain 与 decl 互不干扰」。
+       DC 段把 1P 的 decl 塞满了费用卡，链测试要干净的手牌 → 两个座位各自重新 init 一副新牌组。
+       CH-5001~CH-5008 / CH-5101~CH-5102 都是真实卡号（validCardId 白名单要过），
+       但它们的整段效果文本都不可能精确命中 effects.php 的白名单 → ast 一律是 unknown，
+       这正好是 v0 最常走的那条路：结算只写「需手动处理」，卡照 dst 送、效果不执行。
+       契约口径（Master 2026-12-06 01:13）：宣言的卡**当场就进 zones.decl**（dq=seq），
+       结算时再按 item.dst 送去该去的区 —— 所以断言里「卡在哪」必须查 decl / field / trash 三处。 */
+    section('CH · v4.0 chain 状态机 declare/payCost/pass/respond/resolve（真实 HTTP 双座位）');
+    {
+      const DECK_CH = ['CH-5001', 'CH-5002', 'CH-5003', 'CH-5004', 'CH-5005', 'CH-5006', 'CH-5007', 'CH-5008', 'CH-5009', 'EV-0656'];
+      let dc = await O1([{ op: 'init', open: 0, cards: DECK_CH }]);
+      await O2([{ op: 'init', open: 0, cards: ['CH-5101', 'CH-5102'] }]);
+      dc = await O1([{ op: 'draw', n: DECK_CH.length }]);
+      const d2ch = await O2([{ op: 'draw', n: 2 }]);
+      const CI = {}, C2 = {};
+      for (const c of dc.zones['1'].hand) CI[c.c] = c.i;
+      for (const c of d2ch.zones['2'].hand) C2[c.c] = c.i;
+      const chOf = st => st.chain || null;
+      const handOf = (st, p) => ((st.zones || {})[p] || {}).hand || [];
+      const trashOf = (st, p) => ((st.zones || {})[p] || {}).trash || [];
+      const declOf = (st, p) => ((st.zones || {})[p] || {}).decl || [];
+      const fieldOf = (st, p) => ((st.zones || {})[p] || {}).field || [];
+      const warnsOf = st => ((st.secret || {}).warn) || [];
+      // 各区张数快照：CH-07 要证明「unknown 结算除了送卡（decl→field）之外一个区都没动」
+      const zonesCount = st => ['1', '2'].map(p => ['deck', 'hand', 'trash', 'exile', 'field', 'decl', 'tapped']
+        .map(z => (((st.zones || {})[p] || {})[z] || []).length).join('/')).join(' | ');
+      const countMap = st => {
+        const o = {};
+        for (const p of ['1', '2']) for (const z of ['deck', 'hand', 'trash', 'exile', 'field', 'decl', 'tapped'])
+          o[p + z] = (((st.zones || {})[p] || {})[z] || []).length;
+        return o;
+      };
+      // 「除这张卡从 decl 挪进 field 之外，别的区一张都没动」
+      const onlyCardMoved = (a, b) => ['deck', 'hand', 'trash', 'exile', 'tapped']
+        .every(z => ['1', '2'].every(p => a[p + z] === b[p + z]))
+        && ['1', '2'].every(p => (b[p + 'field'] - a[p + 'field']) + (b[p + 'decl'] - a[p + 'decl']) === 0
+          && (b[p + 'field'] - a[p + 'field']) >= 0);
+
+      /* CH-01 declare：卡已进宣言区（dq=1）、dst 按 op.slot 算好、窗口开到对手 */
+      const rev01 = dc.rev;
+      dc = await O1([{ op: 'declare', ids: [CI['CH-5001']], slot: 'G' }]);
+      const ch01 = chOf(dc);
+      const it01 = (ch01 && ch01.items[0]) || {};
+      const dst01 = it01.dst || {};
+      const inDecl01 = declOf(dc, '1').find(c => c.i === CI['CH-5001']) || null;
+      chk('CH-01', 'declare：卡进 zones.decl（dq=1、不在手牌）/ dst=op.slot / window=response / priority 交给对手',
+        'chain.items 长度 1；window==="response"；priority==="2"（交给对手）；passes 双方都是 false；'
+        + '该条 seat="1"、card=CH-5001、ast 是对象、dst={zone:"field", slot:"G"}（原样取 op 的 slot）；'
+        + '那张卡**已不在手牌、出现在 1P 的 decl 且 dq===1、f 为真**；rev 前进',
+        `chain=${JSON.stringify(ch01)}；decl=${JSON.stringify(inDecl01)}；`
+        + `仍在手牌=${handOf(dc, '1').some(c => c.i === CI['CH-5001'])}；rev ${rev01}→${dc.rev}`,
+        !!ch01 && ch01.items.length === 1 && ch01.window === 'response' && ch01.priority === '2'
+        && ch01.passes['1'] === false && ch01.passes['2'] === false
+        && it01.seat === '1' && it01.card === 'CH-5001' && !!it01.ast && typeof it01.ast === 'object'
+        && dst01.zone === 'field' && dst01.slot === 'G'
+        && !!inDecl01 && Number(inDecl01.dq) === 1 && !!inDecl01.f
+        && !handOf(dc, '1').some(c => c.i === CI['CH-5001']) && dc.rev > rev01,
+        '宣言 = 「宣言进入宣言处理区域」：卡当场离开手牌进 decl（dq=seq，decl.js 直接按 dq 画），'
+        + 'chain.items 只做索引不存卡本体 —— 存两份迟早对不上，还多一份要 undo 的东西；'
+        + 'dst 取 op 的 slot 并原样落库：结算那一刻不再重算，玩家看到的就是他选的那一格');
+
+      /* CH-02 payCost：未付清 paid!==true → 费用卡进宣言区（同 dq、标 pd）→ paid===true */
+      const unpaidOK = it01.paid !== true;              // 宣言完还没付：必须不是 true（前端据此亮「支付」）
+      const rev02 = dc.rev;
+      const badPay = await O1([{ op: 'payCost', seq: 1, ids: [999999] }]);   // 一张不在手牌的卡
+      const w02 = warnsOf(badPay);
+      dc = await O1([{ op: 'payCost', seq: 1, ids: [CI['CH-5002'], CI['CH-5003']] }]);
+      const ch02 = chOf(dc);
+      const it02 = (ch02 && ch02.items[0]) || {};
+      const decl02 = declOf(dc, '1');
+      const cost02 = [CI['CH-5002'], CI['CH-5003']].map(i => decl02.find(c => c.i === i) || null);
+      chk('CH-02', 'payCost：费用卡进宣言区（同一 dq、标 pd）、全部付清 paid=true；未付清时 paid!==true',
+        '声明后 paid!==true；用一张不在手牌的卡付费 → 被拒（warn 含「不在自己的手牌」）且 rev 不变；'
+        + '用两张真手牌付 → 两张都进 **decl**（dq===1 且 pd===1）、离开手牌、该条 paid===true；'
+        + 'window 仍是 response（付费不推进窗口）',
+        `未付清 paid=${JSON.stringify(it01.paid)}；坏付费 rev ${rev02}→${badPay.rev} warn=${JSON.stringify(w02.map(x => x.msg))}；`
+        + `付后 paid=${JSON.stringify(it02.paid)}；decl 里的费用卡=${JSON.stringify(decl02.map(c => ({ c: c.c, dq: c.dq, pd: c.pd })))}；window=${ch02 && ch02.window}`,
+        unpaidOK && badPay.rev === rev02 && w02.some(x => /不在自己的手牌/.test(x.msg || ''))
+        && !!ch02 && it02.paid === true && ch02.window === 'response'
+        && cost02.every(c => !!c && Number(c.dq) === 1 && Number(c.pd) === 1 && !!c.f)
+        && ![CI['CH-5002'], CI['CH-5003']].some(i => handOf(dc, '1').some(c => c.i === i)),
+        '费用卡与现有 declCost/declPay 存法一致（同一 dq + pd），前端才画得出「已支付」；'
+        + '半付/谎报已付清都会出事：一张到了就算付清，玩家就能用 1 张卡付掉 2 张的费用');
+
+      /* CH-03 非 priority 座位：declare / pass 一律被拒，rev 不动、链不变 */
+      const rev03 = dc.rev;
+      const n03 = (chOf(dc) || { items: [] }).items.length;
+      const rejDecl = await O1([{ op: 'declare', ids: [CI['CH-5004']], slot: 'H' }]);   // 此刻 priority 在 P2
+      const rejPass = await O1([{ op: 'pass' }]);
+      const wd03 = warnsOf(rejDecl), wp03 = warnsOf(rejPass);
+      chk('CH-03', '非 priority 座位 declare / pass → 被拒（warn 有记录、rev 不变、链不变）',
+        '两次调用 rev 都不变；warn 各有一条 msg（declare 提到「宣言时机」、pass 提到「对应时机」）；'
+        + 'chain.items 仍是 1 条、priority 仍是 "2"',
+        `declare rev ${rev03}→${rejDecl.rev} warn=${JSON.stringify(wd03.map(x => x.msg))}；`
+        + `pass rev→${rejPass.rev} warn=${JSON.stringify(wp03.map(x => x.msg))}；`
+        + `items ${n03}→${(chOf(rejPass) || { items: [] }).items.length}；priority=${(chOf(rejPass) || {}).priority}`,
+        rejDecl.rev === rev03 && rejPass.rev === rev03
+        && wd03.some(x => /宣言时机/.test(x.msg || '')) && wp03.some(x => /对应时机/.test(x.msg || ''))
+        && (chOf(rejPass) || { items: [] }).items.length === n03
+        && (chOf(rejPass) || {}).priority === '2',
+        '被拒还照样顶 rev 的话，撤销栈里会多一帧「什么都没变」的空快照 —— 玩家按 undo 只看到画面不动，'
+        + '比直接报错更难排查（这就是 rotate/pay 早就踩过的坑）');
+
+      /* CH-04 单方 pass 即结算：非链主 pass = 没人对应 → 当场 window=resolve、priority 归还链主 */
+      const rev04 = dc.rev;
+      const p4a = await O2([{ op: 'pass' }]);            // P2 是**非链主**（priority 此刻就在 P2）
+      const ch04 = chOf(p4a);
+      chk('CH-04', '非链主单方 pass → 立刻 window=resolve、priority 归还链主（P1），链主不需要再 pass',
+        'P2 pass 后**当场**：window==="resolve"、priority==="1"（归还链主）、passes["2"]===true、'
+        + 'passes["1"]===false；rev 前进；chain.items 仍是 1 条',
+        `P2 pass 后=${JSON.stringify(ch04)}；rev ${rev04}→${p4a.rev}`,
+        !!ch04 && ch04.window === 'resolve' && ch04.priority === '1'
+        && ch04.passes['2'] === true && ch04.passes['1'] === false
+        && ch04.items.length === 1 && p4a.rev > rev04,
+        '要求「双方都 pass」是错的：宣言者根本不能对应自己的宣言（规则 1105），那条分支上唯一的动作'
+        + '就是一个毫无意义的「放弃对应」——Master 的原话是「先让优先权给对方，如果对方没对应，则进行结算」');
+
+      /* CH-05 respond：追加到 items 末尾、seq 续接、priority 交给对手、passes 重置
+         先要把 CH-04 留下的结算窗口走完（resolve 掉那条唯一宣言 = 链清空），再开一条新链。 */
+      dc = await O1([{ op: 'resolve' }]);
+      const clearedFor05 = chOf(dc) === null;
+      dc = await O1([{ op: 'declare', ids: [CI['CH-5004']], slot: 'H' }]);
+      const rev05 = dc.rev;
+      dc = await O2([{ op: 'respond', ids: [C2['CH-5101']], slot: 'G' }]);
+      const ch05 = chOf(dc);
+      const it05 = (ch05 && ch05.items[1]) || {};
+      const decl05 = declOf(dc, '1').concat(declOf(dc, '2'));
+      chk('CH-05', 'respond：追加到 items 末尾（seq 续接）、卡进宣言区、priority 交给对手、passes 重置',
+        '结算完旧链后 chain===null（新链的 seq 从 1 重新起算）；respond 后 items 长度 2、'
+        + 'items[1].seq===2 且 seat==="2" 且 dst={zone:"field",slot:"G"}；对应那张卡在 2P 的 decl（dq===2）；'
+        + 'priority==="1"、passes 双方都是 false、rev 前进',
+        `旧链已清=${clearedFor05}；chain=${JSON.stringify(ch05)}；`
+        + `2P decl=${JSON.stringify(declOf(dc, '2').map(c => ({ c: c.c, dq: c.dq })))}；rev ${rev05}→${dc.rev}`,
+        clearedFor05 && !!ch05 && ch05.items.length === 2 && ch05.items[0].seq === 1
+        && it05.seq === 2 && it05.seat === '2' && it05.card === 'CH-5101'
+        && (it05.dst || {}).slot === 'G'
+        && decl05.some(c => c.i === C2['CH-5101'] && Number(c.dq) === 2)
+        && ch05.priority === '1' && ch05.passes['1'] === false && ch05.passes['2'] === false
+        && dc.rev > rev05,
+        'seq 必须连续（结算逆序只靠它排序）：若续接成 1、1 或跳号，逆序结算会取错条目；'
+        + 'passes 不重置则「已经 pass 过」的标记留着，新的对应宣言会被上一轮的表态直接带走');
+
+      /* CH-06 resolve：逆序（seq 最大先结算）+ 按 dst 把卡送出宣言区，清空后 chain===null */
+      await O1([{ op: 'pass' }]);                        // priority 在 P1（respond 之后）
+      const pre06 = await O2([{ op: 'pass' }]);          // 双方 pass → 结算窗口
+      const ch06a = chOf(pre06);
+      const dst06 = (ch05 ? ch05.items : []).map(i => ({ card: i.card, dst: i.dst }));
+      const r1_06 = await O1([{ op: 'resolve' }]);       // 先结算 seq 2（P2 的对应）
+      const ch06b = chOf(r1_06);
+      const r2_06 = await O1([{ op: 'resolve' }]);       // 再结算 seq 1
+      dc = r2_06;                                        // 后续断言都以「链已清空」这一刻为准
+      const ch06c = chOf(r2_06);
+      // 结算后卡必须出现在 dst 指定的区：char → 自己 field 的那个 slot
+      const f2_06 = fieldOf(r1_06, '2').find(c => c.c === 'CH-5101') || null;
+      const f1_06 = fieldOf(r2_06, '1').find(c => c.c === 'CH-5004') || null;
+      const d2slot = ((dst06[1] || {}).dst || {}).slot;
+      const d1slot = ((dst06[0] || {}).dst || {}).slot;
+      chk('CH-06', 'resolve：先结算 seq 最大（逆序），按 dst 送卡；全部清空后 chain===null',
+        '双方 pass 后 window==="resolve"、priority==="1"；第一次 resolve 移除的是 seq 2（P2 那张 CH-5101），'
+        + '且该卡**已落到 2P 的 field 的 dst.slot**；剩下 1 条且 card===CH-5004、window 仍是 resolve；'
+        + '第二次 resolve 后 CH-5004 落到 1P 的 field 的 dst.slot、chain===null',
+        `dst=${JSON.stringify(dst06)}；结算窗口=${JSON.stringify(ch06a && { w: ch06a.window, p: ch06a.priority })}；`
+        + `第一次 resolve 后=${JSON.stringify(ch06b && ch06b.items.map(i => ({ seq: i.seq, card: i.card })))}；`
+        + `CH-5101@${f2_06 && f2_06.slot}（dst ${d2slot}）；CH-5004@${f1_06 && f1_06.slot}（dst ${d1slot}）；`
+        + `第二次 resolve 后 chain=${JSON.stringify(ch06c)}`,
+        !!ch06a && ch06a.window === 'resolve' && ch06a.priority === '1'
+        && !!ch06b && ch06b.items.length === 1 && ch06b.items[0].card === 'CH-5004' && ch06b.window === 'resolve'
+        && !!f2_06 && f2_06.slot === d2slot && f2_06.dq === undefined
+        && !!f1_06 && f1_06.slot === d1slot
+        && ch06c === null,
+        '对应宣言逆序结算（最后宣言的先结算）：顺着 seq 结算会把「对应」处理在「原宣言」之后，整条链效果顺序与规则相反；'
+        + '「按 dst 送卡」这一步是 Master 的原话 —— 只移除 item 不送卡，卡就永远留在宣言区，玩家得手工搬回场');
+
+      /* CH-07 unknown ast：结算只写「需手动处理」，效果一分不执行（只有那张卡按 dst 落场） */
+      const zc07a = zonesCount(dc);
+      dc = await O1([{ op: 'declare', ids: [CI['CH-5005']], slot: 'I' }]);
+      const dcPre07 = dc;                                // 宣言后（卡已在 decl）：判「除了送卡，别的区没动」
+      const ch07d = chOf(dc);
+      const ast07 = ((ch07d || { items: [{}] }).items[0] || {}).ast || {};
+      const dst07 = ((ch07d || { items: [{}] }).items[0] || {}).dst || {};
+      const zc07b2 = zonesCount(dc);                     // 宣言后（卡已在 decl）
+      await O2([{ op: 'pass' }]);                        // 非链主 pass → 直接进结算窗口
+      const res07 = await O1([{ op: 'resolve' }]);
+      dc = res07;
+      const zc07c = zonesCount(res07);
+      const f07 = fieldOf(res07, '1').find(c => c.c === 'CH-5005') || null;
+      const log07 = (res07.log || []).map(l => l.m || '');
+      chk('CH-07', 'unknown 型 ast：结算只写一条「需手动处理：<原文>」，效果一个都不执行',
+        '该条 ast.type==="unknown" 且 raw 非空；resolve 后 chain===null；'
+        + '除了「那张卡从 decl 送进 field 的 dst.slot」之外，双方 deck/hand/trash/exile/tapped 张数完全不变'
+        + '（unknown 不抽不弃不横置）；日志里出现「需手动处理」',
+        `ast=${JSON.stringify({ type: ast07.type, raw: (ast07.raw || '').slice(0, 30) })}；dst=${JSON.stringify(dst07)}；`
+        + `区张数 宣言前 ${zc07a} → 宣言后 ${zc07b2} → 结算后 ${zc07c}；`
+        + `卡落点=${f07 ? f07.slot : '（不在 field）'}；chain=${JSON.stringify(chOf(res07))}；`
+        + `日志尾=${JSON.stringify(log07.slice(-2))}`,
+        ast07.type === 'unknown' && !!ast07.raw && chOf(res07) === null
+        && !!f07 && f07.slot === dst07.slot
+        && onlyCardMoved(countMap(dcPre07), countMap(res07))
+        && log07.some(m => m.indexOf('需手动处理') === 0),
+        '「不猜、不静默结算」是 v4.0 的边界：认不出的效果若照着自己理解执行，改错一次就是把对局改错；'
+        + '写成静默跳过又会让玩家以为效果已经生效。送卡是 resolve 的固定步骤，与效果是否认得无关');
+
+      /* CH-08 respond 的拒绝与成功：不在手牌的卡被拒 → 真手牌对应成功 */
+      const rev08 = dc.rev;
+      dc = await O1([{ op: 'declare', ids: [CI['CH-5006']], slot: 'J' }]);   // priority → P2
+      const rev08a = dc.rev;
+      const rspBogus = await O2([{ op: 'respond', ids: [999999] }]);
+      const w08a = warnsOf(rspBogus);
+      dc = await O2([{ op: 'respond', ids: [C2['CH-5102']], slot: 'G' }]);   // 合法对应 → priority 回到 P1
+      const ch08 = chOf(dc);
+      chk('CH-08', 'respond：用一张不在手牌的卡对应被拒；用真手牌对应 → 追加成功',
+        'P2 用不存在的 id 对应 → 被拒（warn 含「不在自己的手牌」）且 rev 不变、items 仍是 1 条；'
+        + 'P2 用真手牌对应 → 成功、items 2 条、items[1].seat==="2"、priority==="1"',
+        `坏卡对应 warn=${JSON.stringify(w08a.map(x => x.msg))} rev ${rev08a}→${rspBogus.rev}；`
+        + `合法对应后 items=${JSON.stringify((ch08 || { items: [] }).items.map(i => i.seat))} priority=${(ch08 || {}).priority}；总 rev 起点=${rev08}`,
+        rspBogus.rev === rev08a && w08a.some(x => /不在自己的手牌/.test(x.msg || ''))
+        && (chOf(rspBogus) || { items: [] }).items.length === 1
+        && !!ch08 && ch08.items.length === 2 && ch08.items[1].seat === '2' && ch08.priority === '1',
+        '对应不查手牌的话，用对手的卡甚至不存在的 id 都能「对应」，等于凭空多一张牌；'
+        + '而「不能对应自己的宣言」判的是**最近一条**（见 CH-09），不是链上第一条');
+
+      /* CH-09 嵌套对应：链主 → 对手 → 链主再对应，第三条**必须被接受**
+         旧判据取 items[0].seat（永远是链主自己），于是链主对「对手的对应」永远对不上 —— 这条红即复现。 */
+      const rev09 = dc.rev;
+      const rspOwn09 = await O1([{ op: 'respond', ids: [CI['CH-5007']], slot: 'K' }]);
+      const ch09 = chOf(rspOwn09);
+      const w09 = warnsOf(rspOwn09);
+      chk('CH-09', '嵌套对应：链主可以对「对手的对应」再对应（判据取 items 末尾，不是 items[0]）',
+        'P1 再对应 → 未被拒（warn 为空）、items 长度 3、items[2].seq===3 且 seat==="1"、'
+        + 'priority==="2"、passes 双方回到 false、rev 前进',
+        `warn=${JSON.stringify(w09.map(x => x.msg))}；items=${JSON.stringify((ch09 || { items: [] }).items.map(i => ({ seq: i.seq, seat: i.seat, card: i.card })))}；`
+        + `priority=${(ch09 || {}).priority}；rev ${rev09}→${rspOwn09.rev}`,
+        w09.length === 0 && !!ch09 && ch09.items.length === 3
+        && ch09.items[2].seq === 3 && ch09.items[2].seat === '1' && ch09.items[2].card === 'CH-5007'
+        && ch09.priority === '2' && ch09.passes['1'] === false && ch09.passes['2'] === false
+        && rspOwn09.rev > rev09,
+        '「不能对应自己的宣言」指的是**自己那条**宣言：对应逆序结算（1092-1099）本来就允许 A→B→A 嵌套，'
+        + '拿 items[0] 当判据会把「链主回应对手的对应」这条合法操作永久封死');
+
+      /* CH-10 EV（other）结算：dst={zone:"trash"} → 卡从宣言区消失、进墓地 */
+      await O2([{ op: 'pass' }]);                          // 非链主 pass → 结算窗口
+      await O1([{ op: 'resolve' }]);                       // 先把 CH-09 叠加的三条链清干净
+      await O1([{ op: 'resolve' }]);
+      const st09c = await O1([{ op: 'resolve' }]);
+      const clearedFor10 = chOf(st09c) === null;           // 三条都结算完 → 链清空
+      const rev10 = st09c.rev;
+      const d10 = await O1([{ op: 'declare', ids: [CI['EV-0656']] }]);   // EV 不需要 slot
+      const it10 = ((chOf(d10) || { items: [{}] }).items[0] || {});
+      const inDecl10 = declOf(d10, '1').some(c => c.i === CI['EV-0656'] && Number(c.dq) === 1);
+      const handBefore10 = handOf(d10, '1').length;
+      await O2([{ op: 'pass' }]);
+      const r10 = await O1([{ op: 'resolve' }]);
+      const stillDecl10 = declOf(r10, '1').some(c => c.i === CI['EV-0656']);
+      const inTrash10 = trashOf(r10, '1').some(c => c.i === CI['EV-0656']);
+      const log10 = (r10.log || []).map(l => l.m || '');
+      chk('CH-10', 'EV（other）结算：卡从宣言区送进墓地、手牌张数对得上，日志含「已结算」',
+        'dst==={zone:"trash"}；declare 后卡在 decl（dq===1）且手牌少 1 张；对手 pass → resolve 后'
+        + '卡**不在 decl**、在 trash、手牌张数不变；日志里有一条含「已结算」',
+        `旧链已清=${clearedFor10}；dst=${JSON.stringify(it10.dst)}；declare 后 decl 命中=${inDecl10}；`
+        + `结算后仍在 decl=${stillDecl10}、在 trash=${inTrash10}；手牌(declare 后)=${handBefore10}、(结算后)=${handOf(r10, '1').length}；`
+        + `日志尾=${JSON.stringify(log10.slice(-2))}`,
+        clearedFor10 && (it10.dst || {}).zone === 'trash' && inDecl10
+        && !stillDecl10 && inTrash10 && handOf(r10, '1').length === handBefore10
+        && chOf(r10) === null && log10.some(m => m.indexOf('已结算') >= 0),
+        'EV 的落点没有歧义（直接进墓地），所以它是 v0 唯一能「一条走完」的宣言类型；'
+        + '如果有限张数/有限格位这类信息不说清就自动决定，等于替玩家下了个他没选的决心');
+
+      /* CH-11 char 未指定 slot → 结算时**不许猜**，卡留在宣言区并提示手动登场 */
+      const rev11 = r10.rev;
+      const d11 = await O1([{ op: 'declare', ids: [CI['CH-5008']] }]);    // 刻意不传 slot
+      const it11 = ((chOf(d11) || { items: [{}] }).items[0] || {});
+      await O2([{ op: 'pass' }]);
+      const r11 = await O1([{ op: 'resolve' }]);
+      const kept11 = declOf(r11, '1').find(c => c.i === CI['CH-5008']) || null;
+      const f11 = fieldOf(r11, '1').some(c => c.i === CI['CH-5008']);
+      const log11 = (r11.log || []).map(l => l.m || '');
+      chk('CH-11', 'char 未指定 slot：resolve 后卡**仍留在宣言区**（不许猜着登场），日志提示手动登场',
+        'dst={zone:"field", slot:null}；resolve 后 chain 清空，但该卡仍在 1P 的 decl（dq 保留）、不在 field；'
+        + '日志含「请手动登场」',
+        `dst=${JSON.stringify(it11.dst)}；结算后仍在 decl=${!!kept11}、进 field=${f11}；`
+        + `日志尾=${JSON.stringify(log11.slice(-2))}；rev 起点=${rev11}`,
+        (it11.dst || {}).zone === 'field' && (it11.dst || {}).slot === null
+        && !!kept11 && !f11 && chOf(r11) === null
+        && log11.some(m => m.indexOf('请手动登场') >= 0),
+        '「不猜」是 v4.0 的硬边界：没给格位就自动挑一格，等于替玩家决定了登场位置 —— 这个决定不可撤销，'
+        + '而玩家可能只是想在别处登场。留卡 + 提示，最坏情况是手动补一步，不会把对局改错');
+
+      /* CH-12 char 落到**已有角色**的格位 → 新卡进墓地（复用 move 的破弃规则，不许破例） */
+      const rev12 = r11.rev;
+      const d12 = await O1([{ op: 'declare', ids: [CI['CH-5009']], slot: 'G' }]);
+      const it12 = ((chOf(d12) || { items: [{}] }).items[0] || {});
+      await O2([{ op: 'pass' }]);
+      const r12 = await O1([{ op: 'resolve' }]);
+      const inTrash12 = trashOf(r12, '1').some(c => c.i === CI['CH-5009']);
+      const gAfter12 = fieldOf(r12, '1').filter(c => c.slot === 'G');
+      chk('CH-12', 'char 落进已有角色的格位 → 新卡进墓地（与 move 共用 fieldPlacement）',
+        'declare 时显式 slot:"G" 被原样写进 dst；结算后新卡在 trash、不在 field；'
+        + 'G 上仍然只有原来那张角色（1 张、仍是 CH-5001），没有任何一张被顶掉',
+        `dst=${JSON.stringify(it12.dst)}；结算后 trash 含新卡=${inTrash12}；G 上的卡=${JSON.stringify(gAfter12.map(c => c.c))}；rev 起点=${rev12}`,
+        (it12.dst || {}).slot === 'G' && (it12.dst || {}).zone === 'field'
+        && inTrash12 && gAfter12.length === 1 && gAfter12[0].c === 'CH-5001'
+        && chOf(r12) === null,
+        '「一格两张角色」的破弃规则在 move 与 chain 结算里必须是**同一份实现**（fieldPlacement）：'
+        + '结算时另写一套「随便塞进去」就会凭空多出第二张角色，而且日志看起来完全正常');
+    }
   }
 
   /* ---------- X. P0 门禁 / 卡组隔离 / 回填 / 日志 ---------- */

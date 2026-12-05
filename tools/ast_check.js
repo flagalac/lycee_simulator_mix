@@ -1,0 +1,287 @@
+'use strict';
+/**
+ * tools/ast_check.js — 效果 AST v1 解析器的断言脚本（第二期 · T-027，全新文件）
+ *
+ * 为什么是一个「只跑 PHP 自测再断言」的纯 Node 脚本：
+ *   解析器在 PHP 侧（server/rules/ast.php），Node 里没有 PHP 运行时，所以 PHP 侧提供
+ *   `--selftest` 输出 JSON，本脚本只负责**断言**。它不进 tools/collab.js verify 的三个脚本
+ *   （第一期 e2e_check.js 还在返工，合并留到第三期，见 docs/29 §8）。
+ *
+ * 断言口径（每一条都是「不许放宽」的硬约束，不是风格偏好）：
+ *   ① CH-0004 有 [T] 前置代价 → costed，**绝不许**被当成 draw 1 自动结算；
+ *   ② EV-0656 / CH-2199 含「コストとして宣言する」→ costed，不得 auto；
+ *   ③ EV-0292 的「コストとして宣言**されている**」是引用别人的代价 → 不得被误判 costed；
+ *   ④ unknown / choice 必须带非空 raw（结算日志要写给玩家看，没原文等于什么都没说）；
+ *   ⑤ 任何一条 case 的 ast 都必须是合法形状（可 json_encode 的数组，调用方不需判 null）。
+ *
+ * 用法：node tools/ast_check.js
+ * 退出码：0 全绿 / 1 有失败 / 2 环境问题（php 跑不起来 / 输出不是 JSON）
+ */
+
+const path = require('path');
+const { execFileSync } = require('child_process');
+
+const PHP = process.env.PHP_BIN || 'php';
+const AST_PHP = path.join(__dirname, '..', 'server', 'rules', 'ast.php');
+
+const AUTO_TYPES = ['draw', 'discard', 'rest', 'wakeup', 'trash', 'seq'];
+const ALL_TYPES = AUTO_TYPES.concat(['costed', 'choice', 'unknown']);
+const REQ_KEYS = ['tap', 'self-rest', 'cost-declare'];
+
+let pass = 0;
+const fails = [];
+
+function ok(name, cond, actual) {
+  if (cond) { pass++; return true; }
+  fails.push(`${name}\n    actual: ${JSON.stringify(actual)}`);
+  return false;
+}
+function eq(name, actual, expected) {
+  const a = JSON.stringify(actual);
+  const e = JSON.stringify(expected);
+  if (a === e) { pass++; return true; }
+  fails.push(`${name}\n    expected: ${e}\n    actual:   ${a}`);
+  return false;
+}
+function isIntIn(v, lo, hi) {
+  return Number.isInteger(v) && v >= lo && v <= hi;
+}
+function die(msg) {
+  console.log(`FAIL: ${msg}`);
+  console.log('PASS 0 / FAIL 1');
+  process.exit(2);
+}
+
+function runPhp(args) {
+  let out;
+  try {
+    out = execFileSync(PHP, [AST_PHP].concat(args), {
+      encoding: 'utf8',
+      maxBuffer: 128 * 1024 * 1024,
+      windowsHide: true,
+    });
+  } catch (e) {
+    // --selftest 在 ok=false 时会以退出码 1 结束；此时 stdout 仍然是合法 JSON，必须照样解析
+    if (e && typeof e.stdout === 'string' && e.stdout.trim() !== '') out = e.stdout;
+    else die(`php 调用失败：${(e && (e.stderr || e.message)) || e}`);
+  }
+  try {
+    return JSON.parse(out);
+  } catch (e) {
+    return die(`--selftest 输出不是合法 JSON：${String(out).slice(0, 300)}`);
+  }
+}
+
+// ── 0. 取数据 ────────────────────────────────────────────────
+const res = runPhp(['--selftest']);
+
+// ── 1. 顶层结构 ──────────────────────────────────────────────
+ok('res.ok 必须为 true（代表：无坏 AST / 无缺代表卡的 whole 规则 / 三档都出现）', res.ok === true, res.ok);
+eq('res.version', res.version, 'ast-v1');
+ok('res.cases 必须是数组', Array.isArray(res.cases), typeof res.cases);
+if (!Array.isArray(res.cases)) die('res.cases 不是数组，无法继续断言');
+ok('cases 数量 >= 40（任务卡要求 >= 40 条断言，本脚本每条 case 至少 4 条断言）', res.cases.length >= 40, res.cases.length);
+ok('data/ast_rules.json 的 clause 规则 >= 10 条', res.rules && res.rules.clause >= 10, res.rules && res.rules.clause);
+ok('data/ast_rules.json 的 whole 规则 >= 10 条', res.rules && res.rules.whole >= 10, res.rules && res.rules.whole);
+ok('cost_marker 表非空（[T] / コストとして宣言する）', res.rules && res.rules.cost_marker >= 2, res.rules && res.rules.cost_marker);
+ok('cost_prefix 表非空（このキャラを横に置く）', res.rules && res.rules.cost_prefix >= 1, res.rules && res.rules.cost_prefix);
+ok('protect 表非空（静态限制 ≠ 选择）', res.rules && res.rules.protect >= 1, res.rules && res.rules.protect);
+ok('choice 表非空', res.rules && res.rules.choice >= 1, res.rules && res.rules.choice);
+
+// ── 2. 三档都必须出现（否则「三档区分」这件事没被验证） ───────
+ok('selftest 覆盖 auto 档', res.tiers && res.tiers.auto > 0, res.tiers && res.tiers.auto);
+ok('selftest 覆盖 costed 档', res.tiers && res.tiers.costed > 0, res.tiers && res.tiers.costed);
+ok('selftest 覆盖 choice 档', res.tiers && res.tiers.choice > 0, res.tiers && res.tiers.choice);
+ok('selftest 覆盖 unknown 档', res.tiers && res.tiers.unknown > 0, res.tiers && res.tiers.unknown);
+eq('broken_ast 必须为空', res.broken_ast, []);
+eq('missing_rep_rules 必须为空（每条 whole 规则都要在卡池里找到整段相同的代表卡）',
+  res.missing_rep_rules, []);
+
+// ── 3. 全卡池计数（事实报告，不是判据；用来防止「pool 数字凭空写」） ──
+const pool = res.pool || {};
+ok('pool.cards 应当等于卡池规模（>= 9000）', pool.cards >= 9000, pool.cards);
+eq('pool 四档之和 == pool.cards',
+  (pool.auto || 0) + (pool.costed || 0) + (pool.choice || 0) + (pool.unknown || 0), pool.cards);
+ok('pool.auto 必须是实测值（本解析器 + 本表下全卡池 auto 卡数为 0，见报告）',
+  Number.isInteger(pool.auto), pool.auto);
+
+// ── 4. 每条 case 的形状不变量（形状错 = 调用方要判 null = 违约） ──
+const byId = new Map();
+for (const c of res.cases) {
+  const id = String(c.id);
+  ok(`case ${id}: id 不重复`, !byId.has(id), id);
+  byId.set(id, c);
+
+  ok(`case ${id}: kind 合法`, ['rule-whole', 'rule-clause', 'card', 'template'].includes(c.kind), c.kind);
+  ok(`case ${id}: ast 必须是对象（不是 null / 不是标量）`,
+    c.ast && typeof c.ast === 'object' && !Array.isArray(c.ast), c.ast);
+  ok(`case ${id}: why 必须是非空说明（降级必须有理由，不许静默）`,
+    typeof c.why === 'string' && c.why.length > 0, c.why);
+
+  if (!c.ast || typeof c.ast !== 'object') continue;
+  const t = c.ast.type;
+  ok(`case ${id}: ast.type 合法`, ALL_TYPES.includes(t), t);
+
+  if (t === 'unknown' || t === 'choice') {
+    ok(`case ${id}: ${t} 必须带非空 raw`, typeof c.ast.raw === 'string' && c.ast.raw.length > 0, c.ast.raw);
+  }
+  if (t === 'draw' || t === 'discard') {
+    ok(`case ${id}: ${t}.n 必须是确定数字 1..10`, isIntIn(c.ast.n, 1, 10), c.ast.n);
+    if (t === 'discard') eq(`case ${id}: discard.from`, c.ast.from, 'hand');
+  }
+  if (t === 'rest' || t === 'wakeup' || t === 'trash') {
+    eq(`case ${id}: ${t}.target`, c.ast.target, 'self');
+  }
+  if (t === 'seq') {
+    ok(`case ${id}: seq.steps 至少 2 步`, Array.isArray(c.ast.steps) && c.ast.steps.length >= 2,
+      c.ast.steps && c.ast.steps.length);
+    for (const s of (c.ast.steps || [])) {
+      ok(`case ${id}: seq 子步类型合法`, AUTO_TYPES.includes(s.type), s.type);
+    }
+  }
+  if (t === 'costed') {
+    ok(`case ${id}: costed.requires 非空数组`,
+      Array.isArray(c.ast.requires) && c.ast.requires.length > 0, c.ast.requires);
+    for (const r of (c.ast.requires || [])) {
+      ok(`case ${id}: requires 键合法`, REQ_KEYS.includes(r), r);
+    }
+    ok(`case ${id}: costed.steps 必须是数组`, Array.isArray(c.ast.steps), c.ast.steps);
+    ok(`case ${id}: costed 绝不带 raw（它不是「交回玩家」也不是「解析不了」，它是「标出来但别执行」）`,
+      c.ast.raw === undefined, c.ast.raw);
+    if (c.ast.unparsed !== undefined) {
+      ok(`case ${id}: unparsed 必须是非空字符串数组`,
+        Array.isArray(c.ast.unparsed) && c.ast.unparsed.length > 0
+        && c.ast.unparsed.every(s => typeof s === 'string' && s.length > 0), c.ast.unparsed);
+    }
+  }
+}
+
+// ── 5. rule-whole / rule-clause 的可信度（代表卡与样本数） ─────
+for (const c of res.cases) {
+  if (c.kind === 'rule-whole') {
+    ok(`${c.id}: whole 规则必须能在卡池里找到代表卡（reps >= 1）`, c.reps >= 1, c.reps);
+    ok(`${c.id}: whole 规则必须带 cid`, typeof c.cid === 'string' && c.cid.length > 0, c.cid);
+  }
+  if (c.kind === 'rule-clause') {
+    // 子句规则代表的是「句式」，其自身必须解析成 auto 单步（否则这条规则没意义）
+    ok(`${c.id}: clause 规则自身必须是 auto 单步`, AUTO_TYPES.includes(c.ast && c.ast.type)
+      && c.ast.type !== 'seq', c.ast && c.ast.type);
+    ok(`${c.id}: clause 规则必须报告卡池中含该句式的卡数`, Number.isInteger(c.reps), c.reps);
+  }
+}
+
+// ── 6. 4 张已知卡的定档（任务卡钦定，不许放宽） ───────────────
+const KNOWN = {
+  // CH-0004：带 [T] 前置 + 抽 1 → costed；**不许**当 draw 1 自动结算
+  ch0004: { type: 'costed', requires: ['tap'], stepTypes: ['draw'], ns: [1] },
+  // EV-0656：真实原文是「三句 + コストとして宣言する」→ 不得 auto
+  ev0656: { type: 'costed', requires: ['cost-declare'], stepTypes: ['draw'], ns: [1] },
+  // CH-2199：原文含「コストとして宣言する」（折叠空白后与「コスト として宣言する」同形）
+  ch2199: { type: 'costed', requires: ['cost-declare'], stepTypes: [] },
+  // EV-0292：「コストとして宣言されている」是引用别人的代价 → 不得 costed
+  ev0292: { type: 'unknown' },
+};
+
+// 其余卡的定档（同样是「不许猜」的落点；由人复核过，写在 _notes 里）
+const EXTRA = {
+  ch0050:  { type: 'costed', requires: ['tap', 'cost-declare'] },
+  ch0286:  { type: 'costed', requires: ['tap'], stepTypes: [] },
+  it0059:  { type: 'unknown' },   // 「対象に指定できない」= 静态保护，不是选择
+  ev0072:  { type: 'choice' },    // 「好きな順番」
+  ev0255:  { type: 'unknown' },   // 目标是エリア
+  ev0011c: { type: 'unknown' },   // 目标是「已宣言登场的角色」状态集合
+  it0019:  { type: 'unknown' },   // 触发时机
+  it0102:  { type: 'unknown' },   // 持续性状态改变
+  ev0144:  { type: 'unknown' },   // 多句里第 1 句不认得 → 整张降级
+  ev0249:  { type: 'unknown' },   // ランダム弃牌 ≠ 玩家挑一张
+  zz0000:  { type: 'unknown' },   // 卡号不在卡库 → unknown(raw=无效果文本)
+};
+
+// 构造文本的形状
+const TPL = {
+  tpl_seq:      { type: 'seq', stepTypes: ['draw', 'discard'], ns: [1, 1] },
+  tpl_tapdraw:  { type: 'costed', requires: ['self-rest'], stepTypes: ['draw'], ns: [1] },
+  tpl_choice_n: { type: 'choice' },
+  tpl_dekiru:   { type: 'choice' },   // ～できる 绝不当作「必须」
+};
+
+function checkPlan(id, plan) {
+  const c = byId.get(id);
+  if (!ok(`缺少 case: ${id}`, !!c, null)) return;
+  const ast = c.ast || {};
+  eq(`${id}: type`, ast.type, plan.type);
+  if (plan.type === 'costed') {
+    eq(`${id}: requires`, (ast.requires || []).slice().sort(), plan.requires.slice().sort());
+    ok(`${id}: costed 不得被当成可自动结算的单步`, ast.type !== 'draw', ast.type);
+  }
+  if (plan.stepTypes) {
+    eq(`${id}: steps[].type`, (ast.steps || []).map(s => s.type), plan.stepTypes);
+  }
+  if (plan.ns) {
+    eq(`${id}: steps[].n`, (ast.steps || []).map(s => s.n), plan.ns);
+  }
+  if (plan.type === 'unknown' || plan.type === 'choice') {
+    ok(`${id}: ${plan.type}.raw 非空`, typeof ast.raw === 'string' && ast.raw.length > 0, ast.raw);
+  }
+}
+
+for (const id of Object.keys(KNOWN)) checkPlan(id, KNOWN[id]);
+for (const id of Object.keys(EXTRA)) checkPlan(id, EXTRA[id]);
+for (const id of Object.keys(TPL)) checkPlan(id, TPL[id]);
+
+// 4 张已知卡的额外硬断言（防「形状对了但语义错了」）
+const c0004 = byId.get('ch0004');
+if (c0004 && c0004.ast) {
+  ok('CH-0004 必须在 requires 里标出前置代价（[T] → tap）',
+    (c0004.ast.requires || []).includes('tap'), c0004.ast.requires);
+  ok('CH-0004 的 steps 里不许出现「自动结算」以外的分支（seq / choice）',
+    c0004.ast.type === 'costed' && (c0004.ast.steps || []).every(s => AUTO_TYPES.includes(s.type)),
+    c0004.ast);
+}
+const c0656 = byId.get('ev0656');
+if (c0656 && c0656.ast) {
+  ok('EV-0656 必须把解析不出来的句子记进 unparsed（否则等于谎报「全解析了」）',
+    Array.isArray(c0656.ast.unparsed) && c0656.ast.unparsed.length >= 1,
+    c0656.ast.unparsed);
+  ok('EV-0656 绝不能是 draw（原文有三句 + 代价声明）', c0656.ast.type !== 'draw', c0656.ast.type);
+}
+const c2199 = byId.get('ch2199');
+if (c2199 && c2199.ast) {
+  ok('CH-2199 的 steps 必须为空（没有任何一句能整段命中 auto 词汇）',
+    Array.isArray(c2199.ast.steps) && c2199.ast.steps.length === 0, c2199.ast.steps);
+  ok('CH-2199 必须记录 unparsed', Array.isArray(c2199.ast.unparsed) && c2199.ast.unparsed.length > 0,
+    c2199.ast.unparsed);
+}
+const c0292 = byId.get('ev0292');
+if (c0292 && c0292.ast) {
+  ok('EV-0292 不得因含「コストとして宣言」被判 costed',
+    c0292.ast.type !== 'costed' && !(c0292.ast.requires || []).includes('cost-declare'), c0292.ast);
+  ok('EV-0292 的 raw 必须保留原文（供结算日志提示「需手动处理」）',
+    typeof c0292.ast.raw === 'string' && c0292.ast.raw.indexOf('コストとして宣言されている') >= 0,
+    c0292.ast.raw);
+}
+
+// ── 7. CLI 其它模式必须与 selftest 一致（否则「接口」和「自测」是两套东西） ──
+const tplClause1 = res.cases.find(c => c.id === 'rule_clause_1');
+if (tplClause1) {
+  const viaText = runPhp(['--text', tplClause1.text]);
+  eq('--text 模式与 selftest 对同一条句式给出一致结果', viaText.ast, tplClause1.ast);
+  eq('--text 模式回显原文', viaText.text, tplClause1.text);
+}
+for (const cid of ['CH-0004', 'EV-0292', 'CH-2199']) {
+  const viaCid = runPhp(['--cid', cid]);
+  const caseAst = res.cases.find(c => c.cid === cid);
+  eq(`--cid ${cid} 与 selftest 结果一致`, viaCid.ast, caseAst && caseAst.ast);
+  eq(`--cid ${cid} 回显卡号`, viaCid.cid, cid);
+}
+
+// ── 汇总 ────────────────────────────────────────────────────
+console.log(`PASS ${pass} / FAIL ${fails.length}`);
+if (fails.length) {
+  for (const f of fails) console.log('  ✗ ' + f);
+  process.exit(1);
+}
+console.log(`cases ${res.cases.length}｜tiers auto=${res.tiers.auto} costed=${res.tiers.costed} `
+  + `choice=${res.tiers.choice} unknown=${res.tiers.unknown}｜rules clause=${res.rules.clause} `
+  + `whole=${res.rules.whole}｜pool ${res.pool.cards} 张 auto=${res.pool.auto}`);
+process.exit(0);
