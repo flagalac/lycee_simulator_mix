@@ -916,6 +916,222 @@ const cardRot = (p, deg) => {
   const d = (deg || 0) + flipDeg(p);
   return d ? `rotate(${d}deg)` : '';
 };
+
+/* ══════════ 自动结算（v4.0，docs/28 §2 / §3）══════════
+ * 边界（AGENTS.md §0）：默认**开启**；顶栏 #btnAutoResolve 可退回纯手动桌面。
+ * 两条路互不交叉 —— 开关关掉时下面所有逻辑一律不生效，判据只有一处：autoResolveOn()。
+ * 手动桌面的 declAdd / declCost / declPay / declClear 入口一个都不删（关掉时正是靠它们）。
+ * 前端只发意图（declare / pass / resolve）；窗口、优先权、结算结果一律以服务端 chain 为唯一真源：
+ * 这里**不自己算**「该谁动」，也**不写日志**（日志由服务端写进 log，前端再编一份必然漂移）。 */
+const AUTO_RESOLVE_KEY = 'lycee_auto_resolve';   // 'false' = 关；缺省或其它值 = 开（默认开）
+function autoResolveOn() {
+  try { return localStorage.getItem(AUTO_RESOLVE_KEY) !== 'false'; } catch (e) { return true; }
+}
+// 按钮的 aria-pressed / 文案必须与 localStorage 一致，否则刷新后开关会骗人
+function applyAutoResolveBtn() {
+  const b = $('#btnAutoResolve');
+  if (!b) return;
+  const on = autoResolveOn();
+  b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  b.textContent = on ? '自动结算：开' : '自动结算：关';
+  b.title = on
+    ? '自动结算已开启：手牌拖进宣言区 = 宣言，服务端询问对应后才结算；点此退回手动桌面'
+    : '手动桌面：宣言区只当费用位，判定与结算全由你手动做；点此开启自动结算';
+}
+function toggleAutoResolve() {
+  const next = !autoResolveOn();
+  try { localStorage.setItem(AUTO_RESOLVE_KEY, next ? 'true' : 'false'); } catch (e) { /* 隐私模式忽略 */ }
+  applyAutoResolveBtn();
+  if (S) renderTable();                 // 提示条随开关出现 / 消失
+  toast(next ? '自动结算已开启' : '已退回手动桌面（宣言区只做费用位）');
+}
+// 宣言区顶部那条「当前窗口 + 谁有优先权」的提示（docs/28 §3.1 的 window / priority）。
+// 只在**自己**那半边画：chain 是双方共用的同一条串，画两遍只是噪音。
+// chain === null（或旧房间缺该键）⇒ 整块不画，不许报错。
+const CHAIN_WIN_TEXT = { declare: '宣言中', response: '等待对应', resolve: '结算' };
+function chainBarLabel(ch) {
+  const mine = ch.priority === mySeat();
+  const who = mine ? '我优先' : '对方优先';
+  const win = CHAIN_WIN_TEXT[ch.window] || CHAIN_WIN_TEXT.declare;
+  // 「等待对应」的括号里本来就该写「谁该回应」，其余两步把优先权接在后面
+  return ch.window === 'response' ? `${win}（${who}）` : `${win} · ${who}`;
+}
+// 按钮一律只发意图，不改本地任何状态：拒绝由服务端放进 secret.warn，op() 已统一 toast
+// pass 的效果随服务端口径走（非链主放弃对应 → 直接进结算），所以回执按**返回的 state** 说，
+// 不在这里替服务端猜「要不要再点一次」：window 变了就提示可以结算了。
+function chainPass() {
+  if (!autoResolveOn()) return;
+  if (!isSeatPlayer()) return toast('观战者不能操作');
+  if (!S || !S.chain) return toast('当前没有进行中的连锁');
+  return op({ op: 'pass' }).then(j => {
+    if (!j) return;
+    const ch = j.chain || null;
+    toast(ch && ch.window === 'resolve' ? '已确认无对应：进入结算窗口' : '已表示无对应，等待对方', 2400);
+  });
+}
+function chainResolve() {
+  if (!autoResolveOn()) return;
+  if (!isSeatPlayer()) return toast('观战者不能操作');
+  if (!S || !S.chain) return toast('当前没有进行中的连锁');
+  return op({ op: 'resolve' }).then(j => {
+    if (!j) return;
+    // 只给一行回执：抽了几张 / 弃了几张这类细节由服务端写进日志，前端不再复述
+    toast(j.chain ? '已结算 1 条连锁，还有连锁等待结算' : '这条连锁已结算完毕（明细见日志）', 2600);
+  });
+}
+/* 支付费用（payCost）：从自己手牌挑费用卡挂到**自己那条未付清的宣言**上。
+ * 没有这个入口，链上的宣言永远 paid=false，而 resolve 又不校验 paid —— 费用等于可以白嫖。
+ * 选择界面沿用 stackMenu 那套 .rowwrap + .peekcard 多选 + 确认按钮，不另造控件。 */
+function chainPayCost(seq) {
+  if (!autoResolveOn()) return;
+  if (!isSeatPlayer()) return toast('观战者不能操作');
+  const zs = S && S.zones ? S.zones[mySeat()] : null;
+  const hand = (zs && Array.isArray(zs.hand)) ? zs.hand : [];
+  if (!hand.length) return toast('手牌是空的：没有可以当费用的卡');
+  modal(`<h3>支付费用 · 宣言 #${seq}</h3>
+    <div class="hint">从手牌选费用卡（可多选）：选中的卡挂到这条宣言上，结算后进墓地</div>
+    <div class="rowwrap" style="max-height:44vh;overflow:auto"></div>
+    <div class="row"><button class="primary" id="payCostGo">确认支付</button><button id="payCostCancel">取消</button></div>`, b => {
+    const wrap = b.querySelector('.rowwrap');
+    const pick = new Set();
+    for (const c of hand) {
+      const dd = document.createElement('div');
+      dd.className = 'peekcard'; dd.style.cursor = 'pointer';
+      // 卡名来自对局状态 -> 一律 esc()（SEC-1）
+      dd.innerHTML = `<img src="${c.c ? img(c.c) : back}" onerror="this.src='${back}'"><div>${c.c ? esc(cname(c.c)) : '??'}</div>`;
+      dd.onclick = () => {
+        if (pick.has(c.i)) { pick.delete(c.i); dd.style.outline = ''; }
+        else { pick.add(c.i); dd.style.outline = '2px solid var(--acc)'; }
+      };
+      wrap.appendChild(dd);
+    }
+    b.querySelector('#payCostCancel').onclick = closeModal;
+    b.querySelector('#payCostGo').onclick = () => {
+      const ids = [...pick];
+      if (!ids.length) return toast('先在列表里选至少 1 张费用卡');
+      closeModal();
+      op({ op: 'payCost', seq, ids }).then(j => {
+        if (!j) return;                       // 被拒：secret.warn 的 msg 已由 op() 原样 toast
+        toast(`已支付 ${ids.length} 张费用卡（挂在该条宣言上，结算后进墓地）`, 2800);
+      });
+    };
+  });
+}
+/* 手牌 → 宣言区（自动结算开）：发 declare（1 张）。
+ * 契约（docs/28 §3.2 2026-12-06 版）：declare 成功 = 卡**立刻离开手牌进 zones.decl（dq=seq）**，
+ * 所以这里绝不能假设「宣言后手牌不变」，也不要自己再补 declAdd（服务端已经写好了）。
+ * body 按层分流（链上 dst 在 declare 时定死，结算时照着送）：
+ *   · EV（other）  ：不带 slot，结算固定进墓地
+ *   · 角色 / 场地  ：可带 slot；从宣言区空白处拖入时**不带**，由服务端补第一个可用空格
+ *                    （玩家要指定格位的入口是直接拖到格位上 = 普通 move，这条老路径不动）
+ *   · 道具        ：必须带 host = 链上那条**角色宣言**的 seq；不带的话结算时这张卡会永远留在宣言区
+ * ⚠️ 这里**不替服务端判时机**（不提「不是我的宣言时机」这类前置）：前端只发意图，
+ *    拒绝口径与文案全在服务端的 secret.warn 里，两处各判一次迟早分叉。 */
+function chainDeclareDrop(ids) {
+  if (!autoResolveOn()) return;
+  if (!isSeatPlayer()) return toast('观战者不能操作');
+  const list = (Array.isArray(ids) ? ids : []).filter(n => Number.isFinite(n));
+  if (list.length !== 1) return toast('自动结算一次只能宣言一张卡：请单独拖一张');
+  const ch = S && S.chain;
+  const card = handCardsOf(list)[0] || null;
+  const layer = (card && card.layer) || layerOf(card && card.c);
+  const send = extra => op(Object.assign({ op: 'declare', ids: [list[0]] }, extra)).then(j => {
+    if (j) toast('已宣言 1 张卡（已进宣言区），等待对方对应', 2400);
+  });
+  if (layer !== 'item') return send({});
+  // 道具：host 只能是链上**角色**宣言的 seq。0 条 → 先别宣言（否则结算时卡没人收）；
+  // 1 条 → 直接装它（最常见，别为唯一解多弹一层）；多条 → 让玩家自己选
+  const hosts = ((ch && Array.isArray(ch.items)) ? ch.items : []).filter(it => it && it.layer === 'char');
+  if (!hosts.length) return toast('道具宣言要指定装到哪条角色宣言：先宣言那个角色', 2800);
+  if (hosts.length === 1) return send({ host: Number(hosts[0].seq) });
+  modal('<h3>道具宣言 · 装到哪个角色</h3><div class="hint">这条连锁上有多个角色宣言，选一个作为装备宿主</div>', b => {
+    for (const it of hosts) {
+      const x = document.createElement('button');
+      x.className = 'mitem'; x.textContent = `宣言#${it.seq} · ${cname(it.card) || it.card}`;
+      x.onclick = () => { closeModal(); send({ host: Number(it.seq) }); };
+      b.appendChild(x);
+    }
+  });
+}
+/* 手牌 → **自己那条还没付清的宣言槽** = 支付费用（docs/28 §3.2 的 payCost）。
+ * 判据与后端 chainCostIndex() 对齐：同一个槽（dq=seq）里能查到「自己 + paid!==true」的条目。
+ * ⚠️ 一次拖几张就**一次发完**：后端判「已付清」只看这一次 ids 是否全部付掉（api.php:1705），
+ *    拆成多次 payCost 就永远拿不到 paid=true —— 玩家会看到按钮赖着不走。 */
+function chainOwnUnpaidAt(seq) {
+  if (!autoResolveOn()) return null;
+  if (seq === null || seq === undefined) return null;
+  const ch = S && S.chain;
+  if (!ch || !Array.isArray(ch.items)) return null;
+  return ch.items.find(it => it && Number(it.seq) === Number(seq)
+    && it.seat === mySeat() && it.paid !== true) || null;
+}
+function chainPayCostDrop(seq, ids) {
+  if (!autoResolveOn()) return;
+  if (!isSeatPlayer()) return toast('观战者不能操作');
+  // 只认手牌里的实例 id：拖出来的是本方手牌，但多选里可能混进别处的卡，先过滤再发
+  const mine = handCardsOf(ids).map(c => Number(c.i)).filter(n => Number.isFinite(n));
+  if (!mine.length) return toast('费用卡只能从自己手牌出：请把手牌拖到自己的宣言槽');
+  return op({ op: 'payCost', seq: Number(seq), ids: mine }).then(j => {
+    if (!j) return;      // 被拒：secret.warn 的 msg 已由 op() 原样 toast，不另编中文
+    toast(`已支付 ${mine.length} 张 → 墓地`, 2600);
+  });
+}
+// 链上条目的卡实例 id 集合：decl 区里同时住着**旧幻影/费用卡**和**链上的真卡**，
+// 老菜单（确认支付 / 移除幻影）与拖出对链卡一律不生效 —— 链卡的撤销只能走链的 op。
+function chainCardIds() {
+  const set = new Set();
+  if (!autoResolveOn()) return set;                  // 手动桌面：整块旧逻辑原样
+  const ch = S && S.chain;
+  if (ch && Array.isArray(ch.items)) for (const it of ch.items) set.add(Number(it.i));
+  return set;
+}
+function paintChainBar(dz, p) {
+  if (!dz || p !== mySeat()) return;                       // 只画自己那半边
+  if (!autoResolveOn()) return;                            // 开关关掉：整块不出现（手动桌面一字不变）
+  const ch = S && S.chain;
+  if (!ch || !Array.isArray(ch.items) || !ch.items.length) return;   // 空链 / 旧房间 ⇒ 静默不画
+  const mine = ch.priority === mySeat();
+  const bar = document.createElement('div');
+  bar.className = 'decl-chain-bar';
+  bar.dataset.window = String(ch.window || '');
+  bar.dataset.priority = String(ch.priority || '');
+  const label = document.createElement('span');
+  label.className = 'decl-chain-text';
+  label.textContent = chainBarLabel(ch);                   // 文案走 textContent：chain 数据来自服务端状态
+  label.title = '自动结算：宣言 → 支付费用 → 询问对应 → 放弃对应后结算；'
+    + '「优先」表示下一步该谁做（宣言 / 对应 / 结算）。结算顺序与结果以服务端日志为准。';
+  bar.appendChild(label);
+  const mkBtn = (id, text, tip, fn) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.id = id; b.className = 'decl-chain-btn'; b.textContent = text; b.title = tip;
+    // 区容器上挂着右键菜单，按钮不能把 pointerdown 冒上去
+    b.onpointerdown = e => e.stopPropagation();
+    b.onclick = e => { e.stopPropagation(); fn(); };
+    bar.appendChild(b);
+    return b;
+  };
+  // 自己那条还没付清的宣言 → 给「支付费用」入口（没有它 paid 永远是 false，而 resolve 不校验 paid）
+  const ownUnpaid = (ch.items || []).find(it => it && it.seat === mySeat() && it.paid !== true) || null;
+  if (ownUnpaid) {
+    mkBtn('btnPayCost', '支付费用', '从手牌选费用卡挂到宣言 #' + ownUnpaid.seq
+      + '；结算后随该条宣言进墓地。也可以直接把费用卡拖到那条宣言槽上',
+      () => chainPayCost(Number(ownUnpaid.seq)));
+  }
+  // 「放弃对应」只在**对应窗口 + 轮到自己**时出现；进入结算窗口后必须消失（否则点了只会被后端拒）
+  if (ch.window === 'response' && mine) {
+    mkBtn('btnNoRespond', '无对应', '本步不宣言对应：放弃对应后这条连锁进入结算', chainPass);
+  }
+  if (ch.window === 'resolve' && mine) {
+    mkBtn('btnChainResolve', '结算', '按逆序结算这条连锁（最后宣言的先结算）；结果由服务端执行并写入日志', chainResolve);
+  }
+  // 只用内联样式（style.css 不在本任务域内）：塞进区名那一行（0..17px），槽从 18px 起，不会压住卡
+  bar.style.cssText = 'position:absolute;left:66px;right:26px;top:1px;height:16px;line-height:16px;'
+    + 'display:flex;align-items:center;gap:6px;padding:0 6px;border-radius:8px;font-size:11px;'
+    + 'color:#cbe4ff;background:rgba(90,167,232,.18);border:1px solid rgba(90,167,232,.45);'
+    + 'white-space:nowrap;overflow:hidden;pointer-events:none';
+  for (const b of bar.querySelectorAll('.decl-chain-btn')) b.style.pointerEvents = 'auto';
+  dz.appendChild(bar);
+}
 // 公开徽标（👁）由 extras.js 实现（读 state.revealedIds，服务端仅回传给 reveal 操作者本人）；
 // 此处无需重复实现。reveal 功能本身由服务端双视角保证，正常可用。
 
@@ -942,6 +1158,7 @@ function renderTable() {
     // 宣言区（docs/17 §4.4）：渲染与槽位命中归 decl.js，菜单/列表/op 仍留在本文件（不造第二套浮层）
     const dz = window.LyceeDecl?.render?.(t, p, zs.decl || [], ZR[slotOf(p)].decl) || null;   // 第 2 参仍是真实 seat
     bindDeclZone(dz, p, zs.decl || []);
+    paintChainBar(dz, p);   // v4.0 自动结算：区名那一行显示「当前窗口 + 谁有优先权」（chain 空则什么都不画）
   }
   for (const tk of S.tokensUi||[]) renderToken(t, tk);
   // labels：放在两个场地区之间那条 430–470 的空白横带里，避免压住新布局下左/右两侧的个人竖栏
@@ -1250,12 +1467,21 @@ function renderField(t, p, cards) {
 // 为什么菜单留在这里而不是 decl.js：modal() / showList() / op() 都在本文件，另造一套会出现第二个浮层与第二套转义面。
 function bindDeclZone(d, p, cards) {
   if (!d) return;
+  // 链上的真卡（id 在 chain.items[].i 里）与旧幻影/费用卡住在同一个 decl 区（docs/28 §3.1），
+  // 但两者语义完全不同：链卡的移动只能由链的 op 做。所以这里按 `i` 把它们筛掉 ——
+  // 右键只给只读列表，拖拽不挂（否则玩家能把宣言卡拖走，chain.items 里就留了个指向空气的索引）。
+  const chainIds = chainCardIds();
+  const isChainSlot = seq => (cards || []).some(c => c && Number(c.dq) === Number(seq) && chainIds.has(Number(c.i)));
   // 槽右键：确认支付 / 移除幻影 / 查看该条费用卡（仅「有内容的槽」才弹，空格右键不做事）
   d.oncontextmenu = e => {
     e.preventDefault();
     const tp = toTable(e);
     const h = window.LyceeDecl?.hitTest?.(tp.x, tp.y);
     if (!h || h.seat !== p || !h.seq) return;
+    if (isChainSlot(h.seq)) {      // 链卡：旧菜单（declPay / declClear）会把它当成老式宣言区条目，一律不给
+      showList((cards || []).filter(c => c && Number(c.dq) === Number(h.seq)), '宣言 #' + h.seq);
+      return;
+    }
     declSlotMenu(p, h.seq, cards);
   };
   // 费用卡是**真卡**：允许拖回手牌 / 墓地 / 场地（服务端 move 出 decl 时会清掉 dq/g/ref，docs/17 §3.5）。
@@ -1264,6 +1490,7 @@ function bindDeclZone(d, p, cards) {
   for (const im of d.querySelectorAll('.decl-cost[data-cardid]')) {
     const id = Number(im.dataset.cardid);
     if (!Number.isFinite(id)) continue;
+    if (chainIds.has(id)) { im.style.cursor = 'default'; continue; }   // 链卡不可拖出
     attachDrag(im, [id], null, 'decl');
   }
 }
@@ -1427,7 +1654,18 @@ function attachDrag(el, ids, fc, src) {
     const dh = window.LyceeDecl?.hitTest?.(st.x, st.y);
     if (dh) {
       // 只能往**自己的**宣言区付费（连锁号是双方共用的一条串，但费用只能由本方手牌出）
-      if (d.src === 'hand' && dh.seat === mySeat()) declSlotDrop(dh.seq, d.ids);
+      if (d.src === 'hand' && dh.seat === mySeat()) {
+        // v4.0：自动结算开着 → 手牌拖进宣言区 = 宣言（declare，服务端询问对应后才结算）；
+        // 落点若是**自己那条还没付清的宣言槽**，这一拖是「支付费用」（payCost）而不是新宣言 ——
+        // 否则链上的 paid 永远是 false，而 resolve 又不校验 paid，费用等于白嫖。
+        // 关掉 → 一字不差走原路径（付费位 declCost / 「使用 or 作为费用」二选一菜单）。
+        // ⚠️ 宣言成功后卡由**服务端**搬进 zones.decl（dq=seq），前端不补幻影也不自己搬卡。
+        if (autoResolveOn()) {
+          if (chainOwnUnpaidAt(dh.seq)) chainPayCostDrop(dh.seq, d.ids);
+          else chainDeclareDrop(d.ids);
+        }
+        else declSlotDrop(dh.seq, d.ids);
+      }
       return;                     // 非手牌来源（或空格 / 对方区）一律吞掉，不落到下面的 move 分支
     }
     // ② 三路分流，顺序不能颠倒：格位 ⊂ 场地容器矩形，先判格位才不会把落点退化成容器空白
@@ -1992,6 +2230,10 @@ function init() {
     };
     $('#btnRestart').onclick = ()=>{ if (confirm('清空全场并重新开局？')) op({op:'restart'}); };
     $('#btnLog').onclick = toggleLogPanel;
+    // v4.0 自动结算开关（docs/28 §2）：默认开（index.html 里 aria-pressed="true"），
+    // 实际状态以 localStorage['lycee_auto_resolve'] 为准 —— 刷新后按存档回填，否则玩家会以为开关「自己跳回去了」
+    if ($('#btnAutoResolve')) $('#btnAutoResolve').onclick = toggleAutoResolve;
+    applyAutoResolveBtn();
     $('#peekClose').onclick = ()=>$('#peekPanel').hidden = true;
     // 第二道防线：观战时按钮已被 applySeatGating() 禁用；此处再拦一次，
     // 防程序化派发（dispatchEvent）或极端情况绕过 disabled 直接触发 handler。
@@ -2133,6 +2375,9 @@ window.LyceeApp = {
     deckChanged();
   },
   toast,                                          // 统一提示（decklib 的反馈也走它，避免双套 toast 叠在一起）
+  // v4.0 自动结算（docs/28 §2）：开关的唯一判据。其他模块（AI 对手 / 规则辅助层）一律问它，
+  // 不许自己读 localStorage['lycee_auto_resolve'] —— 两处各判一次迟早会分叉。
+  autoResolveOn,
 };
 
 init();

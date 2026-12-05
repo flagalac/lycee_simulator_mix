@@ -94,6 +94,9 @@
       <span id="seatLabel"></span>
       <span id="watchBadge" hidden>观战中</span>
       <span id="logToggleWrap"><button id="btnLog">日志</button></span>
+      <!-- v4.0 自动结算开关（docs/28 §2）：默认开（aria-pressed=true），状态存 localStorage['lycee_auto_resolve']。
+           关掉 = 完全退回手动桌面（宣言区只当费用位）。事件绑定在 app.js —— 本文件不写 onclick。 -->
+      <button id="btnAutoResolve" aria-pressed="true" title="自动结算已开启：手牌拖进宣言区 = 宣言，服务端询问对应后才结算；点此退回手动桌面">自动结算：开</button>
       <button id="tbMore" aria-expanded="false" aria-controls="tbMoreMenu" title="更多操作（猜拳 / 重新开局 / 标记 / 构筑 / 观战链接 / 掷骰 / 硬币 / 手牌排列）">⋯ 更多</button>
     </div>
     <div id="tbMoreMenu" hidden role="menu">

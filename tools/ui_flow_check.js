@@ -1670,6 +1670,11 @@ function tapOps(w) {
             二选一那条分支根本走不到（= 假绿）。
          2) 手牌顺序会被服务端 shuffle 打乱，不能取「第一张手牌」，要按 dataset.cid 精确取卡。 */
     {
+      // 手动模式的路径：自动结算开启时手牌→宣言区走 chain declare，不再有「使用 / 作为费用支付」二选一。
+      // v4.0 默认开（AGENTS.md §0），所以本段必须先**显式关掉**再重建它要的那套 decl 连锁
+      // ——顺序不能反：下面的 init 会把 decl 清空，关开关必须放在它前面。
+      click(u.w, '#btnAutoResolve');
+      await sleep(120);
       const EV55 = 'EV-0656';      // 命中：eff 里有「コストとして宣言する」
       const CH55 = 'CH-0003';      // 未命中：干净角色卡，用来自证「不弹窗、直接 declCost」
       await u.w.LyceeApp.op({ op: 'init', open: 0, cards: [EV55, EV55, EV55, 'CH-0001', 'CH-0002', CH55] });
@@ -2906,6 +2911,387 @@ function tapOps(w) {
       + '源码注释里的行号不受本条约束 —— 那是给下一个改代码的人看的');
 
     um.dom.window.close();
+  }
+
+  /* ─────── N. 自动结算 UI（v4.0 / docs/28 §2；任务卡 T-025 追加段）───────
+   * A-U01 开关存在 + 默认开 + 点一次落 localStorage
+   * A-U02 关掉时「手牌 → 宣言区」仍是老路径 declCost（手动桌面不许被打断）
+   * A-U03 chain 有数据时宣言区显示窗口 / 优先权，且不含规则行号
+   * A-U04 window==='response' 且自己是 priority 时「无对应」可见可点，点后 wire 有 {op:'pass'}
+   *
+   * ⚠️ A-U03 / A-U04 依赖 T-024 的后端 5 个 op。状态一律走**真实 op** 造：
+   *    1P 用本页 LyceeApp.op，2P 用真实 token 直接打 api.php —— 往内部 S 里塞假 chain 只能证明
+   *    「渲染函数能画一个对象」，证明不了「服务端吐出来的 chain 能画出来」（docs/17 §4.4 的红线）。
+   *    后端没就绪时这两条会红，那是**如实反映**，不许放宽断言。 */
+  section('N. 自动结算 UI（开关 / 窗口提示 / 无对应）');
+  {
+    /* ── A-U01 顶栏开关：存在、默认开、点一次变关并落 localStorage ── */
+    const n1 = await boot({});
+    const btn1 = n1.w.document.querySelector('#btnAutoResolve');
+    const press0 = btn1 ? btn1.getAttribute('aria-pressed') : null;
+    const ls0 = n1.w.localStorage.getItem('lycee_auto_resolve');
+    if (btn1) btn1.dispatchEvent(new n1.w.MouseEvent('click', { bubbles: true, cancelable: true, view: n1.w }));
+    await sleep(150);
+    const press1 = btn1 ? btn1.getAttribute('aria-pressed') : null;
+    const ls1 = n1.w.localStorage.getItem('lycee_auto_resolve');
+    chk('A-U01', '顶栏「自动结算」开关 #btnAutoResolve 存在、默认开（aria-pressed=true）；点一次变关且 localStorage 落值',
+      '#btnAutoResolve 在 DOM 里；初始 aria-pressed="true" 且 localStorage 里没有 lycee_auto_resolve（= 默认开）；'
+      + '点一次后 aria-pressed="false"，localStorage["lycee_auto_resolve"]==="false"',
+      `按钮=${!!btn1}；初态 aria-pressed=${JSON.stringify(press0)} localStorage=${JSON.stringify(ls0)}；`
+      + `点击后 aria-pressed=${JSON.stringify(press1)} localStorage=${JSON.stringify(ls1)}`,
+      !!btn1 && press0 === 'true' && ls0 === null && press1 === 'false' && ls1 === 'false',
+      '默认必须开（AGENTS.md §0 的 v4.0 边界反转）：默认关等于把自动结算藏起来，玩家永远看不到这条链路；'
+      + '而 aria-pressed 与 localStorage 不一致就是「刷新后开关自己跳回去」，比不能切更糟');
+    n1.dom.window.close();
+
+    /* ── A-U02 手动模式：手牌 → 宣言区**仍**是 declCost（老路径一字不变）──
+       ⚠️ 用真实点击关开关（不是直接改 localStorage）：判据函数 autoResolveOn() 必须真的被走到。
+       卡选 CH-0003：卡面无「コストとして宣言する」⇒ 不弹二选一，直接静默 declCost（L-U55 ⑤ 的反证卡）。 */
+    const rm2 = await (await fetch(API + '?act=create', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ player: 'UI自动2', name: 'QA-自动结算手动', pass: '' }),
+    })).json();
+    roomsCreated[rm2.room] = true;
+    const n2 = await boot({});
+    stubTableRect(n2.w);
+    const w2 = n2.w, sent2 = tapOps(w2);
+    w2.eval(`me = {seat:'1', token:'${rm2.token}', room:'${rm2.room}', pass:''}; $("#lobby").hidden=true; $("#tableScreen").hidden=false; startPolling();`);
+    await sleep(1100);
+    click(w2, '#btnAutoResolve');                 // → 手动桌面
+    await sleep(140);
+    const off2 = w2.localStorage.getItem('lycee_auto_resolve');
+    const pressOff2 = (w2.document.querySelector('#btnAutoResolve') || {}).getAttribute
+      ? w2.document.querySelector('#btnAutoResolve').getAttribute('aria-pressed') : null;
+    await w2.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0001', 'CH-0002', 'CH-0003'] });
+    await w2.LyceeApp.op({ op: 'draw', n: 3 });
+    await sleep(220);
+    const st2 = w2.LyceeApp.getState().zones['1'];
+    const idPh2 = (st2.hand.find(c => c.c === 'CH-0001') || {}).i;
+    const idCo2 = (st2.hand.find(c => c.c === 'CH-0003') || {}).i;
+    await w2.LyceeApp.op({ op: 'move', ids: [idPh2], zone: 'field', slot: 'G' });
+    await w2.LyceeApp.op({ op: 'declAdd', id: idPh2 });     // 造一条有内容的连锁（seq=1）
+    await sleep(320);
+    // jsdom 无布局：坐标按 ZR['1'].decl = [330,470,650,170] 手算（同 L-U55）
+    const slotX2 = k => 330 + 130 * (k - 1) + 65;
+    const slotY2 = 470 + 18 + (170 - 18) / 2;
+    const handImg2 = w2.document.querySelector(`#table .zone[data-zone="hand"][data-seat="1"] .cardimg[data-cardid="${idCo2}"]`);
+    sent2.length = 0;
+    if (handImg2) await dragCardTo(w2, handImg2, slotX2(1), slotY2);
+    const cost2 = sent2.filter(o => o.op === 'declCost').pop();
+    const stray2 = sent2.filter(o => o.op === 'declare');
+    chk('A-U02', '手动模式（开关关）把手牌拖进宣言区付费位 → wire 上**仍是** {op:"declCost"}，老路径没被打断',
+      '点 #btnAutoResolve 关掉后（aria-pressed=false、localStorage="false"）；拖 CH-0003 到第 1 条连锁槽 → '
+      + 'wire 里出现且仅出现 {op:"declCost", seq:1, ids:[该卡实例]}，**一个 declare 都没有**，也不弹二选一菜单',
+      `开关=${JSON.stringify(off2)} / aria-pressed=${JSON.stringify(pressOff2)}；拖拽=${!!handImg2}；`
+      + `wire=${JSON.stringify(sent2.map(o => o.op))}；declCost=${JSON.stringify(cost2 || null)}；declare 次数=${stray2.length}`,
+      off2 === 'false' && pressOff2 === 'false' && !!handImg2
+      && !!cost2 && cost2.seq === 1 && JSON.stringify(cost2.ids) === JSON.stringify([idCo2])
+      && stray2.length === 0,
+      '这是整条改造的安全带：手动桌面（关掉自动结算）必须**一字不差**保留原有交互，'
+      + '费用位该收卡就收卡。判据一旦散落在多处各判一次，就会出现「开着自动结算也在发 declCost」，'
+      + '两条路交叉后服务端的 decl 与 chain 会互相打架（docs/28 §5 风险 1）');
+
+    /* ── A-U03 / A-U04：chain 由真实 op 造（2P 用真 token 宣言 → window=response、priority=1）──
+       为什么必须让**对方**先宣言：声明之后优先权交给对手，只有对手宣言完，1P 才是 priority，
+       「无对应」按钮才会出现。自己宣言时 priority 是对方 —— 那种状态测不到 A-U04。 */
+    const rm3 = await (await fetch(API + '?act=create', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ player: 'UI自动3', name: 'QA-自动结算连锁', pass: '' }),
+    })).json();
+    roomsCreated[rm3.room] = true;
+    const join3 = await (await fetch(API + '?act=join', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ player: 'UI自动3b', room: rm3.room, pass: '' }),
+    })).json();
+    const n3 = await boot({});
+    stubTableRect(n3.w);
+    const w3 = n3.w, sent3 = tapOps(w3);
+    w3.eval(`me = {seat:'1', token:'${rm3.token}', room:'${rm3.room}', pass:''}; $("#lobby").hidden=true; $("#tableScreen").hidden=false; startPolling();`);
+    await sleep(1100);
+    const on3 = (w3.LyceeApp.autoResolveOn && typeof w3.LyceeApp.autoResolveOn === 'function')
+      ? w3.LyceeApp.autoResolveOn() : null;
+    const apiOp3 = (token, ops) => fetch(API + '?act=op', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ room: rm3.room, pass: '', token, ops }),
+    }).then(r => r.json());
+
+    /* ① 1P 走真实 UI 宣言一张（拖手牌进宣言区）：
+       2026-12-06 契约：declare 成功 = 卡**立刻离开手牌进 zones.decl（dq=seq）**，
+       所以这里同时验「拖拽发了 declare」与「宣言区里真的能看到那张卡」。 */
+    await w3.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0003', 'CH-0001', 'CH-0002'] });
+    await w3.LyceeApp.op({ op: 'draw', n: 3 });
+    await sleep(260);
+    const hand1 = (w3.LyceeApp.getState().zones['1'] || {}).hand || [];
+    const declCard3 = (hand1.find(c => c.c === 'CH-0003') || {}).i;
+    const handBefore3 = hand1.length;
+    const slotX3 = k => 330 + 130 * (k - 1) + 65;
+    const slotY3 = 470 + 18 + (170 - 18) / 2;
+    const hImg3 = w3.document.querySelector(`#table .zone[data-zone="hand"][data-seat="1"] .cardimg[data-cardid="${declCard3}"]`);
+    sent3.length = 0;
+    if (hImg3) await dragCardTo(w3, hImg3, slotX3(1), slotY3);
+    const decWire3 = sent3.filter(o => o.op === 'declare').pop();
+    await sleep(420);
+    const st3a = w3.LyceeApp.getState();
+    const declNow3 = ((st3a.zones || {})['1'] || {}).decl || [];
+    const declEntry3 = declNow3.find(c => c && c.i === declCard3) || null;
+    const handAfter3 = (((st3a.zones || {})['1'] || {}).hand || []).length;
+    const mineChain3 = st3a.chain || null;
+
+    /* ② 2P 用真 token 宣言一张 → 优先权回到 1P（window=response、priority='1'），
+       「无对应」按钮才有出现的时机（自己宣言完时优先权在对方）。 */
+    await apiOp3(join3.token, [{ op: 'init', open: 0, cards: ['CH-0002', 'CH-0003'] }, { op: 'draw', n: 2 }]);
+    await sleep(260);
+    const st2raw = await (await fetch(`${API}?act=state&room=${rm3.room}&pass=&token=${join3.token}&rev=0`)).json();
+    const hand2 = ((st2raw.zones || {})['2'] || {}).hand || [];
+    const declId3 = (hand2[0] || {}).i;
+    const dec3 = declId3 != null ? await apiOp3(join3.token, [{ op: 'declare', ids: [declId3] }]) : null;
+    const dec3err = dec3 ? String(dec3.err || '') : '（2P 手牌为空，未发 declare）';
+    const chain3 = (dec3 && !dec3.err && dec3.chain) ? dec3.chain : null;
+    const seat3 = join3.seat;
+    await sleep(1200);                            // 等 700ms 轮询把新 rev 拉回来并重绘
+    const bar3 = w3.document.querySelector('#table .zone.decl-zone[data-seat="1"] .decl-chain-bar');
+    const barTxt3 = bar3 ? String(bar3.textContent || '') : '';
+    const barTitle3 = bar3 ? String(bar3.getAttribute('title') || '') : '';
+    const ruleHit3 = /规则\s*[0-9０-９]/.test(barTxt3 + barTitle3);
+    const winTxt3 = /等待对应|结算/.test(barTxt3);
+    chk('A-U03', '自动模式：拖手牌进宣言区 = declare，卡进 zones.decl；宣言区顶部显示「当前窗口 / 谁有优先权」，且不写规则行号',
+      '① 拖 CH-0003 进宣言区 → wire 有 {op:"declare", ids:[该卡]}；之后 S.zones["1"].decl 里能看到这张卡'
+      + '（dq=1、且手牌数 -1）—— 2026-12-06 契约：宣言阶段卡就离开手牌进宣言区；'
+      + '② 2P 真 token 再宣言一张后（window=response、priority=1），1P 的 .zone.decl-zone 出现 .decl-chain-bar，'
+      + '文本含「等待对应」或「结算」，data-window / data-priority 与 state 一致；文本与 title 都不命中 /规则\\s*[0-9０-９]/',
+      `开关=${JSON.stringify(on3)}；①拖拽=${!!hImg3} wire=${JSON.stringify(decWire3 || null)}；`
+      + `宣言区条目=${JSON.stringify(declEntry3 && { i: declEntry3.i, dq: declEntry3.dq, g: declEntry3.g })}；`
+      + `手牌 ${handBefore3} → ${handAfter3}；自宣言后 chain=${JSON.stringify(mineChain3 ? { window: mineChain3.window, priority: mineChain3.priority } : null)}；`
+      + `②2P 座位=${JSON.stringify(seat3)} declare 拒绝文案=${JSON.stringify(dec3err)}；`
+      + `chain=${JSON.stringify(chain3 ? { window: chain3.window, priority: chain3.priority, n: (chain3.items || []).length } : null)}；`
+      + `提示条=${!!bar3} data-window=${JSON.stringify(bar3 && bar3.dataset.window)} `
+      + `data-priority=${JSON.stringify(bar3 && bar3.dataset.priority)} 文本=${JSON.stringify(barTxt3)} 命中规则行号=${ruleHit3}`,
+      on3 === true && !!decWire3 && JSON.stringify(decWire3.ids) === JSON.stringify([declCard3])
+      && !!declEntry3 && Number(declEntry3.dq) === 1 && handAfter3 === handBefore3 - 1
+      && !!chain3 && chain3.window === 'response' && chain3.priority === '1'
+      && !!bar3 && bar3.dataset.window === 'response' && bar3.dataset.priority === '1'
+      && winTxt3 && !ruleHit3,
+      '玩家看不到窗口就不知道该谁动：自动结算把「该谁做」变成状态机，界面必须把这一步说出来，'
+      + '否则双方都只会盯着桌面干等。文案不许写规则行号（玩家无法核对，只会挤掉真正有用的那句），'
+      + '要解释就写「等待对应 / 结算」这种**是什么**；'
+      + '① 那半条守的是「宣言的卡去哪了」：卡留在手牌会让玩家以为宣言没生效、再拖一次就是重复宣言；'
+      + '卡进宣言区才是「宣言进入宣言处理区域」的正确表现（decl.js 已在画它，前端不许自己再造一份）');
+    if (!chain3 || !decWire3) {
+      console.log('  ↳ A-U03 的后端依赖未就绪（declare 被拒或未返回 chain）：等 T-024 合并后复跑，未放宽任何断言');
+    }
+
+    /* ── A-U04 「无对应」按钮：window=response 且自己是 priority 时可见可点 → wire={op:'pass'} ── */
+    const chNow3 = (w3.LyceeApp.getState() || {}).chain || null;
+    const myTurn3 = !!chNow3 && chNow3.window === 'response' && chNow3.priority === '1';
+    const nb3 = w3.document.querySelector('#btnNoRespond');
+    const nbOk3 = !!nb3 && nb3.hidden !== true && !nb3.disabled && typeof nb3.onclick === 'function';
+    sent3.length = 0;
+    if (nb3) nb3.dispatchEvent(new w3.MouseEvent('click', { bubbles: true, cancelable: true, view: w3 }));
+    await sleep(800);
+    const pass3 = sent3.filter(o => o.op === 'pass').pop();
+    chk('A-U04', '「无对应」按钮在 window==="response" 且自己是 priority 时可见可点，点后 wire 出现 {op:"pass"}',
+      'state.chain.window==="response" 且 chain.priority===me.seat 时 #btnNoRespond 在 DOM 里、hidden!==true、'
+      + '没 disabled 且有 onclick；点一次后 wire 里出现 {op:"pass"}',
+      `state.chain=${JSON.stringify(chNow3 ? { window: chNow3.window, priority: chNow3.priority } : null)}；`
+      + `按钮=${!!nb3} hidden=${nb3 ? nb3.hidden : '-'} disabled=${nb3 ? nb3.disabled : '-'} `
+      + `onclick=${nb3 ? typeof nb3.onclick : '-'}；wire=${JSON.stringify(pass3 || null)}`,
+      myTurn3 && nbOk3 && !!pass3,
+      '「无对应」是这条链唯一的前进方式：没有它，response 窗口只能靠玩家自己编理由跳过，'
+      + '链会永远卡在「等待对应」（docs/28 §3.2：双方都 pass 才进结算）；'
+      + '按钮只在轮到自己时出现 —— 提前露出会让玩家点了收到一句服务端拒绝的 toast');
+    if (!myTurn3 || !nb3) {
+      console.log('  ↳ A-U04 的后端依赖未就绪（chain/pass 未返回）：等 T-024 合并后复跑，未放宽任何断言');
+    }
+
+    /* ── A-U06 结算窗口：此时「无对应」必须消失、「结算」出现 ──
+       后端口径（2026-12-06 返工）：非链主放弃对应 → 立刻 window='resolve'，宣言者不用再点一次。
+       旧口径要双方都 pass，所以这里做一次「还不够就补 2P 的 pass」的兜底，两种实现都能测到终态。 */
+    let chNow6 = (w3.LyceeApp.getState() || {}).chain || null;
+    let pass2err = '';
+    if (chNow6 && chNow6.window !== 'resolve') {
+      const p2j = await apiOp3(join3.token, [{ op: 'pass' }]);
+      pass2err = String((p2j && p2j.err) || '');
+      await sleep(1200);
+      chNow6 = (w3.LyceeApp.getState() || {}).chain || null;
+    }
+    const nb6 = w3.document.querySelector('#btnNoRespond');
+    const rb6 = w3.document.querySelector('#btnChainResolve');
+    chk('A-U06', '结算窗口：window==="resolve" 且 priority 是我时，「无对应」消失、「结算」出现',
+      'state.chain.window==="resolve" 且 chain.priority==="1"；此时 #table 里**没有** #btnNoRespond，'
+      + '且有 #btnChainResolve（点它应发 {op:"resolve"}）',
+      `state.chain=${JSON.stringify(chNow6 ? { window: chNow6.window, priority: chNow6.priority } : null)}；`
+      + `2P 补 pass 的拒绝文案=${JSON.stringify(pass2err)}；#btnNoRespond=${!!nb6}、#btnChainResolve=${!!rb6}`,
+      !!chNow6 && chNow6.window === 'resolve' && chNow6.priority === '1' && !nb6 && !!rb6,
+      '窗口与按钮必须一一对应：进结算了还留着「无对应」，玩家点下去只会收到服务端「现在不是对应窗口」；'
+      + '反过来结算按钮不出现，链就永远停在 resolve 窗口没人收尾');
+
+    /* ── A-U05 / A-U07 新开一局：两次连拖都必须是 declare；支付费用的按钮与 wire ──
+       为什么用新房间：n3 的链已经进结算窗口，declare 会被后端拒（「连锁已进入结算」），
+       测不到「第二张也发 declare」。这里 deliberately 保持默认开（不点开关）。 */
+    const rm5 = await (await fetch(API + '?act=create', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ player: 'UI自动5', name: 'QA-自动结算付费', pass: '' }),
+    })).json();
+    roomsCreated[rm5.room] = true;
+    const n5 = await boot({});
+    stubTableRect(n5.w);
+    const w5 = n5.w, sent5 = tapOps(w5);
+    w5.eval(`me = {seat:'1', token:'${rm5.token}', room:'${rm5.room}', pass:''}; $("#lobby").hidden=true; $("#tableScreen").hidden=false; startPolling();`);
+    await sleep(1100);
+    await w5.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0003', 'CH-0001', 'CH-0002'] });
+    await w5.LyceeApp.op({ op: 'draw', n: 3 });
+    await sleep(240);
+    const st5 = w5.LyceeApp.getState().zones['1'];
+    const idA5 = (st5.hand.find(c => c.c === 'CH-0003') || {}).i;
+    const idB5 = (st5.hand.find(c => c.c === 'CH-0001') || {}).i;
+    const slotX5 = () => 330 + 65;             // 第 1 条槽中心（宣言区恒有 5 条 130 宽槽）
+    const slotY5 = 470 + 18 + (170 - 18) / 2;
+    const handImg5 = id => w5.document.querySelector(`#table .zone[data-zone="hand"][data-seat="1"] .cardimg[data-cardid="${id}"]`);
+    // 链还没开 → 不该有「支付费用」
+    const payBtn0 = w5.document.querySelector('#btnPayCost');
+    sent5.length = 0;
+    if (handImg5(idA5)) await dragCardTo(w5, handImg5(idA5), slotX5(), slotY5);
+    await sleep(420);
+    const declA5 = (w5.LyceeApp.getState().zones['1'].decl || []).some(c => c && c.i === idA5);
+    /* 第二张落到**另一条空槽**：第 1 条槽现在住着第一条宣言（自己、未付清），拖回去在今天之后
+       意味着「支付费用」（A-U08 守的那条手势）；要测「第二次宣言仍是 declare」必须换一个空格。
+       这不削弱本条的目的：decl 区此时已经非空，任何「按 decl 非空就回退 declCost」的实现都会在这里露馅。 */
+    if (handImg5(idB5)) await dragCardTo(w5, handImg5(idB5), 330 + 130 * 2 + 65, slotY5);
+    await sleep(420);
+    const declares5 = sent5.filter(o => o.op === 'declare');
+    const costs5 = sent5.filter(o => o.op === 'declCost');
+    chk('A-U05', '默认开：连拖两张手牌进宣言区 → wire 上是两次 declare（第二张也**不许**掉回 declCost）',
+      '第一张 CH-0003 拖入 → wire 有 declare、卡进 zones.decl；紧接着拖第二张 CH-0001 → wire 再出现一次 declare'
+      + '（后端可能因「优先权在对方」拒绝，但**前端发出的意图必须是 declare**）；全程 0 次 declCost；'
+      + '开局（无链）时没有 #btnPayCost',
+      `declare 次数=${declares5.length} ${JSON.stringify(declares5.map(o => o.ids))}；declCost 次数=${costs5.length}；`
+      + `第一张进宣言区=${declA5}；开局 #btnPayCost=${payBtn0 ? '有（错）' : '无'}`,
+      !!idA5 && !!idB5 && declares5.length === 2 && costs5.length === 0 && declA5 && !payBtn0,
+      '这条专门防「按 decl 区是否非空判断走不走新流程」那类优化复活：宣言一次之后 decl 区就非空，'
+      + '一旦有人据此回退到旧 declCost，第二张起就会静默走老路 —— 玩家看到的是「卡进错地方」而不是报错');
+
+    /* ── A-U07 支付费用入口：有自己未付清的条目才出现；点完发 payCost{seq, ids}，付清后消失 ── */
+    const payBtn5 = w5.document.querySelector('#btnPayCost');
+    const st5b = w5.LyceeApp.getState();
+    const ownUnpaid5 = ((st5b.chain || {}).items || []).filter(it => it && it.seat === '1' && it.paid !== true);
+    sent5.length = 0;
+    let payModal5 = false, picked5 = 0;
+    if (payBtn5) {
+      payBtn5.dispatchEvent(new w5.MouseEvent('click', { bubbles: true, cancelable: true, view: w5 }));
+      await sleep(120);
+      payModal5 = w5.document.querySelector('#modal').hidden === false;
+      const cards5 = Array.from(w5.document.querySelectorAll('#modalBox .peekcard'));
+      if (cards5.length) {
+        cards5[0].dispatchEvent(new w5.MouseEvent('click', { bubbles: true, cancelable: true, view: w5 }));
+        picked5 = 1;
+      }
+      const go5 = w5.document.querySelector('#payCostGo');
+      if (go5) go5.dispatchEvent(new w5.MouseEvent('click', { bubbles: true, cancelable: true, view: w5 }));
+      await sleep(600);
+    }
+    const payWire5 = sent5.filter(o => o.op === 'payCost').pop();
+    const st5c = w5.LyceeApp.getState();
+    const paid5 = (((st5c.chain || {}).items) || []).map(it => ({ seq: it.seq, paid: it.paid }));
+    const payBtnAfter5 = w5.document.querySelector('#btnPayCost');
+    chk('A-U07', '「支付费用」按钮：有自己未付清的宣言才出现；点击 → 选手牌 → 发 {op:"payCost", seq, ids}；付清后按钮消失',
+      'chain 里有 seat==="1" 且 paid!==true 的条目时 #btnPayCost 出现在 .decl-chain-bar；'
+      + '点它 → #modal 打开并列出自己手牌（.peekcard）；选一张 → 点「确认支付」→ wire 有 {op:"payCost", seq:该条 seq, ids:[该卡]}；'
+      + '返回的 state 里该条 paid===true 且 #btnPayCost 消失',
+      `自己未付清条目=${JSON.stringify(ownUnpaid5.map(it => it.seq))}；按钮=${!!payBtn5} 弹窗=${payModal5} 选中=${picked5}；`
+      + `wire=${JSON.stringify(payWire5 || null)}；返回 paid=${JSON.stringify(paid5)}；点完按钮=${payBtnAfter5 ? '仍在（错）' : '消失'}`,
+      ownUnpaid5.length === 1 && !!payBtn5 && payModal5 && picked5 === 1
+      && !!payWire5 && Number(payWire5.seq) === Number(ownUnpaid5[0].seq)
+      && Array.isArray(payWire5.ids) && payWire5.ids.length === 1
+      && paid5.some(x => Number(x.seq) === Number(ownUnpaid5[0].seq) && x.paid === true)
+      && !payBtnAfter5,
+      '没有这个入口，链上的宣言永远 paid=false，而 resolve 又不校验 paid —— 费用可以白嫖；'
+      + '按钮的显隐必须跟着 paid 走：付清了还留着，玩家会反复点同一笔费用');
+
+    /* ── A-U08 拖卡到「自己那条未付清的宣言槽」= payCost（手势入口，一次发完不许半付）──
+       A-U07 测的是「支付费用」按钮，这条测最自然的手势：把手牌直接拖到自己那条还没付清的宣言上。
+       后端判「已付清」的标准是**这一次** ids 全部付掉（api.php:1705），所以断言必须是「一条 payCost、
+       且 ids 全是自己手牌里的实例 id、发完 chain.items[k].paid === true」——
+       拆成两次就永远拿不到 paid=true，玩家会看到按钮赖着不走。 */
+    const rm8 = await (await fetch(API + '?act=create', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ player: 'UI自动8', name: 'QA-自动结算付费手势', pass: '' }),
+    })).json();
+    roomsCreated[rm8.room] = true;
+    const n8 = await boot({});
+    stubTableRect(n8.w);
+    const w8 = n8.w, sent8 = tapOps(w8);
+    w8.eval(`me = {seat:'1', token:'${rm8.token}', room:'${rm8.room}', pass:''}; $("#lobby").hidden=true; $("#tableScreen").hidden=false; startPolling();`);
+    await sleep(1100);
+    await w8.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0003', 'CH-0001', 'CH-0002'] });
+    await w8.LyceeApp.op({ op: 'draw', n: 3 });
+    await sleep(260);
+    const st8 = w8.LyceeApp.getState().zones['1'];
+    const idA8 = (st8.hand.find(c => c.c === 'CH-0003') || {}).i;
+    const idB8 = (st8.hand.find(c => c.c === 'CH-0001') || {}).i;
+    const handIds8 = (st8.hand || []).map(c => Number(c.i));
+    const slotX8 = k => 330 + 130 * (k - 1) + 65;
+    const slotY8 = 470 + 18 + (170 - 18) / 2;
+    const handImg8 = id => w8.document.querySelector(`#table .zone[data-zone="hand"][data-seat="1"] .cardimg[data-cardid="${id}"]`);
+    sent8.length = 0;
+    if (handImg8(idA8)) await dragCardTo(w8, handImg8(idA8), slotX8(1), slotY8);   // ① 宣言 → 自己未付清的 seq
+    await sleep(600);
+    const ch8a = (w8.LyceeApp.getState() || {}).chain || null;
+    const own8 = ((ch8a || {}).items || []).find(it => it && it.seat === '1' && it.paid !== true) || null;
+    sent8.length = 0;
+    // ② 第二张拖到**同一个槽**（= 自己那条未付清的宣言）→ 这次是支付费用，不是新宣言
+    if (handImg8(idB8)) await dragCardTo(w8, handImg8(idB8), slotX8(1), slotY8);
+    await sleep(900);
+    const pay8 = sent8.filter(o => o.op === 'payCost');
+    const declAgain8 = sent8.filter(o => o.op === 'declare');
+    const ch8b = (w8.LyceeApp.getState() || {}).chain || null;
+    const paid8 = ((ch8b || {}).items || []).map(it => ({ seq: it.seq, paid: it.paid }));
+    const payIds8 = (pay8[0] && Array.isArray(pay8[0].ids)) ? pay8[0].ids : [];
+    const idsFromHand8 = payIds8.length > 0 && payIds8.every(x => handIds8.includes(Number(x)));
+    chk('A-U08', '把手牌拖到「自己那条未付清的宣言槽」→ 只发**一条** {op:"payCost", seq, ids}（ids 全来自自己手牌），发完该条 paid===true',
+      '拖 CH-0003 到第 1 条槽 → declare 成功（生成本方未付清条目）；再把 CH-0001 拖到同一槽 → '
+      + 'wire 里恰有 1 条 payCost、seq=该条 seq、ids=[CH-0001 的实例]（不含任何非手牌 id）；'
+      + '不再出现第二个 declare；等 rev 回来 chain.items 里该条 paid===true',
+      `第一次 declare 后 chain=${JSON.stringify(ch8a ? { window: ch8a.window, n: (ch8a.items || []).length } : null)}；`
+      + `自己未付清条=${JSON.stringify(own8 && { seq: own8.seq, paid: own8.paid })}；`
+      + `payCost 次数=${pay8.length} ${JSON.stringify(pay8.map(o => ({ seq: o.seq, ids: o.ids })))}；`
+      + `ids 全来自手牌=${idsFromHand8}；第二个 declare 次数=${declAgain8.length}；返回 paid=${JSON.stringify(paid8)}`,
+      !!own8 && pay8.length === 1 && Number(pay8[0].seq) === Number(own8.seq)
+      && idsFromHand8 && declAgain8.length === 0
+      && paid8.some(x => Number(x.seq) === Number(own8.seq) && x.paid === true),
+      '费用「支付」在规则上是宣言的一部分，但本作把它做成了玩家动作（docs/17 §5 的粒度延后）：'
+      + '没有手势入口时这条链永远 paid=false，而 resolve 不校验 paid —— 等于费用可白嫖。'
+      + '为什么必须一条 wire 发完：后端以「这一次 ids 全部付掉」判 paid，拆成多次就永远付不清');
+
+    /* ── A-U09 链卡不许吃旧菜单 ──
+       decl 区同时住着旧幻影/费用卡与链上的真卡，旧右键菜单（确认支付 / 移除幻影）会把链卡当成
+       老式宣言区条目：点一下就会发 declPay/declClear，把 chain.items 指向的卡搬走。
+       判据：卡的实例 id 在 state.chain.items[].i 里 → 只给只读列表，一个旧 op 都不许发。 */
+    const dz8 = w8.document.querySelector('#table .zone.decl-zone[data-seat="1"]');
+    sent8.length = 0;
+    if (dz8) {
+      dz8.dispatchEvent(new w8.MouseEvent('contextmenu', {
+        bubbles: true, cancelable: true, view: w8, button: 2, clientX: slotX8(1), clientY: slotY8,
+      }));
+      await sleep(260);
+    }
+    const menuTxt8 = String(((w8.document.querySelector('#modalBox') || {}).textContent) || '');
+    const oldItems8 = ['确认支付', '移除幻影', '撤销'].filter(t => menuTxt8.indexOf(t) >= 0);
+    const listShown8 = w8.document.querySelectorAll('#modalBox .peekcard').length;
+    await sleep(320);
+    const oldOps8 = sent8.filter(o => ['declCost', 'declPay', 'declClear'].indexOf(o.op) >= 0);
+    chk('A-U09', '链上的宣言卡不吃旧右键菜单：右键该槽不出现「确认支付 / 移除幻影 / 撤销」，也不发 declCost / declPay / declClear',
+      'chain 里有条目时右键那条 dq 的槽：弹窗里**没有**任何一项旧菜单文案；随后 wire 里 0 条 '
+      + 'declCost / declPay / declClear（链卡的撤销只能走链的 op）',
+      `右键容器=${!!dz8}；旧菜单命中=${JSON.stringify(oldItems8)}；只读列表卡数=${listShown8}；`
+      + `旧 op=${JSON.stringify(oldOps8.map(o => o.op))}；wire 全部=${JSON.stringify(sent8.map(o => o.op))}`,
+      !!dz8 && oldItems8.length === 0 && oldOps8.length === 0,
+      '这些卡的真身在 chain.items 里挂着索引：旧菜单一旦把它们移进墓地或删掉幻影，'
+      + 'chain 就会指向一张不存在的卡（结算时闪退式失败，且没有任何报错可查）');
+
+    n2.dom.window.close();
+    n3.dom.window.close();
+    n5.dom.window.close();
+    n8.dom.window.close();
   }
 
   /* ─────── L. 汇总 ─────── */
