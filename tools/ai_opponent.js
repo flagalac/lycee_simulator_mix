@@ -25,7 +25,12 @@
  *
  * 环境变量：
  *   LYCEE_HOST=http://127.0.0.1:8642   服务端地址（默认本机）
- *   LYCEE_TOKEN_MAX=200                最大动作数上限（防死循环）
+ *   LYCEE_TOKEN_MAX=200                最大动作数上限（防死循环；chain 的 declare/payCost/pass/resolve 同样计入）
+ *   LYCEE_DEBUG_CHAIN=1                打印 chain 分支的等待/节流细节（排查卡顿用，默认关）
+ *
+ * 自动结算（v4）：AI 走服务端同一套 chain 状态机（docs/28 §3）——
+ *   自己主阶段挑 EV 宣言 → 付费用 → 对方/自己 pass → resolve；对方宣言时只在自己有优先权时 pass 一次。
+ *   后端还没有 chain 时会打印 `[chain] 后端未就绪，降级旧路径` 并退回老的「挑卡 → move」逻辑。
  *
  * 定位说明：本项目是「手动桌面 + 规则辅助」，不是裁决器。AI 只做桌面级动作
  * （抽牌 / 出牌 / 推进阶段 / 交棒），不自动结算战斗与胜负。
@@ -82,7 +87,13 @@ function call(method, pathAndQuery, body) {
         const text = Buffer.concat(chunks).toString('utf8');
         let j;
         try { j = JSON.parse(text); }
-        catch (e) { return reject(new Error(`非 JSON 响应 HTTP ${res.statusCode}: ${text.slice(0, 200)}`)); }
+        catch (e) {
+          // 服务端偶发空响应（php -S 单进程撞上别的进程写房间文件时会出现）。
+          // 标记成可重试：读局面重试安全，发 op 绝不盲目重试（会重复执行）。
+          const err = new Error(`非 JSON 响应 HTTP ${res.statusCode}: ${text.slice(0, 200)}`);
+          err.transient = true;
+          return reject(err);
+        }
         resolve({ status: res.statusCode, json: j });
       });
     });
@@ -91,6 +102,21 @@ function call(method, pathAndQuery, body) {
     if (payload) req.write(payload);
     req.end();
   });
+}
+
+/** GET 版：空响应 / 网络抖动自动重试（幂等）。POST 仍走 call() 一次，绝不重复发 op。 */
+async function callGet(pathAndQuery, tries) {
+  const n = Math.max(1, tries || 3);
+  let last;
+  for (let k = 0; k < n; k++) {
+    try { return await call('GET', pathAndQuery); }
+    catch (e) {
+      last = e;
+      if (!e.transient) throw e;
+      if (k + 1 < n) await sleep(300 * (k + 1));
+    }
+  }
+  throw last;
 }
 
 /* ────────────────────────── 协议原语 ────────────────────────── *
@@ -112,11 +138,11 @@ async function joinRoom(room, player) {
   return r.json;   // { ok, room, seat, token }
 }
 
-/** 读局面。rev 相同返回 {same:true}。 */
+/** 读局面。rev 相同返回 {same:true}。空响应/抖动自动重试（读是幂等的）。 */
 async function fetchState(room, token, rev) {
   const q = `/server/api.php?act=state&room=${encodeURIComponent(room)}`
     + `&token=${encodeURIComponent(token)}&rev=${rev || 0}`;
-  const r = await call('GET', q);
+  const r = await callGet(q, 3);
   if (r.json.err) throw new Error('拉取局面失败：' + r.json.err);
   return r.json;
 }
@@ -198,14 +224,179 @@ function freeItemSlot(field) {
 
 /* ────────────────────────── 决策 ────────────────────────── */
 
+/* ────────────────────── chain 状态机（v4 自动结算 · 契约 docs/28 §3） ────────────────────── *
+ * 真人前端和 AI 走同一套裁决：宣言 → 支付费用 → 询问对应 → 无对应才结算。
+ * AI 在这个状态机里只做四件事（respond 留给人，AI 一律 pass，不做对应）：
+ *   declare  在自己手牌里挑一张宣言（卡不移出手牌）
+ *   payCost  把自己那条链的费用逐张弃手牌付清（绝不用 op:'pay' —— 那是 [T] 代偿）
+ *   pass     对应窗口里自己有优先权时 pass 一次（节流，绝不刷屏）
+ *   resolve  window==='resolve' 且自己有优先权时让服务端结算（逆序由服务端负责）
+ * 空链 = chain:null → 完全走旧逻辑（不回归）。
+ *
+ * 降级：后端还没这 5 个 op 时，state 里根本没有 chain 键 —— 打印一行
+ * `[chain] 后端未就绪，降级旧路径` 后永久退回旧路径，绝不因为「未知 op」
+ * 被静默拒绝而空转（老后端对未知 op 不回 warn，只静默忽略，所以只能靠
+ * 「键不存在 / 发了没变化」两个信号判断）。
+ */
+
+const CHAIN_OPS = ['declare', 'payCost', 'pass', 'respond', 'resolve'];
+
+function hasChainKey(state) {
+  return !!state && Object.prototype.hasOwnProperty.call(state, 'chain');
+}
+
+/** 一次性降级：返回 true 表示「这一拍刚降级」（只有第一次会打印）。 */
+function degradeChain(ctx) {
+  if (ctx.chainOk === false) return false;
+  ctx.chainOk = false;
+  console.log('[chain] 后端未就绪，降级旧路径');
+  return true;
+}
+
+function isChainOps(ops) {
+  return Array.isArray(ops) && ops.some((o) => o && CHAIN_OPS.indexOf(String(o.op)) >= 0);
+}
+
+/**
+ * 挑一张「只能靠 chain 才用得出去」的卡来宣言：EV（layer==='other'）。
+ * 为什么不挑角色 / 道具 / 场地：宣言只是把卡写进 chain.items，卡仍留在手牌、也不会落到格位上
+ * （服务端 resolve 只执行 ast，不做落场）—— 那等于绕过「站位限制」。所以角色/道具/场地
+ * 继续走旧路径的 move（站位 / 同名 / 逐卡付费三条能力原样保留），而 EV 在旧路径里本来就不出
+ * （planMoves 只看 char/item/area），走 chain 是净新增。
+ */
+function pickDeclareCard(hand, ctx) {
+  const done = ctx.declared || new Set();
+  for (const c of (hand || [])) {
+    if (typeof c.c !== 'string' || !c.c) continue;
+    if (layerOf(c.c) !== 'other') continue;          // 只宣言 EV，别抢旧路径的活
+    if (done.has(String(c.i))) continue;             // 本回合已宣言过，不再重复
+    const pc = planCost(hand, c);
+    if (!pc.ok) { console.log(`[${ctx.tag || 'AI'}] ${c.c} 宣言费用不足：${pc.detail}`); continue; }
+    return c;
+  }
+  return null;
+}
+
+/**
+ * chain===null 时自己开链：只有回合玩家在自己的主阶段才开（谁先宣言谁开链，
+ * 规则 868-869 的 TP 先动）。返回 undefined = 不开，交旧逻辑。
+ */
+function openChain(state, seat, ctx) {
+  const turn = state.turn || {};
+  if (String(turn.tp) !== String(seat)) return undefined;
+  if (String(turn.phase || '') !== 'main') return undefined;
+  if ((ctx.declareN || 0) >= 2) return undefined;    // 一拍最多 2 张，防同一张 EV 反复宣言
+  const pick = pickDeclareCard(((state.zones || {})[seat] || {}).hand || [], ctx);
+  if (!pick) return undefined;
+  ctx.declared.add(String(pick.i));
+  ctx.declareN = (ctx.declareN || 0) + 1;
+  console.log(`[chain] declare ${pick.c}（开链）`);
+  return [{ op: 'declare', ids: [pick.i] }];
+}
+
+/**
+ * chain 分支。三种返回：
+ *   ops 数组 → 发这些 op
+ *   null     → 链还开着，但这一拍不该我动（等对方）→ 主循环轮询
+ *   undefined→ 交给旧逻辑（空链 / 已降级 / 链里挑不出牌，需要推进阶段）
+ */
+function decideChain(state, seat, ctx) {
+  if (ctx.chainOk === false) return undefined;
+  if (!hasChainKey(state)) { degradeChain(ctx); return undefined; }
+  ctx.chainOk = true;
+
+  // 回合切换 → 清空「本回合已宣言过」的台账（防同一张卡被反复宣言）
+  const turnNo = String(((state.turn || {}).no) || 0);
+  if (ctx.turnNo !== turnNo) {
+    ctx.turnNo = turnNo;
+    ctx.declared = new Set();
+    ctx.declareN = 0;
+    ctx.payTry = new Map();
+  }
+
+  const ch = state.chain;
+  const chOpen = !!(ch && Array.isArray(ch.items));
+
+  // 空链 = null：不挡旧路径，但 AI 自己可以「开链」（服务端 chainPrecheck 允许 chain===null 时 declare）
+  if (!chOpen) {
+    ctx.passTry = new Map();                   // 链关了 → 清 pass 重试台账，下一条链从头算
+    return openChain(state, seat, ctx);
+  }
+
+  const items = ch.items;
+  const win = String(ch.window || '');
+  const isPri = String(ch.priority || '') === String(seat);
+  const mine = (state.zones || {})[seat] || {};
+  const hand = mine.hand || [];
+  const field = mine.field || [];
+
+  // ① 自己宣言了但没付清费用 → 逐卡付费（弃手牌）。付费与优先权无关，只有链主自己能付。
+  const unpaid = items.filter((it) => String(it.seat) === String(seat) && it.paid !== true);
+  if (unpaid.length) {
+    const it = unpaid[unpaid.length - 1];      // 逆序结算，先把最晚宣言那条付清
+    const pc = planCost(hand, { c: it.card, i: it.i });
+    if (pc.ok && pc.pays.length) {             // 免费卡没有可付的卡，别发改空 ids 的 payCost（会被拒）
+      const key = 'p' + String(it.seq);
+      const tries = ctx.payTry.get(key) || 0;
+      if (tries < 2) {                         // 付不动就退让，别在同一拍无限重试
+        ctx.payTry.set(key, tries + 1);
+        return [{ op: 'payCost', ids: pc.pays.map((c) => c.i) }];
+      }
+    } else if (!pc.ok) {
+      console.log(`[chain] 付费失败：${pc.detail}（退让，交给对应/结算流程）`);
+    }
+    // 走到这里说明「没费用可付 / 付不动」→ 继续看窗口，别把链卡在付费上
+  }
+
+  // ② resolve 窗口：逆序结算由服务端执行，有优先权就推一下
+  if (win === 'resolve') {
+    if (!isPri) return null;
+    return [{ op: 'resolve' }];
+  }
+
+  // ③ 不是我的优先权 → 等（主循环轮询），绝不抢发
+  if (!isPri) {
+    if (process.env.LYCEE_DEBUG_CHAIN) console.log(`[dbg ${ctx.tag}] 等：win=${win} pri=${ch.priority} seat=${seat} rev=${state.rev}`);
+    return null;
+  }
+
+  // ④ declare 窗口（契约里 window==='declare' 只在空链出现；这里留一份以防服务端前置空链态）
+  if (win === 'declare') {
+    if (ctx.declareN >= 3) return undefined;   // 一拍最多宣言 3 张，剩下交给旧逻辑推进阶段
+    const pick = pickDeclareCard(hand, ctx);
+    if (!pick) return undefined;                // 没牌 / 付不起 → 旧逻辑推进阶段
+    ctx.declared.add(String(pick.i));
+    ctx.declareN++;
+    console.log(`[chain] declare ${pick.c}（宣言窗口）`);
+    return [{ op: 'declare', ids: [pick.i] }];
+  }
+
+  // ⑤ response 窗口：有优先权说明轮到我看对方宣言 —— AI 一律 pass。
+  //    幂等靠**服务端记账**：自己那条 passes[seat] 已经是 true 就绝不再发（这是最准的
+  //    「同一窗口只发一次」判据；比自己记代际可靠 —— 轮询可能跳过「链已关闭」那一帧）。
+  //    另加一个重试上限：万一 pass 被拒（rev 不动），同一条链最多试 2 次，绝不刷屏。
+  if (win === 'response') {
+    const already = !!(ch.passes && ch.passes[seat] === true);
+    const sig = `${items.length}:${items.map((it) => it.i).join(',')}:${win}`;
+    const tries = ctx.passTry.get(sig) || 0;
+    if (already || tries >= 2) {
+      if (process.env.LYCEE_DEBUG_CHAIN) console.log(`[dbg ${ctx.tag}] 不再 pass（already=${already} tries=${tries}）`);
+      return null;                             // 已 pass 过 / 被拒两次 → 等对方
+    }
+    ctx.passTry.set(sig, tries + 1);
+    console.log(`[chain] pass（窗口 ${win} · items ${items.length}）`);
+    return [{ op: 'pass' }];
+  }
+
+  return undefined;                            // 未知窗口：不猜，交旧逻辑
+}
+
 /**
  * 根据局面给出「这一拍要发的 ops」。返回 null 表示「没我的事，等」。
  * 只做桌面动作，不判胜负。
- * @param {string} [tag] 日志前缀（P1 / AI），仅用于打印代偿摘要
+ * @param {object} ctx 每座位的可变上下文（tag / chain 台账 / 节流键）
  */
-function decide(state, seat, tag) {
-  const other = seat === '1' ? '2' : '1';
-
+function decide(state, seat, ctx) {
   // ① 猜拳：first 未定（0）且我还没出过手
   const first = Number(state.first || 0);
   const jk = state.janken || {};
@@ -214,7 +405,17 @@ function decide(state, seat, tag) {
   }
   if (first === 0) return null;   // 已出手，等对方
 
-  // ② 不是我的回合
+  // ② 自动结算链（对方宣言时我可能不是回合玩家，所以必须放在「是不是我的回合」之前）
+  const chainOps = decideChain(state, seat, ctx);
+  if (chainOps !== undefined) return chainOps;
+
+  // ③ 空链 → 完全按旧逻辑走
+  return decideLegacy(state, seat, ctx.tag);
+}
+
+/** 旧的「挑卡 → move 到 field」路径。chain 为 null 或后端未就绪时走这里。 */
+function decideLegacy(state, seat, tag) {
+  // 不是我的回合
   const turn = state.turn || {};
   if (String(turn.tp) !== String(seat)) return null;
 
@@ -252,8 +453,22 @@ function decide(state, seat, tag) {
  * 代偿的付法：弃 1 张手牌 = 产生该卡自身属性的 1 点 cost，逐符号配对；
  * "None"（無属性）用任意一张手牌兜底。付不起就换同层下一张，全都不行就不出牌。
  * ⚠️ 登场代偿绝不能用 op:'pay' —— 那个 op 是 [T]（横置场上角色）的代偿，与登场无关。
+ *
+ * chain 模式（v4 自动结算）只需要「挑哪张 + 落在哪个格 + 付哪几张」，
+ * 所以挑卡逻辑抽成 pickMove()（返回 {pick, slot, pays}），旧路径 planMoves() 直接用它，
+ * 两条路径共用一套，三条能力（站位限制 / 同名过滤 / 逐卡付费）不会走岔。
  */
+/** 旧的「出牌就结束」路径：弃支付 → move 到 field。chain 关闭时走这里。 */
 function planMoves(hand, field, tag) {
+  const m = pickMove(hand, field, tag);
+  if (!m) return [];
+  return m.pays
+    .map((c) => ({ op: 'move', ids: [c.i], zone: 'trash' }))
+    .concat([{ op: 'move', ids: [m.pick.i], zone: 'field', slot: m.slot }]);
+}
+
+/** 挑卡主体：返回 {pick, slot, pays} 或 null。 */
+function pickMove(hand, field, tag) {
   const logTag = tag || 'AI';
   const visible = hand.filter((c) => typeof c.c === 'string' && c.c);
   const note = (pick, detail) =>
@@ -276,8 +491,8 @@ function planMoves(hand, field, tag) {
     for (const pick of cands) {
       const slot = freeAllowedCharSlot(field, pick.c);
       if (!slot) continue;                    // 允许格全满 → 这张不出，更不塞 AF
-      const ops = tryPlayAt(hand, [pick], slot, note);
-      if (ops) return ops;
+      const m = tryPick(hand, [pick], slot, note);
+      if (m) return m;
     }
   }
 
@@ -286,8 +501,8 @@ function planMoves(hand, field, tag) {
   if (items.length) {
     const slot = freeItemSlot(field);
     if (slot) {
-      const ops = tryPlayAt(hand, items, slot, note);
-      if (ops) return ops;
+      const m = tryPick(hand, items, slot, note);
+      if (m) return m;
     }
   }
 
@@ -296,12 +511,12 @@ function planMoves(hand, field, tag) {
   if (areas.length) {
     const slot = freeAreaSlot(field);
     if (slot) {
-      const ops = tryPlayAt(hand, areas, slot, note);
-      if (ops) return ops;
+      const m = tryPick(hand, areas, slot, note);
+      if (m) return m;
     }
   }
 
-  return [];
+  return null;
 }
 
 /**
@@ -340,17 +555,15 @@ function planCost(hand, chip) {
 }
 
 /**
- * 依次试同一层的候选卡：付得起就返回「先弃支付、再落场」的 ops，全都付不起返回 null。
- * ops 顺序要紧：支付必须先落进墓地，否则这张卡等于免费登场。
+ * 依次试同一层的候选卡：付得起就返回 {pick, slot, pays}，全都付不起返回 null。
+ * chain 模式只用 pays 去发 payCost，旧路径用 pays 去发 move→trash。
  */
-function tryPlayAt(hand, cands, slot, note) {
+function tryPick(hand, cands, slot, note) {
   for (const pick of cands) {
     const pc = planCost(hand, pick);
     note(pick, pc.detail);
     if (!pc.ok) continue;
-    return pc.pays
-      .map((c) => ({ op: 'move', ids: [c.i], zone: 'trash' }))
-      .concat([{ op: 'move', ids: [pick.i], zone: 'field', slot }]);
+    return { pick, slot, pays: pc.pays };
   }
   return null;
 }
@@ -402,12 +615,31 @@ async function runSeat(tag, room, token, seat, maxTurns, deck) {
   let rev = 0;
   let actions = 0;
   let stall = 0;
+  let rejected = 0;          // 被服务端 warn 拒掉的 op 条数（验收要 ≤ 3）
+  let netFails = 0;          // 连续读局面失败次数（>12 优雅停机）
+  let chainHits = { declare: 0, payCost: 0, pass: 0, resolve: 0 };
+
+  /* 每座位的可变上下文：chain 台账 + pass 重试台账 + 降级标记。
+   * chainOk: undefined=还没判过 / true=后端有 chain / false=已降级走旧路径 */
+  const ctx = {
+    tag,
+    chainOk: undefined,
+    turnNo: null,
+    declared: new Set(),
+    declareN: 0,
+    payTry: new Map(),
+    passTry: new Map(),
+  };
 
   const log = (...a) => console.log(`[${tag}]`, ...a);
 
   // 自装卡组：只有自己座位牌堆为空时才装（别人已用 dstSeat 装过就别覆盖）
-  const s0 = await fetchState(room, token, 0);
-  if (!s0.same) { state = s0; rev = s0.rev; }
+  try {
+    const s0 = await fetchState(room, token, 0);
+    if (!s0.same) { state = s0; rev = s0.rev; }
+  } catch (e) {
+    log(`首次读局面失败（忽略，进主循环重试）：${e.message}`);
+  }
   const deckCnt = ((state && state.zones && state.zones[seat] && state.zones[seat].deck) || []).length;
   if (deck && deck.length && deckCnt === 0) {
     const r = await sendOps(room, token, [{ op: 'init', cards: deck }]);
@@ -417,17 +649,39 @@ async function runSeat(tag, room, token, seat, maxTurns, deck) {
 
   while (actions < MAX_ACTIONS) {
     if (!state) {
-      const s = await fetchState(room, token, rev);
+      let s;
+      try {
+        s = await fetchState(room, token, rev);
+        netFails = 0;
+      } catch (e) {
+        // 服务端偶发空响应 / 抖动：重试有上限，超了就优雅停机 —— 绝不让整个进程崩掉
+        netFails++;
+        log(`读局面失败（第 ${netFails} 次）：${e.message}`);
+        if (netFails > 12) {
+          log('服务端持续无响应，本座位停机（不崩）');
+          return { ok: false, actions, rejected, chainHits, netFail: true };
+        }
+        await sleep(POLL_MS);
+        continue;
+      }
       if (s.same) { await sleep(POLL_MS); continue; }
       state = s; rev = s.rev;
     }
 
     // 终局判定：回合数到达上限就收手
     const turnNo = Number((state.turn && state.turn.no) || 1);
-    if (turnNo > maxTurns) { log(`已达回合上限 ${maxTurns}，停机`); return { ok: true, actions, turnNo }; }
+    if (turnNo > maxTurns) {
+      log(`已达回合上限 ${maxTurns}，停机`);
+      log(`chain 统计 declare=${chainHits.declare} payCost=${chainHits.payCost} pass=${chainHits.pass} resolve=${chainHits.resolve} · 被拒 op ${rejected}`);
+      return { ok: true, actions, turnNo, rejected, chainHits };
+    }
 
-    const ops = decide(state, seat, tag);
+    const ops = decide(state, seat, ctx);
     if (!ops) { state = null; await sleep(POLL_MS); continue; }   // 等对方
+
+    if (isChainOps(ops)) {
+      for (const o of ops) if (chainHits[o.op] !== undefined) chainHits[o.op]++;
+    }
 
     let resp;
     try {
@@ -441,12 +695,22 @@ async function runSeat(tag, room, token, seat, maxTurns, deck) {
     // op 被规则拒绝时不会报错，只会写 secret.warn 且 rev 不变 —— 这里靠 rev 判断是否真的生效
     const warned = resp.secret && Array.isArray(resp.secret.warn) && resp.secret.warn.length;
     const changed = Number(resp.rev) !== Number(rev);
+    if (warned) rejected += resp.secret.warn.length;
 
     log(
       ops.map((o) => o.op + (o.slot ? ':' + o.slot : '') + (o.ids ? '#' + o.ids.join(',') : '')).join('+'),
       `rev ${rev}→${resp.rev}`,
       warned ? `⚠ ${resp.secret.warn.map((w) => w.msg).join(' / ')}` : ''
     );
+
+    // 降级判定：chain op 发了却没生效、且响应里连 chain 键都没有 → 后端还没这 5 个 op。
+    // 老后端对未知 op 是静默忽略（不写 warn），所以只能靠这两个信号。
+    if (isChainOps(ops) && !changed && !hasChainKey(resp)) degradeChain(ctx);
+    // warn 里出现「未知」也按未就绪处理（T-024 若用 warn 报未知 op）
+    if (isChainOps(ops) && warned &&
+        resp.secret.warn.some((w) => String((w && w.msg) || '').indexOf('未知') >= 0)) {
+      degradeChain(ctx);
+    }
 
     state = resp; rev = resp.rev;
 
@@ -457,7 +721,8 @@ async function runSeat(tag, room, token, seat, maxTurns, deck) {
   }
 
   log(`达到动作上限 ${MAX_ACTIONS}，停机`);
-  return { ok: false, actions };
+  log(`chain 统计 declare=${chainHits.declare} payCost=${chainHits.payCost} pass=${chainHits.pass} resolve=${chainHits.resolve} · 被拒 op ${rejected}`);
+  return { ok: false, actions, rejected, chainHits };
 }
 
 /** 生成一副够用的测试卡组（卡号必须过 validCardId 白名单）。 */
@@ -613,6 +878,21 @@ async function selftest(maxTurns, deckArg, deckName) {
   console.log(`场上卡数 P1=${p1Field} P2=${p2Field}`);
   console.log(`站位限制 P1=${bad1.length ? bad1.join(' / ') : 'OK'} P2=${bad2.length ? bad2.join(' / ') : 'OK'}`);
   console.log(`同名限制 P1=${same1.length ? same1.join(' / ') : 'OK'} P2=${same2.length ? same2.join(' / ') : 'OK'}`);
+
+  // chain（v4 自动结算）验收口径：declare → 对方 pass → resolve 至少各一次、被拒 op ≤ 3、结算后不残留
+  const hits = (k) => ((a.chainHits || {})[k] || 0) + ((b.chainHits || {})[k] || 0);
+  const rej = (a.rejected || 0) + (b.rejected || 0);
+  const residue = hasChainKey(fin) ? fin.chain : '后端无 chain 键';
+  console.log(`chain 统计 declare=${hits('declare')} payCost=${hits('payCost')} pass=${hits('pass')} resolve=${hits('resolve')} · 被拒 op ${rej}`);
+  console.log(`链残留 chain=${JSON.stringify(residue)}`);
+  if (hits('declare') > 0) {
+    const fullChain = hits('declare') > 0 && hits('pass') > 0 && hits('resolve') > 0;
+    console.log(`chain 判据 ${fullChain ? '✅ 出现完整连锁 declare→pass→resolve' : '⚠ 连锁不完整'}` +
+                ` · 被拒 op ${rej} ${rej <= 3 ? '✅' : '❌'} · 结算后 ${residue === null ? '✅ chain===null' : '⚠ 未回到 null'}`);
+  } else {
+    console.log('chain 判据 ⏸ 后端未提供 chain（等 T-024）· 已走降级旧路径，未卡死');
+  }
+
   const pass = no > 1 && p2Field > 0 && !bad1.length && !bad2.length && !same1.length && !same2.length;
   console.log(pass ? '✅ 对局跑通（回合推进 + 双方出牌 + 站位/同名合法）' : '❌ 对局未跑通');
   return pass ? 0 : 1;
