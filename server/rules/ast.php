@@ -470,6 +470,85 @@ function ast_selftest(): array
     ];
 }
 
+/** 卡号 → layer：只取「-」前的类型前缀（CH/EV/IT/AR），不做别的推断 */
+function ast_layer(string $cid): string
+{
+    $p = strpos($cid, '-');
+    return ($p === false) ? '' : substr($cid, 0, $p);
+}
+
+/** CSV 单元格转义（本表字段全是 ASCII，只有逗号/引号/换行需要处理） */
+function ast_csv_cell(string $v): string
+{
+    if ($v === '') return '';
+    if (strpbrk($v, ",\"\r\n") === false) return $v;
+    return '"' . str_replace('"', '""', $v) . '"';
+}
+
+/**
+ * 导出全卡池判定表 CSV（第三期接入 effects.php 前的回归基准）：
+ *   cid,tier,requires,steps_count,unparsed_count,layer
+ *
+ * tier 用**本解析器**的实际定档（auto / costed / choice / unknown），不是 T-028 的文本特征档。
+ * 幂等：不含时间戳、按 cid 字典序（strcmp）、LF 换行、UTF-8 无 BOM —— 重复跑字节一致，
+ * 这样「某张卡定档变了」在 git diff 里一眼可见，而不是整文件翻新。
+ */
+function ast_pool_scan_csv(string $path): array
+{
+    $autoTypes = ['draw', 'discard', 'rest', 'wakeup', 'trash', 'seq'];
+
+    $cids = array_map('strval', array_keys(ast_cards()));
+    sort($cids, SORT_STRING);
+
+    $lines = ['cid,tier,requires,steps_count,unparsed_count,layer'];
+    $tiers = ['auto' => 0, 'costed' => 0, 'choice' => 0, 'unknown' => 0];
+    $reqs  = [];
+    $layers = [];
+
+    foreach ($cids as $cid) {
+        $ast  = lycee_ast_parse($cid);
+        $type = (isset($ast['type']) && is_scalar($ast['type'])) ? (string)$ast['type'] : 'unknown';
+        $tier = in_array($type, $autoTypes, true) ? 'auto' : $type;
+        if (!isset($tiers[$tier])) $tier = 'unknown';
+        $tiers[$tier]++;
+
+        $req = (isset($ast['requires']) && is_array($ast['requires'])) ? array_map('strval', $ast['requires']) : [];
+        foreach ($req as $r) $reqs[$r] = ($reqs[$r] ?? 0) + 1;
+
+        $steps = (isset($ast['steps']) && is_array($ast['steps'])) ? count($ast['steps']) : 0;
+        $unp   = (isset($ast['unparsed']) && is_array($ast['unparsed'])) ? count($ast['unparsed']) : 0;
+        $layer = ast_layer($cid);
+        $layers[$layer] = ($layers[$layer] ?? 0) + 1;
+
+        $lines[] = implode(',', [
+            ast_csv_cell($cid),
+            $tier,
+            ast_csv_cell(implode('|', $req)),
+            (string)$steps,
+            (string)$unp,
+            ast_csv_cell($layer),
+        ]);
+    }
+
+    $csv = implode("\n", $lines) . "\n";
+    $dir = dirname($path);
+    if ($dir !== '' && !is_dir($dir)) @mkdir($dir, 0777, true);
+    $ok = ($path !== '' && file_put_contents($path, $csv) !== false);
+
+    ksort($reqs);
+    ksort($layers);
+    return [
+        'ok'       => $ok,
+        'path'     => $path,
+        'rows'     => count($lines) - 1,
+        'lines'    => count($lines),        // 含表头
+        'bytes'    => strlen($csv),
+        'tiers'    => $tiers,
+        'requires' => $reqs,
+        'layers'   => $layers,
+    ];
+}
+
 /** CLI 入口（被 require 时不执行） */
 function ast_cli(): void
 {
@@ -498,7 +577,17 @@ function ast_cli(): void
         echo json_encode($r, $flags), "\n";
         exit(0);
     }
-    fwrite(STDERR, "用法：php server/rules/ast.php --selftest | --cid <卡号> | --text <效果原文> | --rules\n");
+    if ($mode === '--csv') {
+        $path = isset($args[1]) ? (string)$args[1] : '';
+        if ($path === '') {
+            fwrite(STDERR, "用法：php server/rules/ast.php --csv <输出路径>\n");
+            exit(1);
+        }
+        $r = ast_pool_scan_csv($path);
+        echo json_encode($r, $flags), "\n";
+        exit($r['ok'] ? 0 : 1);
+    }
+    fwrite(STDERR, "用法：php server/rules/ast.php --selftest | --cid <卡号> | --text <效果原文> | --rules | --csv <输出路径>\n");
     exit(1);
 }
 
