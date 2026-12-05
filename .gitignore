@@ -49,3 +49,5 @@ tools/engine_last_report.json
 server/store_data/*
 !server/store_data/.htaccess
 !server/store_data/web.config
+
+tmp_*.log

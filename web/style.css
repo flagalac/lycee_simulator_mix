@@ -177,6 +177,8 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
    不做旋转的话，横置区里的卡和墓地里的卡长得一模一样，玩家只能靠坐标区分两种完全不同的语义。
    ⚠️ left/top 由 app.js 内联写入（attachDrag 要 parseFloat(el.style.left) 累加位移），此处只负责转向。 */
 .pile[data-zone="tapped"] img{transform:rotate(90deg)}
+/* 无 JS 兜底：上半屏（对手）的横置卡同样要叠上 180° → 270°（app.js 的内联 transform 优先级更高） */
+.pile[data-zone="tapped"][data-vslot="2"] img{transform:rotate(270deg)}
 .cardimg{position:absolute;width:84px;height:118px;border-radius:6px;box-shadow:0 2px 8px #000a;cursor:grab;user-select:none;touch-action:none}
 .cardimg.sel{outline:3px solid var(--acc)}
 .cardimg.facedown{background:#26303d}

@@ -818,6 +818,11 @@ if (snapshot && validate) {
   section('V · 校验 validate.js（契约 §3.4 / §5.1）');
 
   const snapOf = (f1) => snapshot.build(mkState(f1), '1');
+  // 同名 / コンバージョン 判定需要卡池；与 AI 共用 validate.setCards() 注入口。
+  if (validate.setCards) {
+    try { validate.setCards(JSON.parse(fs.readFileSync(CARDS_JSON, 'utf8')).cards); }
+    catch (e) { /* 卡池缺失时同名检查静默跳过，不让整个校验段崩掉 */ }
+  }
   const reasonRule = (r) => {
     const rs = (r && r.reasons) || [];
     return rs.length ? rs.map(x => (x && x.rule) || '').join(' / ') : '';
@@ -876,6 +881,29 @@ if (snapshot && validate) {
     () => {
       const r = validate.canPlace(snapOf([card('AR-0001', 'area', 'G', 0)]), '1|G', 'area');
       return { ok: r.ok === false && reasonRule(r).trim() !== '', actual: J({ ok: r.ok, level: r.level, rule: reasonRule(r) }) };
+    });
+
+  test('V-07a', 'canPlace 同名不同编号角色（CH-5208C / CH-5208K）→ ok:false', 'ok=false 且 code=SAME_NAME',
+    () => {
+      const snap = snapOf([card('CH-5208C', 'char', 'G', 0)]);
+      const r = validate.canPlace(snap, '1|H', 'char', 'CH-5208K');
+      const code = ((r.reasons || [])[0] || {}).code;
+      return { ok: r.ok === false && code === 'SAME_NAME', actual: J({ ok: r.ok, code, reasons: r.reasons }) };
+    });
+
+  test('V-07b', 'canPlace コンバージョン对（リースリット → フィアッカ）→ ok:false', 'ok=false 且 code=SAME_NAME',
+    () => {
+      const snap = snapOf([card('CH-5153', 'char', 'G', 0)]);
+      const r = validate.canPlace(snap, '1|H', 'char', 'CH-1532');
+      const code = ((r.reasons || [])[0] || {}).code;
+      return { ok: r.ok === false && code === 'SAME_NAME', actual: J({ ok: r.ok, code, reasons: r.reasons }) };
+    });
+
+  test('V-07c', 'canPlace 不同名角色仍可登场（CH-0001 / CH-0002）→ ok:true', 'ok=true',
+    () => {
+      const snap = snapOf([card('CH-0001', 'char', 'G', 0)]);
+      const r = validate.canPlace(snap, '1|H', 'char', 'CH-0002');
+      return { ok: r.ok === true && r.level === 'ok', actual: J({ ok: r.ok, level: r.level, reasons: r.reasons }) };
     });
 
   test('V-05a', 'canT → 角色 r:1 已行动 ok:false（原文 1289）', 'ok=false',

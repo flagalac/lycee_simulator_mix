@@ -24,6 +24,61 @@
     function isObj(o) { return !!o && typeof o === 'object' && !Array.isArray(o); }
     function isCharCard(c) { return !!c && (c.layer === 'char' || c.layer == null); }
 
+    // ── 同名判定（2026-12-06）────────────────────────────────────────────
+    // 卡池由调用方注入：Node 测试/AI 直接传 cards.json.cards；浏览器由 app.js 注入。
+    // 没注入时同名检查静默跳过（引擎是软辅助，不能因为没有卡池就误伤合法操作）。
+    var CARDS = null;
+    var ALIAS = null;
+
+    function setCards(cards) { CARDS = isObj(cards) ? cards : null; ALIAS = null; }
+
+    // 采集数据里「リ-スリット」与「リースリット」混用（CH-5153C），合并这一处已知 OCR 变体。
+    // 其余卡名严格按原文判定：假名/汉字/片假名各自不同（规则 0211）。
+    function normName(s) {
+      if (typeof s !== 'string') return '';
+      return s === 'リ-スリット・ノエル' ? 'リースリット・ノエル' : s;
+    }
+
+    function buildAlias() {
+      var parent = {};
+      function find(x) {
+        if (parent[x] === undefined) parent[x] = x;
+        while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+        return x;
+      }
+      function union(a, b) {
+        if (!a || !b || a === b) return;
+        var ra = find(a), rb = find(b);
+        if (ra !== rb) parent[rb] = ra;
+      }
+      var ids = Object.keys(CARDS || {});
+      for (var i = 0; i < ids.length; i++) {
+        var c = CARDS[ids[i]] || {};
+        if (c.n) union(normName(c.n), normName(c.n));
+        // 旧版コンバージョン：在场期间与构成角色视为同姓同名（docs/08 §6.3-3）。
+        var m = String(c.eff || '').match(/コンバージョン\s*([^\s\[\]]+)/);
+        if (m) union(normName(c.n), normName(m[1]));
+      }
+      union('リ-スリット・ノエル', 'リースリット・ノエル');
+      return parent;
+    }
+
+    function nameKey(cid) {
+      if (!cid || !CARDS) return null;
+      var c = CARDS[cid];
+      if (!c || !c.n) return null;
+      if (!ALIAS) ALIAS = buildAlias();
+      var n = normName(c.n);
+      var k = n;
+      while (ALIAS[k] !== undefined && ALIAS[k] !== k) k = ALIAS[k];
+      return k;
+    }
+
+    function sameName(a, b) {
+      var ka = nameKey(a), kb = nameKey(b);
+      return !!ka && !!kb && ka === kb;
+    }
+
     // 取格：快照缺失 / 键不存在一律 block + 说明，不抛异常
     function cellOf(snap, key) {
       if (!isObj(snap) || !isObj(snap.cells)) return { err: why('E_SNAP', '快照不可用，无法判定', BAD) };
@@ -48,7 +103,7 @@
     }
 
     // ── 放置 ───────────────────────────────────────────────────────────────
-    function canPlace(snap, key, layer) {
+    function canPlace(snap, key, layer, cid) {
       var r = cellOf(snap, key);
       if (r.err) return res(false, 'block', [r.err]);
       var cell = r.cell;
@@ -56,6 +111,21 @@
       if (layer === 'char') {
         // 规则 698「フィールド１つには、キャラクターカード１枚と…」→ 角色上限 1
         if (charObj(cell)) return res(false, 'block', [why('CHAR_LIMIT', '该格已有角色，场地 1 格只能放 1 张角色', '规则 698')]);
+        // 规则 1406：己方场不得已有同名角色。不同编号同卡名仍同名（0211）；
+        // コンバージョン角色与其构成角色在场期间也视为同名（docs/08 §6.3-3）。
+        var nk = nameKey(cid);
+        if (nk && isObj(snap) && isObj(snap.cells)) {
+          for (var k in snap.cells) {
+            if (!Object.prototype.hasOwnProperty.call(snap.cells, k) || k === key) continue;
+            var other = snap.cells[k];
+            if (!isObj(other) || String(other.seat) !== String(cell.seat)) continue;
+            var oc = charObj(other);
+            var ocid = oc && (oc.c || oc.cid);   // 真实 state 用 c；engine_check 的夹具用 cid
+            if (ocid && nameKey(ocid) === nk) {
+              return res(false, 'block', [why('SAME_NAME', '己方场上已有同名角色，不能再次登场', '规则 1406')]);
+            }
+          }
+        }
         return res(true, 'ok', []);
       }
       if (layer === 'item') {
@@ -131,6 +201,9 @@
     }
 
     return {
+      setCards: setCards,
+      nameKey: nameKey,
+      sameName: sameName,
       canPlace: canPlace,
       canAct: canAct,
       canT: canT,

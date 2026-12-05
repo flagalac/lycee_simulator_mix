@@ -394,14 +394,22 @@ function tapOps(w) {
   click(h1.w, '#btnLoadDeck'); await sleep(700);
   const st1 = await stateOf(h1.w.LyceeApp.getMe().token);
   const deckCount1 = st1 && st1.zones ? st1.zones['1'].deck.length : -1;
-  chk('H-08', '装入卡组后服务端卡组张数正确', h1DeckLen + ' 张', deckCount1 + ' 张', deckCount1 === h1DeckLen);
+  // init 现在按规则抽起始手牌 7 张（不足全抽）→ 装入 N 张后「牌堆 + 手牌」应仍等于 N，
+  // 只判 deck 会永远差 7 张（不是丢失，是移动到了手牌）。
+  const sumCount1 = st1 && st1.zones ? st1.zones['1'].deck.length + st1.zones['1'].hand.length : -1;
+  chk('H-08', '装入卡组后服务端卡牌总数正确（牌堆 + 起始手牌）', h1DeckLen + ' 张', `deck=${deckCount1} hand=${sumCount1 - deckCount1} 合计=${sumCount1}`, sumCount1 === h1DeckLen);
   chk('H-09', '装入后 overlay 自动关闭', '#creatorOverlay 隐藏', String(h1.w.document.querySelector('#creatorOverlay').hasAttribute('hidden')), h1.w.document.querySelector('#creatorOverlay').hasAttribute('hidden'));
 
   // 抽牌 + 撤销（顶栏按钮）
   await h1.w.LyceeApp.op({ op: 'draw', n: 2 });
   await sleep(300);
   const st2 = await stateOf(h1.w.LyceeApp.getMe().token);
-  chk('H-10', '抽 2 张后手牌 2 张', '2 张', ((st2.zones || {})['1'] || {}).hand ? st2.zones['1'].hand.length : -1, st2.zones && st2.zones['1'].hand.length === 2);
+  const handBefore10 = (st1.zones['1'].hand || []).length;
+  // 起始手牌抽 7（不足全抽）后牌堆可能已空 —— 抽 2 张时按「牌堆实际剩余」计，不能写死 +2
+  const deckBefore10 = (st1.zones['1'].deck || []).length;
+  chk('H-10', '抽 2 张后手牌按牌堆余量增加', `起始 ${handBefore10} + min(2,牌堆${deckBefore10})`,
+    ((st2.zones || {})['1'] || {}).hand ? st2.zones['1'].hand.length : -1,
+    st2.zones && st2.zones['1'].hand.length === handBefore10 + Math.min(2, deckBefore10));
 
   /* ─────── I. 顶栏按钮（动态追加）─────── */
   section('I · 对局顶栏按钮可用性');
@@ -777,7 +785,7 @@ function tapOps(w) {
       && edgeIn === JSON.stringify({ seat: '1', slot: 'G' }));
 
     // 铺一手牌，供拖拽用例使用
-    await u.w.LyceeApp.op({ op: 'init', cards: ['CH-0001', 'CH-0002', 'CH-0003'] });
+    await u.w.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0001', 'CH-0002', 'CH-0003'] });
     await u.w.LyceeApp.op({ op: 'draw', n: 2 });
     await sleep(150);
 
@@ -802,7 +810,61 @@ function tapOps(w) {
       `落点(${gapX2},${gapY2}) 命中=${inField}；${JSON.stringify(sent)}`,
       !!mv2 && mv2.zone === 'field' && !('slot' in mv2) && inField === JSON.stringify({ seat: '1', zone: 'field' }));
 
-    /* ─────── T. 横置区渲染与交互 ─────── */
+      /* S-U07 同名角色不能二次登场（规则 1406 / 0211），UI 也要拦 —— 不只是引擎和 AI。
+     * 对照卡选 CH-5208C / CH-5208K：**同卡名不同编号**（0211「記載が同一 = 同名」），
+     * 且两者都不是コンバージョン派生，是最干净的对照组（换装同名另有 V-07b 在 engine 侧守）。
+     * 为什么必须从**手牌**拖：同名判定把「被移动的卡自己」也算作己方已有同名，
+     * 若对场内换位也生效就会把合法搬运全拦死 —— 那条路径反过来是 S-U08 守的。 */
+    await u.w.LyceeApp.op({ op: 'restart' });
+    await u.w.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-5208C', 'CH-5208K'] });
+    await u.w.LyceeApp.op({ op: 'draw', n: 2 });
+    const s7hand = JSON.parse(u.w.eval(`JSON.stringify(S.zones['1'].hand.map(c=>({i:c.i,c:c.c})))`));
+    const s7A = (s7hand.find(c => c.c === 'CH-5208C') || {}).i;
+    await u.w.LyceeApp.op({ op: 'move', ids: [s7A], zone: 'field', slot: 'G' });
+    await sleep(120);
+    sent.length = 0;
+    const [s7kx, s7ky] = centerOf('1', 'K');
+    await dragCardTo(u.w, u.w.document.querySelector('#table .zone[data-zone="hand"][data-seat="1"] .cardimg'), s7kx, s7ky);
+    const s7mv = sent.filter(o => o.op === 'move' && o.zone === 'field');
+    const s7toast = (u.w.document.getElementById('lyceeToast') || {}).textContent || '';
+    const s7field = JSON.parse(u.w.eval(`JSON.stringify(S.zones['1'].field.map(c=>c.c))`));
+    chk('S-U07', '同名角色（不同编号）从手牌再登场 → 前端直接拦下、不发 move、toast 说明原因',
+      `G 已有 CH-5208C 时拖 CH-5208K 到 K：wire 上没有 move→field；toast 含「同名」；场地仍只有 CH-5208C`,
+      `手牌=${JSON.stringify(s7hand)}；move→field=${JSON.stringify(s7mv)}；toast="${s7toast}"；场地=${JSON.stringify(s7field)}`,
+      s7mv.length === 0 && /同名/.test(s7toast) && s7field.length === 1 && s7field[0] === 'CH-5208C');
+
+    /* S-U08 场内换位不被同名规则误伤（同一张卡从 G 搬到 H 必须照旧发出 move）*/
+    sent.length = 0;
+    const [s8hx, s8hy] = centerOf('1', 'H');
+    // 场地上的卡图挂在 **field 容器** 下，不在 .slot-cell 里（.slot-cell 是 pointer-events:none 的
+    // 视觉格线，卡片由 renderField → placeCard 直接 append 到 .zone[data-zone="field"]）；
+    // 此时 1P 场上只有 S-U07 放进去的那一张，直接取 field 容器里的 .cardimg。
+    await dragCardTo(u.w, u.w.document.querySelector('#table .zone[data-zone="field"][data-seat="1"] .cardimg'), s8hx, s8hy);
+    const s8mv = sent.filter(o => o.op === 'move' && o.zone === 'field').pop();
+    chk('S-U08', '场内换位不被同名规则误伤：G→H 照旧发出 move（guard 只对「手牌 → 场地」生效）',
+      `move 带 slot='H'；无 toast 拦截`,
+      `move=${JSON.stringify(s8mv)}；场地=${u.w.eval("JSON.stringify(S.zones['1'].field.map(c=>c.c+'@'+c.slot))")}`,
+      !!s8mv && s8mv.slot === 'H' && Array.isArray(s8mv.ids) && s8mv.ids.length === 1);
+
+    /* S-U09 单击墓地 → 直接是卡列表，不再多一层菜单（Master 2026-12-06 反馈 1）
+     * 旧行为是 pileMenu('trash') 里再挂一个「查看列表…」按钮，玩家要点两下才看到卡。 */
+    const s9idx = JSON.parse(u.w.eval("JSON.stringify(S.zones['1'].field.map(c=>c.i))"))[0];
+    await u.w.LyceeApp.op({ op: 'move', ids: [s9idx], zone: 'trash' });
+    await sleep(120);
+    const s9n = JSON.parse(u.w.eval('S.zones["1"].trash.length'));
+    u.w.document.querySelector('#table .zone[data-zone="trash"][data-seat="1"]')
+      .dispatchEvent(new u.w.MouseEvent('pointerdown', { bubbles: true, cancelable: true, view: u.w, button: 0 }));
+    await sleep(60);
+    const s9h3 = (u.w.document.querySelector('#modalBox h3') || {}).textContent || '';
+    const s9peek = u.w.document.querySelectorAll('#modalBox .peekcard').length;
+    const s9menu = u.w.document.querySelectorAll('#modalBox .mitem').length;
+    u.w.eval('closeModal()');
+    chk('S-U09', '单击墓地 → 直接弹卡列表（不再先弹一层「查看列表…」菜单）',
+      '一次 pointerdown 就出 #modalBox 标题「墓地（N）」+ N 张 .peekcard，且没有 .mitem 菜单',
+      `trash=${s9n}；标题="${s9h3}"；peekcard=${s9peek}；mitem=${s9menu}`,
+      s9n >= 1 && /^墓地（\d+）$/.test(s9h3) && s9peek === s9n && s9menu === 0);
+
+  /* ─────── T. 横置区渲染与交互 ─────── */
     section('T · 横置区渲染与交互（jsdom 真实事件）');
     // T-U01 横置区按新点对称几何放在个人竖栏内；比较完整矩形，不能只看 y（field 与它纵向重叠但横向分离）。
     const ZR = JSON.parse(u.w.eval('JSON.stringify(ZR)'));
@@ -822,7 +884,7 @@ function tapOps(w) {
       && JSON.stringify(ZR['1'].tapped) === JSON.stringify([10, 470, 130, 170]));
 
     // init 会重置本座位全部区域，用作干净的横置区用例前置
-    await u.w.LyceeApp.op({ op: 'init', cards: ['CH-0001', 'CH-0002'] });
+    await u.w.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0001', 'CH-0002'] });
     await u.w.LyceeApp.op({ op: 'draw', n: 2 });
     await sleep(120);
     const chId = (u.w.LyceeApp.getState().zones['1'].hand.find(c => c.c === 'CH-0001') || {}).i;
@@ -892,7 +954,7 @@ function tapOps(w) {
     section('L · v1.0 快捷条、状态语义与构筑器对齐');
 
     // 快捷条必须从真实桌面状态渲染，不能只搜源码类名；对手座位也不得误拿到我方专属按钮。
-    await u.w.LyceeApp.op({ op: 'init', cards: ['CH-0001', 'CH-0002', 'CH-0003', 'CH-0004'] });
+    await u.w.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0001', 'CH-0002', 'CH-0003', 'CH-0004'] });
     await sleep(180);
     const ownDeckZone = () => u.w.document.querySelector('#table .zone[data-zone="deck"][data-seat="1"]');
     const pileButtons = () => Array.from((ownDeckZone() || u.w.document).querySelectorAll('.pile-actions .pile-btn'));
@@ -964,7 +1026,7 @@ function tapOps(w) {
     //   横置   → v2.4 起横置区只有 130×170 的一个格子，自绘横排卡与 .badge-sideways 角标都已删除，
     //            该改判「这块区是标准 .pile 顶张排版」：.pile + data-zone="tapped" + 卡图 84×118，
     //            且**任何角标都不许出现**（.badge-sideways 已不存在，.badge-done 更不属于这里）。
-    await u.w.LyceeApp.op({ op: 'init', cards: ['CH-0001', 'CH-0002'] });
+    await u.w.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0001', 'CH-0002'] });
     await u.w.LyceeApp.op({ op: 'draw', n: 2 });
     let semantic = u.w.LyceeApp.getState();
     const doneId = semantic.zones['1'].hand.find(c => c.c === 'CH-0001').i;
@@ -1109,7 +1171,7 @@ function tapOps(w) {
     // v2.4（docs/17 §4.2）收窄到 130×170 后改由 renderPile 渲染：一个格子只画**顶张**，
     // 自绘横排卡与 .badge-sideways 一起删掉了 —— 判据从「两张卡各带一个横置角标」改成「一张顶张 + 零个角标」，
     // 语义强度不降反升（原来只要求 sideways 存在，现在要求任何角标都不许出现）。
-    await u.w.LyceeApp.op({ op: 'init', cards: ['CH-0001', 'IT-0044'] });
+    await u.w.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0001', 'IT-0044'] });
     await u.w.LyceeApp.op({ op: 'draw', n: 2 });
     await sleep(200);
     {
@@ -1203,7 +1265,7 @@ function tapOps(w) {
     // 事件挂在**场地容器**上 —— 所以必须给容器派发带 clientX/clientY 的真实 contextmenu，
     // 直接给 .slot-cell 派发是测不到任何东西的（jsdom 也不计算 pointer-events）。
     stubTableRect(u.w);   // renderTable 之后保险起见重新打桩（坐标失真会让 slotAt 落空）
-    await u.w.LyceeApp.op({ op: 'init', cards: ['CH-0003', 'AR-0007'] });
+    await u.w.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0003', 'AR-0007'] });
     await u.w.LyceeApp.op({ op: 'draw', n: 2 });
     await sleep(200);
     {
@@ -1242,7 +1304,7 @@ function tapOps(w) {
       const handlerSafe = !!putChar2 && slotCards2.innerHTML === snap2;   // 点了也不该切到「上角色」模式
 
       // ④ 手牌里没有该层的卡 → 给文字说明而不是一个空菜单（玩家右键只见空菜单会以为功能坏了）
-      await u.w.LyceeApp.op({ op: 'init', cards: ['CH-0003'] });
+      await u.w.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0003'] });
       await u.w.LyceeApp.op({ op: 'draw', n: 1 });
       await u.w.LyceeApp.op({ op: 'move', ids: [(u.w.LyceeApp.getState().zones['1'].hand[0] || {}).i], zone: 'field', slot: 'H' });
       await sleep(220);
@@ -1452,7 +1514,7 @@ function tapOps(w) {
       const rows = [];
       let allOK = true;
       for (const n of [7, 10, 20, 30]) {
-        await u.w.LyceeApp.op({ op: 'init', cards: Array.from({ length: n }, (_, i) => ids[i % ids.length]) });
+        await u.w.LyceeApp.op({ op: 'init', open: 0, cards: Array.from({ length: n }, (_, i) => ids[i % ids.length]) });
         // 服务端 draw 的 n 被钳在 20（server/api.php:741 `min((int)$op['n'], 20)`），
         // 一次发 n=30 只会抽到 20 张 —— 分批发，保证手牌真的到 n 张，否则测的是 20 张的步长。
         for (let left = n; left > 0; left -= 20) await u.w.LyceeApp.op({ op: 'draw', n: Math.min(20, left) });
@@ -1532,7 +1594,7 @@ function tapOps(w) {
        ⚠️ 槽位数是**恒定 5 条**（650 ÷ 130），不是「几条幻影就几个槽」：空槽也必须画出来，
        否则玩家看不到「这条连锁可以放费用卡」。所以 L-U44 判的是「5 个槽里恰有 2 个带 .has，且编号为 1 和 2」。 */
     {
-      await u.w.LyceeApp.op({ op: 'init', cards: ['CH-0001', 'CH-0002', 'CH-0003'] });
+      await u.w.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0001', 'CH-0002', 'CH-0003'] });
       await u.w.LyceeApp.op({ op: 'draw', n: 3 });
       await sleep(180);
       const stD = u.w.LyceeApp.getState().zones['1'];
@@ -1596,6 +1658,116 @@ function tapOps(w) {
         + '编号一旦与槽位错开，玩家会按错的顺序结算');
     }
 
+    /* ── L-U55 带「コストとして宣言する」卡面文本的卡拖进宣言区付费位 → 必须先问「使用 / 作为费用支付」（T-023）──
+       Master 报告的场景：EV-0656 既能被「使用」（抽 1 张），也能当登场宣言的费用；
+       以前拖到槽上被无条件压成 declCost，玩家无从表达意图。
+       触发判据是**卡面文本**（`/コスト\s*として宣言する/`），不是卡类型 —— 全库 241 张，
+       按层分散 CH 185 / EV 31 / IT 19 / AR 6（角色卡也会命中，这是对的）；而 EV-0292「乱入」原文是
+       「コストとして宣言**されている**…」，正则必须以「する」收尾，否则会把它一起误伤。
+       ⚠️ 两点不能省：
+         1) 状态一律走真实 op；而 init 会整块重装座位 —— L-U43/U44 造的两条连锁会跟着没掉，
+            所以这里必须自己用 move + declAdd 重建，否则 hitTest 只返回 seq:null（空槽），
+            二选一那条分支根本走不到（= 假绿）。
+         2) 手牌顺序会被服务端 shuffle 打乱，不能取「第一张手牌」，要按 dataset.cid 精确取卡。 */
+    {
+      const EV55 = 'EV-0656';      // 命中：eff 里有「コストとして宣言する」
+      const CH55 = 'CH-0003';      // 未命中：干净角色卡，用来自证「不弹窗、直接 declCost」
+      await u.w.LyceeApp.op({ op: 'init', open: 0, cards: [EV55, EV55, EV55, 'CH-0001', 'CH-0002', CH55] });
+      await u.w.LyceeApp.op({ op: 'draw', n: 6 });
+      await sleep(180);
+      const st55 = u.w.LyceeApp.getState().zones['1'];
+      const idC1 = (st55.hand.find(c => c.c === 'CH-0001') || {}).i;
+      const idC2 = (st55.hand.find(c => c.c === 'CH-0002') || {}).i;
+      await u.w.LyceeApp.op({ op: 'move', ids: [idC1], zone: 'field', slot: 'G' });
+      await u.w.LyceeApp.op({ op: 'declAdd', id: idC1 });
+      await u.w.LyceeApp.op({ op: 'move', ids: [idC2], zone: 'field', slot: 'J' });
+      await u.w.LyceeApp.op({ op: 'declAdd', id: idC2 });
+      await sleep(300);
+
+      // jsdom 无布局：坐标按 ZR['1'].decl = [330,470,650,170] 手算。
+      // 槽从 top:18 起、≤5 条时每条固定 130 宽 → 第 k 条槽中心 x = 330 + 130(k-1) + 65
+      const slotX55 = k => 330 + 130 * (k - 1) + 65;
+      const slotY55 = 470 + 18 + (170 - 18) / 2;
+      const handImg55 = cid => u.w.document.querySelector('#table .zone[data-zone="hand"][data-seat="1"] .cardimg[data-cid="' + cid + '"]');
+      const evLeft55 = () => u.w.document.querySelectorAll('#table .zone[data-zone="hand"][data-seat="1"] .cardimg[data-cid="' + EV55 + '"]').length;
+      const items55 = () => Array.from(u.w.document.querySelectorAll('#modalBox .mitem'));
+      const modalOpen55 = () => u.w.document.querySelector('#modal').hidden === false;
+      const clickBtn55 = re => {
+        const b = items55().find(x => re.test(x.textContent));
+        if (b) b.dispatchEvent(new u.w.MouseEvent('click', { bubbles: true, cancelable: true, view: u.w }));
+        return !!b;
+      };
+
+      // ① 命中的卡拖到第 1 条连锁槽（有内容）→ 必须弹二选一
+      sent.length = 0;
+      const evId1 = handImg55(EV55) ? String(handImg55(EV55).dataset.cardid) : '';
+      if (handImg55(EV55)) await dragCardTo(u.w, handImg55(EV55), slotX55(1), slotY55);
+      const popShown = modalOpen55();
+      const labels55 = items55().map(b => b.textContent);
+      const twoChoice = labels55.length >= 2
+        && labels55.some(t => /使用这张卡/.test(t)) && labels55.some(t => /作为费用支付/.test(t));
+
+      // ② 点「作为费用支付」→ declCost(seq:1, 同一张卡)，且**此刻不得结算抽 1**
+      //    （抽 1 属于「宣言已成立/已支付」的效果，要等「确认支付」才该发生 —— 提前抽等于白送一张）
+      const clickedCost = clickBtn55(/作为费用支付/);
+      await sleep(300);
+      const cost55 = sent.filter(o => o.op === 'declCost').pop();
+      const noMoveWithCost = !sent.some(o => o.op === 'move' || o.op === 'draw');
+      const costOk = !!cost55 && cost55.seq === 1
+        && JSON.stringify(cost55.ids) === JSON.stringify([Number(evId1)]) && noMoveWithCost;
+
+      // ③ 再拖一张命中卡、点「使用」→ wire = move:trash 紧跟 draw:1（EV-0656 的「抽 1」必须自动结算）；
+      //    仍不得发 declCost / declAdd（卡不进宣言区、不补幻影）
+      const left55 = evLeft55();
+      sent.length = 0;
+      if (handImg55(EV55)) await dragCardTo(u.w, handImg55(EV55), slotX55(1), slotY55);
+      const clickedUse = clickBtn55(/使用这张卡/);
+      await sleep(450);
+      const wire55 = sent.map(o => o.op + (o.zone ? ':' + o.zone : '') + (o.n ? '×' + o.n : ''));
+      const useOk = sent.length === 2
+        && sent[0].op === 'move' && sent[0].zone === 'trash'
+        && sent[1].op === 'draw' && sent[1].n === 1
+        && !sent.some(o => o.op === 'declCost' || o.op === 'declAdd');
+
+      // ④ 空槽（第 5 条，没有连锁）→ 命中卡只给「使用」一项，不给「费用」
+      sent.length = 0;
+      if (handImg55(EV55)) await dragCardTo(u.w, handImg55(EV55), slotX55(5), slotY55);
+      const emptyLabels55 = items55().map(b => b.textContent);
+      const emptyOk = modalOpen55() && emptyLabels55.length === 1 && /使用这张卡/.test(emptyLabels55[0] || '');
+      clickBtn55(/使用这张卡/);
+      await sleep(300);
+
+      // ⑤ 反证：**未命中**的卡（CH-0003）拖到同一个槽 → 不弹窗、直接 declCost（不能把付费流程也拦一道）
+      sent.length = 0;
+      const chId55 = handImg55(CH55) ? String(handImg55(CH55).dataset.cardid) : '';
+      if (handImg55(CH55)) await dragCardTo(u.w, handImg55(CH55), slotX55(1), slotY55);
+      const plainNoPop = !modalOpen55();
+      const plainCost55 = sent.filter(o => o.op === 'declCost').pop();
+      const plainOk = plainNoPop && !!plainCost55 && plainCost55.seq === 1
+        && JSON.stringify(plainCost55.ids) === JSON.stringify([Number(chId55)]);
+
+      chk('L-U55', '卡面含「コストとして宣言する」的卡拖进宣言区付费位 → 弹「使用 / 作为费用支付」二选一；未命中的卡不弹窗',
+        '拖 EV-0656 到第 1 条连锁槽：① #modal 打开且 .mitem ≥ 2（同时含「使用这张卡」与「作为费用支付」）；'
+        + '② 点「作为费用支付」→ wire 有 {op:"declCost", seq:1, ids:[该卡实例]}，且此刻不发 move、也不发 draw（抽 1 要等确认支付）；'
+        + '③ 再拖一张点「使用」→ wire = {op:"move", zone:"trash"} 紧跟 {op:"draw", n:1}（EV-0656 的抽 1 自动结算），'
+        + '且没有 declCost、没有 declAdd；'
+        + '④ 拖到**空槽**（无连锁的第 5 槽）→ 只有 1 个选项（使用），不给「费用」；'
+        + '⑤ 反证：未命中的 CH-0003 拖到同一槽 → #modal 不打开、直接发 declCost',
+        `重建后手牌命中卡=${left55} 张；①弹窗=${popShown} 选项=${JSON.stringify(labels55)}；`
+        + `②点费用=${clickedCost} wire=${JSON.stringify(cost55 || null)} 无 move=${noMoveWithCost}；`
+        + `③点使用=${clickedUse} wire=${JSON.stringify(wire55)}；④空槽选项=${JSON.stringify(emptyLabels55)}；`
+        + `⑤CH-0003 不弹窗=${plainNoPop} wire=${JSON.stringify(plainCost55 || null)}`,
+        popShown && evId1 !== '' && twoChoice && clickedCost && costOk && clickedUse && useOk && emptyOk
+        && chId55 !== '' && plainOk,
+        '这条卡的是「两种意图不能压成一个动作」：同一张卡拖到付费位既可能是当费用、也可能是使用 —— '
+        + '前者停在第 N 条连锁的费用位（decl），后者只进墓地（trash）。'
+        + '「使用」若顺手发 declAdd 补幻影，卡在宣言区又「停那儿」了，与「使用」相反；'
+        + '若仍发 declCost 则根本没离开费用位。压成一个动作后玩家没法表达意图，错了只能靠 undo，而 undo 只回退一步。'
+        + '⑤ 是反向护栏：判据一旦写宽（比如用 /コストとして宣言/ 命中了 EV-0292 乱入那种引用句），'
+        + '普通角色卡的每次付费都会被多拦一道，属于「弹窗疲劳」，必须有反证钉住；'
+        + '④ 那半条则防「二选一弹窗顺手把只有一条路的情况也拦一下」：空槽挂不上费用，多给一个点不动的按钮等于无意义确认');
+    }
+
     /* ── L-U45 双击名单（docs/17 §4.3）──
        jsdom 派发 dblclick 极不可靠（需要同一元素上两次 click 的时序 + 坐标命中），
        所以直接断言**源码里的白名单常量**：它才是「哪些区双击会开列表」的唯一事实来源。
@@ -1656,7 +1828,7 @@ function tapOps(w) {
     // ⚠️ init 会洗牌。原写法「8 张抽 6 张」是**反的**：剩 2 张留在牌堆，CH-0004 有 2/8=25% 概率抽不到，
     //    后面角标/菜单/入横置区断言全线落空 —— 这就是 L-U18 偶发假红（4 次跑 2 次红）的根因。
     //    → 抽满 8 张，并把「取不到 idT」做成硬失败，不许静默降级成空断言。
-    await v.w.LyceeApp.op({ op: 'init', cards: ['CH-0004', 'CH-0001', 'IT-0001', 'CH-0002', 'CH-0003', 'AR-0001', 'CH-0005', 'CH-0006'] });
+    await v.w.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0004', 'CH-0001', 'IT-0001', 'CH-0002', 'CH-0003', 'AR-0001', 'CH-0005', 'CH-0006'] });
     await v.w.LyceeApp.op({ op: 'draw', n: 8 });
     await sleep(300);
     const idT = (v.w.LyceeApp.getState().zones['1'].hand.find(c => c.c === 'CH-0004') || {}).i;
@@ -2067,7 +2239,7 @@ function tapOps(w) {
     await sleep(1100);
 
     // 一张卡上场面：右键它等于「真实用户打开一个菜单」（fieldCardMenu → modal()）
-    await w.LyceeApp.op({ op: 'init', cards: ['CH-0001'] });
+    await w.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0001'] });
     await w.LyceeApp.op({ op: 'draw', n: 1 });
     await sleep(250);
     const cardId = (w.LyceeApp.getState().zones['1'].hand[0] || {}).i;
@@ -2240,6 +2412,21 @@ function tapOps(w) {
       && d.querySelector('#authOverlay').hidden === true
       && d.querySelector('#btnAuthLogout').hidden === false
       && d.querySelector('#btnAuthLogin').hidden === true);
+
+    // ── L-U28 联机昵称自动用账号昵称（Master 2026-12-06 反馈：别再手填）──
+    // 登录后大厅那一行「昵称」必须消失，且 name() 报的是账号昵称而不是输入框里的残留值。
+    // 为什么这两件事要一起断言：只隐藏不接管 ⇒ 房间里的名字还是上次手填的；
+    // 只接管不隐藏 ⇒ 玩家看到一个「改了没反应」的输入框，比不填更糟。
+    // ⚠️ 必须用 w.document 取节点：本段前面的 d.querySelector('#authOverlay') 之所以能过，
+    //    是因为 #authOverlay 在每个 boot 出来的页里都有；而登录只发生在 w 这一页，
+    //    拿别的页去问 #myNameRow 会永远得到「没登录」的答案（首版就踩过）。
+    const nmRowHidden = w.document.querySelector('#myNameRow').hidden === true;
+    const nmVal = (w.document.querySelector('#myName') || {}).value;
+    const nmFn = w.eval('typeof name === "function" ? name() : "（name 不可见）"');
+    chk('L-U54', '联机昵称自动取账号昵称：登录后「昵称」行自动收起，name() 返回账号昵称',
+      '注册登录后 #myNameRow.hidden===true；#myName 被回填为「UI甲」；name() 也返回「UI甲」',
+      `行隐藏=${nmRowHidden}；输入框值=${JSON.stringify(nmVal)}；name()=${JSON.stringify(nmFn)}`,
+      nmRowHidden && nmVal === 'UI甲' && nmFn === 'UI甲');
 
     // —— 卡组库：把当前构筑存到服务端 → 列表出现 → 角标正确 ——
     w.LyceeApp.setDeckIntoBuilder(['CH-0001', 'CH-0002', 'CH-0003']);
@@ -2438,7 +2625,7 @@ function tapOps(w) {
     stubTableRect(ue.w);
     ue.w.eval(`me = {seat:'1', token:'${rmE.token}', room:'${rmE.room}', pass:''}; $("#lobby").hidden=true; $("#tableScreen").hidden=false; startPolling();`);
     await sleep(1000);
-    await ue.w.LyceeApp.op({ op: 'init', cards: ['CH-1899'] });
+    await ue.w.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-1899'] });
     await ue.w.LyceeApp.op({ op: 'draw', n: 1 });
     await sleep(250);
     const handId = (((ue.w.LyceeApp.getState().zones || {})['1'] || {}).hand || [])[0];
@@ -2513,7 +2700,7 @@ function tapOps(w) {
     stubTableRect(ug.w);
     ug.w.eval(`me = {seat:'1', token:'${rmG.token}', room:'${rmG.room}', pass:''}; $("#lobby").hidden=true; $("#tableScreen").hidden=false; startPolling();`);
     await sleep(1000);
-    await ug.w.LyceeApp.op({ op: 'init', cards: ['CH-0003'] });
+    await ug.w.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0003'] });
     await ug.w.LyceeApp.op({ op: 'draw', n: 1 });
     await sleep(250);
     const gHand = (((ug.w.LyceeApp.getState().zones || {})['1'] || {}).hand || [])[0];
@@ -2614,7 +2801,7 @@ function tapOps(w) {
     stubTableRect(um.w);
     um.w.eval(`me = {seat:'1', token:'${rmM.token}', room:'${rmM.room}', pass:''}; $("#lobby").hidden=true; $("#tableScreen").hidden=false; startPolling();`);
     await sleep(1000);
-    await um.w.LyceeApp.op({ op: 'init', cards: ['CH-1899', 'CH-0003'] });
+    await um.w.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-1899', 'CH-0003'] });
     await um.w.LyceeApp.op({ op: 'draw', n: 2 });
     await sleep(250);
     const mHand = (((um.w.LyceeApp.getState().zones || {})['1'] || {}).hand || []);

@@ -753,10 +753,20 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     $r['zones'][$target]['deck'][] = mkcard($r, $cid);
                     $n++;
                 }
-                addLog($r, $seat, ($target === $seat ? '' : "P$target ")
-                    . "装载卡组（$n 张）并洗牌"
-                    . ($bad ? "，忽略 $bad 张非法卡号" : ''));
                 shuffle($r['zones'][$target]['deck']);
+                // 规则 928-930：ゲーム開始準備で自分のデッキから 7 枚ドロー
+                // （含 Leader 则 6 枚 + Leader 入手 = 7；本作无 Leader 层，统一 7）。
+                // 卡组不足 7 张时按实际张数抽，如实记录，不谎报。
+                // open:0 可显式关闭起始手牌 —— 仅测试用（要验的是 op 语义而非开局流程时，
+                // 牌堆里必须留着牌，否则 see/undo 这类用例会因牌不够而假红）。
+                $open = array_key_exists('open', $op) ? max(0, min(7, (int)$op['open'])) : 7;
+                $sn = min($open, count($r['zones'][$target]['deck']));
+                $st = array_splice($r['zones'][$target]['deck'], 0, $sn);
+                foreach ($st as $k => $c) $st[$k]['f'] = true;   // 抽到手牌即正面
+                $r['zones'][$target]['hand'] = array_merge($r['zones'][$target]['hand'], $st);
+                addLog($r, $seat, ($target === $seat ? '' : "P$target ")
+                    . "装载卡组（$n 张）并洗牌" . ($sn > 0 ? "，起始手牌 $sn 张" : '')
+                    . ($bad ? "，忽略 $bad 张非法卡号" : ''));
                 break;
             }
             case 'draw': {

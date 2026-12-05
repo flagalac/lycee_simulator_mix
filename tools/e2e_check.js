@@ -722,8 +722,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   // 观战视角信息隐藏（一票否决）
   // 正确语义：私密区（手牌/卡组/侧边/除外）+ 盖伏卡 → c 一律 null；
   //          场上正面卡（f=true）属公开信息，观战者可见是正确行为，不得作为失败条件
-  await op(rmA.room, rmA.token, 'pw123', [{ op: 'init', cards: DECK1 }, { op: 'draw', n: 3 }]);
-  await op(rmA.room, p2.json.token, 'pw123', [{ op: 'init', cards: DECK1.slice(0, 6) }, { op: 'draw', n: 2 }]);
+  await op(rmA.room, rmA.token, 'pw123', [{ op: 'init', open: 0, cards: DECK1 }, { op: 'draw', n: 3 }]);
+  await op(rmA.room, p2.json.token, 'pw123', [{ op: 'init', open: 0, cards: DECK1.slice(0, 6) }, { op: 'draw', n: 2 }]);
   const stA1 = await state(rmA.room, rmA.token, 'pw123');
   await op(rmA.room, rmA.token, 'pw123', [{ op: 'move', ids: [stA1.zones['1'].hand[0].i], zone: 'field', x: 300, y: 700 }]);
   const specState = await srvGet('state', { room: rmA.room, token: sp.json.token, pass: 'pw123', rev: 0 });
@@ -749,8 +749,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   chk('B-06', '建房（无密码）+ 第二人直接加入', 'seat=2', JSON.stringify(q2.json).slice(0, 100), q2.json && q2.json.seat === '2');
 
   const RID = rmB.room, T1 = rmB.token, T2 = q2.json.token;
-  let st1 = await op(RID, T1, '', [{ op: 'init', cards: DECK1 }]);
-  await op(RID, T2, '', [{ op: 'init', cards: DECK1.slice(0, 6) }]);
+  let st1 = await op(RID, T1, '', [{ op: 'init', open: 0, cards: DECK1 }]);
+  await op(RID, T2, '', [{ op: 'init', open: 0, cards: DECK1.slice(0, 6) }]);
   const dcount = st1.zones['1'].deck.length;
   chk('B-07', 'op:init 双方装卡组并洗牌', `座位1 deck=${DECK1.length}`, `deck=${dcount} hand=${st1.zones['1'].hand.length}`, dcount === DECK1.length);
   let st2 = await state(RID, T2, '');
@@ -902,7 +902,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     `log=${st1.log.slice(-1)[0].m}`, st1.log.slice(-1)[0].m === '期间有其他操作，无法撤销');
   // undo 空栈：专用干净房间（只有 seat1 操作，避免跨座位快照失效导致的永久拒绝）
   const rmU = await mkRoom('QA-undo空栈房', '');
-  await op(rmU.room, rmU.token, '', [{ op: 'init', cards: DECK1 }]);   // 快照1
+  await op(rmU.room, rmU.token, '', [{ op: 'init', open: 0, cards: DECK1 }]);   // 快照1
   await op(rmU.room, rmU.token, '', [{ op: 'draw', n: 2 }]);            // 快照2
   let u1 = await op(rmU.room, rmU.token, '', [{ op: 'undo' }]);         // 撤 draw
   let u2 = await op(rmU.room, rmU.token, '', [{ op: 'undo' }]);         // 撤 init
@@ -1005,8 +1005,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const TC1 = rmC.token, TC2 = j2.json.token, RIDC = rmC.room;
     // 卡号刻意用唯一串，便于用原文搜「卡号是否泄露」
     const LOOT = ['T1-A', 'T1-B', 'T1-C', 'T1-D', 'T1-E'];
-    await op(RIDC, TC1, '', [{ op: 'init', cards: LOOT }, { op: 'draw', n: 2 }]);
-    await op(RIDC, TC2, '', [{ op: 'init', cards: ['T2-A', 'T2-B', 'T2-C'] }, { op: 'draw', n: 1 }]);
+    await op(RIDC, TC1, '', [{ op: 'init', open: 0, cards: LOOT }, { op: 'draw', n: 2 }]);
+    await op(RIDC, TC2, '', [{ op: 'init', open: 0, cards: ['T2-A', 'T2-B', 'T2-C'] }, { op: 'draw', n: 1 }]);
     let sC = await state(RIDC, TC1, '');
     const deckTop = sC.zones['1'].deck[0].i;
     sC = await op(RIDC, TC1, '', [{ op: 'move', ids: [deckTop], zone: 'field', x: 100, y: 200, f: false }]);
@@ -1057,7 +1057,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       'op 入口 !is_array($in[\'ops\']) → fail(\'bad ops\')，且先解锁房间再退出');
 
     // G-06 init cards 含嵌套数组 → 干净 JSON，脏元素跳过
-    const bad2 = await srvPostText('op', { room: RIDC, token: TC2, pass: '', ops: [{ op: 'init', cards: [['X'], 'T2-Z', { a: 1 }] }] });
+    const bad2 = await srvPostText('op', { room: RIDC, token: TC2, pass: '', ops: [{ op: 'init', open: 0, cards: [['X'], 'T2-Z', { a: 1 }] }] });
     const deck2 = bad2.json && bad2.json.zones ? bad2.json.zones['2'].deck.length : -1;
     chk('G-06', '健壮性：init cards 含嵌套数组 → 干净 JSON（Array to string 警告已消除）', '仅合法元素入组（1 张），响应无 Notice',
       `status=${bad2.status} deck=${deck2} body 片段=${bad2.txt.slice(0, 80)}`,
@@ -1065,7 +1065,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       'init 逐元素 is_string/is_int/is_float 过滤，脏元素静默跳过');
 
     // G-07 draw n=-3 → clamp 到 1（原逻辑 array_splice 反向语义会让手牌反增）
-    await op(RIDC, TC1, '', [{ op: 'init', cards: ['N-1', 'N-2', 'N-3', 'N-4', 'N-5'] }]);
+    await op(RIDC, TC1, '', [{ op: 'init', open: 0, cards: ['N-1', 'N-2', 'N-3', 'N-4', 'N-5'] }]);
     const neg = await op(RIDC, TC1, '', [{ op: 'draw', n: -3 }]);
     chk('G-07', '健壮性：draw n=-3 → clamp 到 1（deck -1 / hand +1）★P2',
       'deck 5→4，hand 0→1，日志「抽 1 张」',
@@ -1104,7 +1104,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
     // G-10 SEC-1 存储型 XSS：卡号会落盘进房间 JSON、又会被前端拼进 innerHTML（右键菜单标题等），
     // 所以入口（init）必须挡住含 HTML 元字符的卡号 —— 不能只靠前端转义兜底
-    const xss = await srvPostText('op', { room: RIDC, token: TC1, pass: '', ops: [{ op: 'init', cards: ['<img src=x onerror=alert(1)>', 'CH-4426', 'CH-4426B'] }] });
+    const xss = await srvPostText('op', { room: RIDC, token: TC1, pass: '', ops: [{ op: 'init', open: 0, cards: ['<img src=x onerror=alert(1)>', 'CH-4426', 'CH-4426B'] }] });
     const xDeck = (xss.json && xss.json.zones) ? xss.json.zones['1'].deck : [];
     const xLog = (xss.json && xss.json.log ? xss.json.log.slice(-1)[0] : {}) || {};
     chk('G-10', 'SEC-1：init 恶意卡号（含 < > = 空格）被服务端丢弃 ★P0',
@@ -1149,7 +1149,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const rmH = await mkRoom('QA-离开房间房', '');
     const jH2 = await srvPost('join', { player: 'P2-h', room: rmH.room, pass: '' });
     // 先给 seat1 铺点牌，用于验证「leave 只解绑身份，不清桌面」
-    const stH = await op(rmH.room, rmH.token, '', [{ op: 'init', cards: DECK1 }, { op: 'draw', n: 3 }]);
+    const stH = await op(rmH.room, rmH.token, '', [{ op: 'init', open: 0, cards: DECK1 }, { op: 'draw', n: 3 }]);
     const handBeforeLeave = stH.zones['1'].hand.length;
     const deckBeforeLeave = stH.zones['1'].deck.length;
 
@@ -1242,6 +1242,33 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await op(rmH.room, jH3.json.token, '', [{ op: 'restart' }]);
   }
 
+  /* ---------- N. 开局起始手牌（init 不传 open 时的默认值，规则 928-930） ---------- */
+  // 本文件其余用例一律显式写 open:0（要验的是 op 语义，牌堆里必须留牌），
+  // 于是「不传 open 到底抽几张」这条**默认值**从来没被断言过 —— 玩家开局 0 手牌
+  // 那个 bug 正是从这条缝里钻进去的。这里专补默认路径 + 卡组不足时不谎报。
+  {
+    const rmN = await mkRoom('QA-起始手牌', '');
+    const RN = rmN.room, TN = rmN.token;
+    const DECK8 = ['CH-0003', 'CH-0009', 'CH-0011', 'CH-0012',
+                   'CH-0013', 'CH-0014', 'CH-0015', 'AR-0007'];
+    const nz = st => st.zones['1'] || {};
+    const nlog = st => ((st.log || []).slice(-1)[0] || {}).m || '';
+
+    let n1 = await op(RN, TN, '', [{ op: 'init', cards: DECK8 }]);          // 不传 open
+    const a = nz(n1), aLog = nlog(n1);
+    // 卡组不足 7 → 按实际张数抽，日志不谎报（与 case 'draw'/'warmup' 同款口径）
+    let n2 = await op(RN, TN, '', [{ op: 'restart' }, { op: 'init', cards: DECK8.slice(0, 5) }]);
+    const b = nz(n2), bLog = nlog(n2);
+
+    chk('N-01', 'init 不传 open → 起始手牌 7 张（规则 928-930）；卡组不足 7 时按实际抽且日志不谎报',
+      '带 8 张卡组开局：hand=7、deck=1、日志含「起始手牌 7 张」；'
+      + '5 张卡组开局：hand=5、deck=0、日志含「起始手牌 5 张」',
+      `8 张卡组 → hand=${(a.hand || []).length} deck=${(a.deck || []).length} log=${aLog}；`
+      + `5 张卡组 → hand=${(b.hand || []).length} deck=${(b.deck || []).length} log=${bLog}`,
+      (a.hand || []).length === 7 && (a.deck || []).length === 1 && /起始手牌 7 张/.test(aLog)
+      && (b.hand || []).length === 5 && (b.deck || []).length === 0 && /起始手牌 5 张/.test(bLog));
+  }
+
   /* ---------- S. 场地 6 格位 + 格内三层（docs/09 §5.1 的 S-01~S-14） ---------- */
   section('S · 场地 6 格位与格内三层（真实 HTTP 双座位）');
   {
@@ -1255,7 +1282,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const AR = ['AR-0007', 'AR-0008', 'AR-0009'];
     const IT = ['IT-0044', 'IT-0045', 'IT-0046'];
     const DECKS = [...CH, ...AR, ...IT];
-    let s1 = await O1([{ op: 'init', cards: DECKS }]);
+    let s1 = await O1([{ op: 'init', open: 0, cards: DECKS }]);
     s1 = await O1([{ op: 'draw', n: DECKS.length }]);
     const ID = {};
     for (const c of s1.zones['1'].hand) ID[c.c] = c.i;
@@ -1388,7 +1415,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     /* S-13 6 格全满（独立房间，7 张角色） */
     const rmF = await mkRoom('QA-六格全满房', '');
     const FULL = ['CH-1001', 'CH-1002', 'CH-1003', 'CH-1004', 'CH-1005', 'CH-1006', 'CH-1007'];
-    await op(rmF.room, rmF.token, '', [{ op: 'init', cards: FULL }]);
+    await op(rmF.room, rmF.token, '', [{ op: 'init', open: 0, cards: FULL }]);
     let sf = await op(rmF.room, rmF.token, '', [{ op: 'draw', n: FULL.length }]);
     const FID = {};
     for (const c of sf.zones['1'].hand) FID[c.c] = c.i;
@@ -1414,7 +1441,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const V2 = () => state(RT, TT2, '');
     const TCH = ['CH-2001', 'CH-2002'], TAR = ['AR-2001'], TIT = ['IT-2001'];
     const DECKT = [...TCH, ...TAR, ...TIT];
-    let t = await O1([{ op: 'init', cards: DECKT }]);
+    let t = await O1([{ op: 'init', open: 0, cards: DECKT }]);
     t = await O1([{ op: 'draw', n: DECKT.length }]);
     const TID = {};
     for (const c of t.zones['1'].hand) TID[c.c] = c.i;
@@ -1561,7 +1588,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const logs = (st, n) => (st.log || []).slice(-(n || 3)).map(l => l.m).join(' | ');
 
     const VID = {};
-    let v = await O1([{ op: 'init', cards: [VCH, VIT, VEV] }]);
+    let v = await O1([{ op: 'init', open: 0, cards: [VCH, VIT, VEV] }]);
     v = await O1([{ op: 'draw', n: 3 }]);
     for (const c of v.zones['1'].hand) VID[c.c] = c.i;
     // 角色先占 G 格，道具才挂得上去（道具落在无角色的格会被破棄，那是 S-07 的正确行为）
@@ -1604,7 +1631,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
     /* V-03 turnEnd 只清自己座位：P1 结束后，P2 的唤醒计数必须原封不动 */
     const P2CH = 'CH-2002';
-    let v2 = await O2([{ op: 'init', cards: [P2CH] }]);
+    let v2 = await O2([{ op: 'init', open: 0, cards: [P2CH] }]);
     v2 = await O2([{ op: 'draw', n: 1 }]);
     const p2id = v2.zones['2'].hand[0].i;
     const p2Pay = () => O2([{ op: 'pay', ids: [p2id] }]);
@@ -1699,8 +1726,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       const DECK10 = ['CH-4001', 'CH-4002', 'CH-4003', 'CH-4004', 'CH-4005',
         'CH-4006', 'CH-4007', 'CH-4008', 'CH-4009', 'CH-4010'];
 
-      let w2 = await O1([{ op: 'init', cards: DECK10 }]);
-      await O2([{ op: 'init', cards: ['CH-5001', 'CH-5002', 'CH-5003', 'CH-5004', 'CH-5005'] }]);
+      let w2 = await O1([{ op: 'init', open: 0, cards: DECK10 }]);
+      await O2([{ op: 'init', open: 0, cards: ['CH-5001', 'CH-5002', 'CH-5003', 'CH-5004', 'CH-5005'] }]);
 
       // 规则 1011：先攻プレイヤーの 1 回合目だけ 1 枚。先攻复用猜拳结果 $r['first']
       await O1([{ op: 'janken', choice: 1 }]);            // 石
@@ -1776,7 +1803,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     /* ── W-03 {op:'pay'} 成功路径：原地旋转（规则 1282-1296 / docs/13 §3.1）────────────── */
     {
       const rmP = await mkRoom('QA-pay代償', '');
-      let p3 = await op(rmP.room, rmP.token, '', [{ op: 'init', cards: ['CH-6001', 'IT-6001', 'AR-6001'] }]);
+      let p3 = await op(rmP.room, rmP.token, '', [{ op: 'init', open: 0, cards: ['CH-6001', 'IT-6001', 'AR-6001'] }]);
       p3 = await op(rmP.room, rmP.token, '', [{ op: 'draw', n: 3 }]);
       const ID = {};
       for (const c of p3.zones['1'].hand) ID[c.c] = c.i;
@@ -1809,7 +1836,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       const R4 = rm4.room, T42 = j4.json.token;
       const O1 = ops => op(R4, rm4.token, '', ops);
       const O2 = ops => op(R4, T42, '', ops);
-      let s4 = await O1([{ op: 'init', cards: ['CH-7001', 'CH-7002', 'IT-7001', 'AR-7001'] }]);
+      let s4 = await O1([{ op: 'init', open: 0, cards: ['CH-7001', 'CH-7002', 'IT-7001', 'AR-7001'] }]);
       s4 = await O1([{ op: 'draw', n: 4 }]);
       const ID = {};
       for (const c of s4.zones['1'].hand) ID[c.c] = c.i;
@@ -1818,7 +1845,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       await O1([{ op: 'move', ids: [ID['IT-7001']], zone: 'field', slot: 'I' }]);   // 挂在 CH-7002 上
       await O1([{ op: 'move', ids: [ID['AR-7001']], zone: 'field', slot: 'H' }]);
       await O1([{ op: 'pay', ids: [ID['CH-7001']] }]);   // CH-7001 付掉 → 原地 r=1（供 ② 用：同一张卡第二次支付）
-      let s42 = await O2([{ op: 'init', cards: ['CH-8001'] }]);
+      let s42 = await O2([{ op: 'init', open: 0, cards: ['CH-8001'] }]);
       s42 = await O2([{ op: 'draw', n: 1 }]);
       const oppId = (s42.zones['2'].hand || [])[0].i;
       await O2([{ op: 'move', ids: [oppId], zone: 'field', slot: 'G' }]);            // 供 ① 用
@@ -1868,7 +1895,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       const O1 = ops => op(R5, rm5.token, '', ops);
       const O2 = ops => op(R5, T52, '', ops);
       const TP = st => st.turn || {};
-      let s5 = await O1([{ op: 'init', cards: ['CH-9001'] }]);
+      let s5 = await O1([{ op: 'init', open: 0, cards: ['CH-9001'] }]);
       s5 = await O1([{ op: 'draw', n: 1 }]);
       const cid5 = (s5.zones['1'].hand || [])[0].i;
       await O1([{ op: 'move', ids: [cid5], zone: 'field', slot: 'G' }]);
@@ -1925,7 +1952,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     {
       const rm6 = await mkRoom('QA-v13旧房', '');
       const f6 = path.join(ROOT, 'server', 'rooms', rm6.room + '.json');
-      let s6 = await op(rm6.room, rm6.token, '', [{ op: 'init', cards: ['CH-9501'] }]);
+      let s6 = await op(rm6.room, rm6.token, '', [{ op: 'init', open: 0, cards: ['CH-9501'] }]);
       s6 = await op(rm6.room, rm6.token, '', [{ op: 'draw', n: 1 }]);
       const cid6 = (s6.zones['1'].hand || [])[0].i;
       await op(rm6.room, rm6.token, '', [{ op: 'move', ids: [cid6], zone: 'field', slot: 'G' }]);
@@ -1979,7 +2006,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       const rm7 = await mkRoom('QA-手牌调整', '');
       const D7 = ['CH-A001', 'CH-A002', 'CH-A003', 'CH-A004', 'CH-A005',
         'CH-A006', 'CH-A007', 'CH-A008', 'CH-A009', 'CH-A010'];
-      let s7 = await op(rm7.room, rm7.token, '', [{ op: 'init', cards: D7 }]);
+      let s7 = await op(rm7.room, rm7.token, '', [{ op: 'init', open: 0, cards: D7 }]);
       s7 = await op(rm7.room, rm7.token, '', [{ op: 'draw', n: 10 }]);
       const handB = (s7.zones['1'].hand || []).length, trashB = (s7.zones['1'].trash || []).length;
       s7 = await op(rm7.room, rm7.token, '', [{ op: 'handAdjust' }]);
@@ -2031,7 +2058,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     {
       const rm9 = await mkRoom('QA-v16旋转闭环', '');
       const O9 = ops => op(rm9.room, rm9.token, '', ops);
-      let s9 = await O9([{ op: 'init', cards: ['CH-8101'] }]);
+      let s9 = await O9([{ op: 'init', open: 0, cards: ['CH-8101'] }]);
       s9 = await O9([{ op: 'draw', n: 1 }]);
       const cid9 = (s9.zones['1'].hand || [])[0].i;
       await O9([{ op: 'move', ids: [cid9], zone: 'field', slot: 'H' }]);
@@ -2288,7 +2315,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   }
   {
     const rmL = await mkRoom('QA-v1行动済房', '');
-    let sl = await op(rmL.room, rmL.token, '', [{ op: 'init', cards: ['CH-3001'] }, { op: 'draw', n: 1 }]);
+    let sl = await op(rmL.room, rmL.token, '', [{ op: 'init', open: 0, cards: ['CH-3001'] }, { op: 'draw', n: 1 }]);
     const cid = sl.zones['1'].hand[0].i;
     sl = await op(rmL.room, rmL.token, '', [{ op: 'move', ids: [cid], zone: 'field', slot: 'G' }]);
     sl = await op(rmL.room, rmL.token, '', [{ op: 'move', ids: [cid], zone: 'tapped' }]);
@@ -2366,7 +2393,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const declOf = (st, p) => ((st.zones || {})[p] || {}).decl || [];
     const warnOf = st => ((st.secret || {}).warn) || [];
 
-    let dd = await O1([{ op: 'init', cards: DECK_D }]);
+    let dd = await O1([{ op: 'init', open: 0, cards: DECK_D }]);
     dd = await O1([{ op: 'draw', n: DECK_D.length }]);
     const DI = {};                                    // 卡号 → 实例 id（init 会洗牌，只能按卡号取）
     for (const c of dd.zones['1'].hand) DI[c.c] = c.i;
@@ -2397,7 +2424,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       '前端「落位后补发 declAdd」一定会重发（拖拽 + 双击两条路径都走它），去重必须落在服务端');
 
     /* DC-03 跨座位拒绝：不能替对手宣布宣言 */
-    let d2 = await O2([{ op: 'init', cards: ['CH-3101', 'CH-3102'] }]);
+    let d2 = await O2([{ op: 'init', open: 0, cards: ['CH-3101', 'CH-3102'] }]);
     d2 = await O2([{ op: 'draw', n: 2 }]);
     const idOpp = d2.zones['2'].hand[0].i;
     d2 = await O2([{ op: 'move', ids: [idOpp], zone: 'field', slot: 'G' }]);
@@ -2537,8 +2564,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       && /^[a-f0-9]{64}$/.test(raw.tokens['2']) && !rawTxt.includes(rmX.token) && !rawTxt.includes(jx2.json.token));
 
     const p1Deck = DECK1.slice(0, 8), p2Deck = DECK1.slice(0, 3);
-    await op(rmX.room, rmX.token, '', [{ op: 'init', cards: p1Deck }]);
-    await op(rmX.room, jx2.json.token, '', [{ op: 'init', cards: p2Deck }]);
+    await op(rmX.room, rmX.token, '', [{ op: 'init', open: 0, cards: p1Deck }]);
+    await op(rmX.room, jx2.json.token, '', [{ op: 'init', open: 0, cards: p2Deck }]);
     await op(rmX.room, rmX.token, '', [{ op: 'draw', n: 2 }]);
     let x1 = await state(rmX.room, rmX.token, '');
     let x2 = await state(rmX.room, jx2.json.token, '');
@@ -2567,11 +2594,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   {
     const rmSolo = await mkRoom('QA-X单人装载房', '');
     const soloCards = ['CH-4001', 'CH-4002'];
-    let solo = await op(rmSolo.room, rmSolo.token, '', [{ op: 'init', cards: soloCards, dstSeat: '2' }]);
+    let solo = await op(rmSolo.room, rmSolo.token, '', [{ op: 'init', open: 0, cards: soloCards, dstSeat: '2' }]);
     const soloOK = solo.zones['2'].deck.length === soloCards.length && /P2 装载卡组/.test((solo.log || []).slice(-1)[0].m || '');
     const soloP2 = await srvPost('join', { player: 'X-占用2P', room: rmSolo.room, pass: '' });
     const before = (await state(rmSolo.room, rmSolo.token, '')).zones['2'].deck.length;
-    const denied = await op(rmSolo.room, rmSolo.token, '', [{ op: 'init', cards: ['CH-4991', 'CH-4992', 'CH-4993', 'CH-4994', 'CH-4995'], dstSeat: '2' }]);
+    const denied = await op(rmSolo.room, rmSolo.token, '', [{ op: 'init', open: 0, cards: ['CH-4991', 'CH-4992', 'CH-4993', 'CH-4994', 'CH-4995'], dstSeat: '2' }]);
     const deniedLog = (denied.log || []).slice(-1)[0] || {};
     chk('X-06', '单人可给 2P 装卡组，双人时拒绝覆盖对方座位', '空 2P 成功装 2 张；2P 入座后 P1 再装被拒且原 2 张不变',
       `单人成功=${soloOK}；join seat=${soloP2.json && soloP2.json.seat}；deck ${before}→${denied.zones['2'].deck.length}；log=${deniedLog.m}`,
@@ -2621,7 +2648,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     chk('F-01', 'N1 分支一：hist 为空', 'alert「暂无可撤销的操作」', JSON.stringify(a1), a1.length === 1 && a1[0] === '暂无可撤销的操作');
 
     // case 2: 中间有对手操作 → 「期间有其他操作，无法撤销」
-    await op(RID, T1, '', [{ op: 'init', cards: DECK1 }]);
+    await op(RID, T1, '', [{ op: 'init', open: 0, cards: DECK1 }]);
     await op(RID, T1, '', [{ op: 'draw', n: 1 }]);
     await op(RID, T2, '', [{ op: 'draw', n: 1 }]);
     b.dialogs.length = 0;

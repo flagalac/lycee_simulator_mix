@@ -1,4 +1,4 @@
-// Lycee Simulator Mix — front-end (vanilla ES module, polling sync)
+﻿// Lycee Simulator Mix — front-end (vanilla ES module, polling sync)
 const $ = s => document.querySelector(s);
 const API = '../server/api.php';
 const TW = 1600, TH = 900;           // table logical size
@@ -67,10 +67,11 @@ const CARD_DOM_SEL = '.cardimg,.marker-badge,.rule-badge,.fromslot-badge,.badge-
 // 格位仍 **严格点对称**（v2.3 两层契约的第 2 层，docs/16 §3.2）—— 镜像就在下面两行，**两行一个字符都别改**：
 // 上面的 ZR 区域矩形是「上下轴镜像」，这里是「点对称」，两者故意不同，混成任何一种都会让同列/相邻判定错位。
 function slotRect(seat, slot) {
-  const [fx, fy, fw, fh] = ZR[seat].field;
+  const vs = slotOf(seat);                       // 屏幕槽位：'1'=下半屏  '2'=上半屏
+  const [fx, fy, fw, fh] = ZR[vs].field;
   const [col, row] = SLOT_POS[slot];
-  const colS = seat === '1' ? col : (2 - col);   // 2P 水平镜像
-  const rowS = seat === '1' ? row : (1 - row);   // 1P 格内上=AF 下=DF；2P 相反
+  const colS = vs === '1' ? col : (2 - col);     // 上半屏水平镜像
+  const rowS = vs === '1' ? row : (1 - row);     // 下半屏格内上=AF 下=DF；上半屏相反
   const gx = fx + (fw - (3*CELL_W + 2*CELL_GAP)) / 2;
   const gy = fy + (fh - (2*CELL_H + CELL_VGAP)) / 2;
   return [gx + colS*(CELL_W+CELL_GAP), gy + rowS*(CELL_H+CELL_VGAP), CELL_W, CELL_H];
@@ -134,6 +135,10 @@ async function api(params, body) {
 async function loadCards() {
   const j = await (await fetch('cards.json')).json();
   CARDS = j.cards;
+  // 规则引擎的同名/换装判定与主界面共用同一份卡池，避免两处各读一次产生漂移
+  if (window.LyceeEngine && window.LyceeEngine.validate && window.LyceeEngine.validate.setCards) {
+    window.LyceeEngine.validate.setCards(CARDS);
+  }
 }
 const cname = cid => CARDS[cid]?.n ?? cid;
 const ctype = cid => CARDS[cid]?.t ?? '';
@@ -176,6 +181,7 @@ function currentLobbyTab() {
   catch (e) { return 'online'; }
 }
 async function refreshRooms(quiet) {
+  hookAuthNick();                     // 大厅每次刷新顺手补一刀：auth.js 后加载也能补上订阅
   const j = await api({act:'list'});
   const el = $('#roomList'); el.innerHTML = '';
   for (const r of (j.rooms||[])) {
@@ -218,7 +224,40 @@ async function joinRoom() {
   toast(`已加入房间 ${j.room}`);
   enterTable(j);
 }
-const name = () => $('#myName').value.trim() || 'P';
+// 联机昵称（Master 2026-12-06）：**登录后恒用账号昵称**，不再让玩家重复输入一遍。
+// 账号昵称 = LyceeAuth.user().nick（注册留空时服务端已回填 username），没登录才回退到输入框。
+// 只读窗口不写账号：这里只决定「坐进房间时报什么名字」，不落任何账号数据。
+const accountNick = () => {
+  const A = window.LyceeAuth;
+  const u = (A && typeof A.user === 'function') ? A.user() : null;
+  return (u && (u.nick || u.username)) || '';
+};
+const name = () => accountNick() || $('#myName').value.trim() || 'P';
+// 登录态变化时同步大厅：有账号昵称就把「昵称」输入整行收起来并回填（保留旧路径可用），
+// 登出再放出来 —— 否则登出后玩家会看到一个被隐藏但仍是上次账号名的输入框，改都没法改。
+function syncNameField() {
+  const f = $('#myName'), row = $('#myNameRow');
+  const nk = accountNick();
+  if (nk) {
+    if (f) { f.value = nk; f.title = '联机昵称已使用账号昵称，无需再填'; }
+    if (row) row.hidden = true;
+  } else if (row) {
+    row.hidden = false;
+    if (f) f.title = '';
+  }
+}
+// ⚠️ 订阅**不能只在 init() 里做一次**：脚本加载顺序不保证 auth.js 已求值
+//    （测试夹具就是先 inject app.js 再 inject auth.js），那时 window.LyceeAuth 还不存在，
+//    一次性的 `if (LyceeAuth) {...}` 会静默漏订阅 —— 表现是「登录了但昵称行不收」。
+//    所以：能订就订并标记，订不到就等下一个宏任务再试；大厅每次刷新也顺手补一刀。
+let authNickHooked = false;
+function hookAuthNick() {
+  const A = window.LyceeAuth;
+  if (!A || typeof A.onChange !== 'function') return false;
+  if (!authNickHooked) { authNickHooked = true; A.onChange(syncNameField); }
+  syncNameField();
+  return true;
+}
 
 /* ══════════ M7 会话持久化 / 断线重连 ══════════ */
 // 说明：存档含房间密码（明文存本机 localStorage），仅为免重新输入；
@@ -867,6 +906,16 @@ function doUndo() {
 }
 const isMine = p => me.seat === p;
 const mySeat = () => (me.seat==='1'||me.seat==='2') ? me.seat : '1';
+// 布局槽位：'1' = 屏幕下半屏（恒为「我」）· '2' = 屏幕上半屏（恒为「对手」）
+// 只用于屏幕几何；真实 seat 仍用于 S.zones[seat] / isMine() / dataset.seat / op 提交。
+// ⚠️ 必须声明在 mySeat 之后（const 箭头函数有 TDZ），否则首次渲染就抛 ReferenceError。
+const slotOf = p => (p === mySeat() ? '1' : '2');
+// 对手那半屏的卡图要倒过来（面对面桌面）。角度**累加**：已行动/横置的 90° 要变 270°。
+const flipDeg = p => (slotOf(p) === '2' ? 180 : 0);
+const cardRot = (p, deg) => {
+  const d = (deg || 0) + flipDeg(p);
+  return d ? `rotate(${d}deg)` : '';
+};
 // 公开徽标（👁）由 extras.js 实现（读 state.revealedIds，服务端仅回传给 reveal 操作者本人）；
 // 此处无需重复实现。reveal 功能本身由服务端双视角保证，正常可用。
 
@@ -879,8 +928,10 @@ function renderTable() {
   const fl = $('#firstLabel'); if (fl) fl.textContent = '';
   const t = $('#table'); const keep = drag?.el;
   t.innerHTML = '';
-  // zones
-  for (const p of ['2','1']) {
+  // zones — 先画对手那半屏、最后画自己那半屏，保证自己的 DOM 在上层
+  // （槽位与真实座位号解耦：屏幕上下半屏只取决于「我 / 对手」，见 slotOf）
+  const drawOrder = ['1','2'].filter(p => p !== mySeat()).concat(mySeat());
+  for (const p of drawOrder) {
     const zs = S.zones[p];
     for (const zn of PILES) renderPile(t, p, zn, zs[zn] || []);
     renderHand(t, p, zs.hand);
@@ -889,14 +940,18 @@ function renderTable() {
     // 卡片本身的拖拽 / 右键菜单在 renderPile 内单独补回（否则 130 宽下横置的卡再也拿不出来）
     renderPile(t, p, 'tapped', zs.tapped || [], TAPPED_TIP);
     // 宣言区（docs/17 §4.4）：渲染与槽位命中归 decl.js，菜单/列表/op 仍留在本文件（不造第二套浮层）
-    const dz = window.LyceeDecl?.render?.(t, p, zs.decl || [], ZR[p].decl) || null;
+    const dz = window.LyceeDecl?.render?.(t, p, zs.decl || [], ZR[slotOf(p)].decl) || null;   // 第 2 参仍是真实 seat
     bindDeclZone(dz, p, zs.decl || []);
   }
   for (const tk of S.tokensUi||[]) renderToken(t, tk);
   // labels：放在两个场地区之间那条 430–470 的空白横带里，避免压住新布局下左/右两侧的个人竖栏
+  // 座位名标签按**槽位**落位：上方恒给上半屏（对手），下方恒给下半屏（我）
   const pl = S.players||{};
-  addLabel(t, 30, TH/2-20, `${pl['2']??'空位'} （2P）`);
-  addLabel(t, 1180, TH/2-20, `${pl['1']??'空位'} （1P）`);
+  const upSeat = mySeat() === '1' ? '2' : '1';   // 上半屏槽位 = 对手
+  const loSeat = mySeat();                        // 下半屏槽位 = 我
+  // 座位名是「谁在上面/谁在下面」的标识，必须跟着槽位上下排，不能左右并列
+  addLabel(t, 30, TH/2-24, `${pl[upSeat]??'空位'} （${upSeat}P）`, 16);
+  addLabel(t, 30, TH/2+2,  `${pl[loSeat]??'空位'} （${loSeat}P）`, 16);
   const lc = $('#logContent');
   if (lc) {
     lc.innerHTML = (S.log||[]).map(l=>
@@ -904,9 +959,38 @@ function renderTable() {
     if (!lc.hidden && lc.offsetParent) lc.scrollTop = lc.scrollHeight;   // 每次重写 innerHTML，需显式滚到底
   }
   window.LyceeRules?.onState?.(S, me);   // 跨 agent 钩子（规则辅助层，可选）
+  autoJankenPanel();                     // 双方卡组就位 → 自动弹出猜拳面板（同房只弹一次）
 }
-function addLabel(t,x,y,txt){
-  const d=document.createElement('div'); d.style.cssText=`position:absolute;left:${x}px;top:${y}px;font-size:20px;font-weight:700;color:#ffffff22;pointer-events:none;letter-spacing:3px`;
+// 猜拳面板自动提示：双方卡组就位 + 先攻未定 + 我还没出拳 → 自动弹出。
+// 只自动弹一次/房间（jankenAutoKey 记忆），否则玩家手动关掉后会被下一次轮询弹回来。
+let jankenAutoKey = '';
+function autoJankenPanel() {
+  if (!S || !isSeatPlayer()) return;              // 观战不弹
+  const p = $('#jankenPanel'); if (!p) return;
+  const z = S.zones || {};
+  const ready = ((z['1'] && (z['1'].deck || []).length) ? 1 : 0)
+              + ((z['2'] && (z['2'].deck || []).length) ? 1 : 0);
+  const first = Number(S.first || 0);
+  const jk = S.janken || {};
+  const key = `${me.room}:${mySeat()}`;
+
+  // 先攻已定 或 我已出拳 → 收起并重置记忆（下一局/下一房可再弹）
+  // 只收起「本程序自动弹出」的那次：玩家在局中手动打开面板时不能被下一次轮询关掉。
+  if (first !== 0 || jk[mySeat()]) {
+    if (jankenAutoKey === key) {
+      if (!p.hidden) p.hidden = true;
+      jankenAutoKey = '';
+    }
+    return;
+  }
+  if (ready < 2) return;                          // 还有一方没装卡组
+  if (jankenAutoKey === key) return;              // 本房已自动弹过
+  jankenAutoKey = key;
+  p.hidden = false;
+  const st = $('#jankenState'); if (st) st.textContent = '双方卡组就位 · 猜拳决定先攻';
+}
+function addLabel(t,x,y,txt,fs){
+  const d=document.createElement('div'); d.style.cssText=`position:absolute;left:${x}px;top:${y}px;font-size:${fs||20}px;font-weight:700;color:#ffffff22;pointer-events:none;letter-spacing:3px`;
   d.textContent=txt; t.appendChild(d);
 }
 // 区上快捷条（§3.2 / D3）：抽牌、洗牌等功能早就实现了，只是藏在右键菜单里，玩家根本发现不了。
@@ -948,13 +1032,13 @@ function renderPile(t, p, zn, cards, tip) {
   // 标签行（top:2，左标签 ~36px / 右张数 ~14px）在 130 宽里仍放得下，故未改成纵向堆叠。
   // v2.4：exile / tapped 也收窄到 130，一并走同一套排版（tapped 由本函数渲染，见 renderTable）。
   // 第 5 参 tip = 可选的区名悬浮提示（目前只有横置区用），一律走 title 属性注入，不经 innerHTML。
-  const [x,y,w,h] = ZR[p][zn];
+  const [x,y,w,h] = ZR[slotOf(p)][zn];
   const d = document.createElement('div');
   // tapped-zone：横置区的空态说明需要换行（style.css 有对应规则），收窄后这句长文案必须能折行
   d.className = 'zone pile' + (zn==='tapped' ? ' tapped-zone' : '');
-  d.dataset.zone=zn; d.dataset.seat=p;
+  d.dataset.zone=zn; d.dataset.seat=p; d.dataset.vslot = slotOf(p);   // vslot 仅供 CSS 兜底，seat 仍是真实座位号
   d.style.cssText=`left:${x}px;top:${y}px;width:${w}px;height:${h}px`;
-  d.innerHTML = `<span class="zlabel">${ZNAME[zn]}${p==='2'?' ↑':' ↓'}</span><span class="zcount">${cards.length}</span>`;
+  d.innerHTML = `<span class="zlabel">${ZNAME[zn]}${slotOf(p)==='2'?' ↑':' ↓'}</span><span class="zcount">${cards.length}</span>`;
   if (tip) {
     const lb = d.querySelector('.zlabel');
     if (lb) lb.title = tip;                        // title 用 property 赋值，天然不走 HTML 解析
@@ -966,6 +1050,12 @@ function renderPile(t, p, zn, cards, tip) {
     const showFace = (zn==='trash'||zn==='exile'||zn==='tapped') && top.c;
     im.src = showFace ? img(top.c) : back;
     im.draggable=false;
+    // 顶张按槽位转向：普通堆 = 对手半屏 180°；横置区自己侧保持「无内联 transform」（v2.4 契约 T-U02：
+    // 90° 由 style.css 承担），只有对手侧才写 270°（180+90）。
+    const ptf = zn === 'tapped'
+      ? (flipDeg(p) ? 'rotate(270deg)' : '')
+      : cardRot(p, 0);
+    if (ptf) im.style.transform = ptf;
     // 横置区：保留 v1.6 以来的「可拖回场地/墓地 + 右键菜单」能力。renderPile 的其它堆只有顶张静态图，
     // 但横置区的卡是真卡、必须拿得出来 —— 130 宽下只画顶张是排版需要，交互不能一起砍掉。
     // 其余张数靠底部的「列表」快捷键（PILE_ACTIONS.tapped）逐张取用，不会出现「看不见也点不到」的卡。
@@ -1000,11 +1090,11 @@ function renderPile(t, p, zn, cards, tip) {
   t.appendChild(d);
 }
 function renderHand(t, p, cards) {
-  const [x,y,w,h] = ZR[p].hand;
+  const [x,y,w,h] = ZR[slotOf(p)].hand;
   const d = document.createElement('div');
-  d.className='zone'; d.dataset.zone='hand'; d.dataset.seat=p;
+  d.className='zone'; d.dataset.zone='hand'; d.dataset.seat=p; d.dataset.vslot = slotOf(p);
   d.style.cssText=`left:${x}px;top:${y}px;width:${w}px;height:${h}px`;
-  d.innerHTML = `<span class="zlabel">${ZNAME.hand}${p==='2'?' ↑':' ↓'}</span><span class="zcount">${cards.length}</span>`;
+  d.innerHTML = `<span class="zlabel">${ZNAME.hand}${slotOf(p)==='2'?' ↑':' ↓'}</span><span class="zcount">${cards.length}</span>`;
   const mine = isMine(p);
   const mode = localStorage.getItem('lycee_hand_arrange') || 'fan';   // fan=扇形 / overlap=重叠
   // v2.3.1：手牌区 840×230 → 970×230（docs/16 §9.1，吃回卡组让出的 130），卡 58×80 → CW×CH(84×118)，纵向 230 装得下。
@@ -1039,7 +1129,8 @@ function renderHand(t, p, cards) {
       top = baseY - Math.abs(off) * rotK * 0.6;      // 波浪起伏同样按比例收，否则 n 小横向撑高
     }
     im.style.cssText = `width:${CW}px;height:${CH}px;left:${left}px;top:${top}px`;
-    if (rot) im.style.transform = `rotate(${rot}deg)`;
+    const tf = cardRot(p, rot);
+    if (tf) im.style.transform = tf;
     // 第 4 参 = 来源区：手牌落位后要按契约补幻影 / 落到宣言区槽时是付费（docs/17 §4.5）
     if (mine) { im.dataset.cid=c.c; im.dataset.cardid=c.i; attachDrag(im, [c.i], null, 'hand'); }
     d.appendChild(im);
@@ -1060,6 +1151,7 @@ function drawFieldCard(d, p, c, left, top, w, h, z, cls) {
     ch.src = (c.f && sc.c) ? img(sc.c) : back;   // 叠放层随父卡盖伏状态一起隐面
     ch.className = 'cardimg stacked';
     ch.style.cssText = `width:${w}px;height:${h}px;left:${left+(k+1)*3}px;top:${top+(k+1)*3}px;z-index:${z+k}`;
+    const ctf = cardRot(p, 0); if (ctf) ch.style.transform = ctf;
     d.appendChild(ch);
   });
   const im = document.createElement('img');
@@ -1067,7 +1159,8 @@ function drawFieldCard(d, p, c, left, top, w, h, z, cls) {
   im.className = 'cardimg' + (cls?' '+cls:'') + (c.f?'':' facedown') + (oppHidden?' opp':'')
                + (selected.has(c.i)?' sel':'') + (c.r?' rotated':'');
   im.style.cssText = `width:${w}px;height:${h}px;left:${left}px;top:${top}px;z-index:${z+stack.length}`;
-  if (c.r) im.style.transform = 'rotate(90deg)';
+  const tf = cardRot(p, c.r ? 90 : 0);
+  if (tf) im.style.transform = tf;
   im.dataset.cardid = c.i;
   // 自己的卡：attachDrag 内部顺带处理选中（两个 onpointerdown 会互相覆盖，只能留一个）
   if (mine) attachDrag(im, [c.i], c, 'field');
@@ -1082,11 +1175,11 @@ function drawFieldCard(d, p, c, left, top, w, h, z, cls) {
   else if (c.r) addRotateBadge(d, left, top, h);
 }
 function renderField(t, p, cards) {
-  const [x,y,w,h] = ZR[p].field;
+  const [x,y,w,h] = ZR[slotOf(p)].field;
   const d = document.createElement('div');
-  d.className='zone'; d.dataset.zone='field'; d.dataset.seat=p;
+  d.className='zone'; d.dataset.zone='field'; d.dataset.seat=p; d.dataset.vslot = slotOf(p);
   d.style.cssText=`left:${x}px;top:${y}px;width:${w}px;height:${h}px`;
-  d.innerHTML = `<span class="zlabel">${ZNAME.field}${p==='2'?' ↑':' ↓'}</span>`;
+  d.innerHTML = `<span class="zlabel">${ZNAME.field}${slotOf(p)==='2'?' ↑':' ↓'}</span>`;
   // S3：空白格右键菜单。`.slot-cell` 是 pointer-events:none（为了不挡卡片拖拽），事件穿透不到格子上，
   // 所以命中只能靠已有的 slotAt() 在**场地容器**上算；落在卡图上时交给卡自己的 fieldCardMenu，不重复弹。
   d.oncontextmenu = e => {
@@ -1174,6 +1267,30 @@ function bindDeclZone(d, p, cards) {
     attachDrag(im, [id], null, 'decl');
   }
 }
+/* ── 「宣言后立即自动执行」的机械效果白名单 ──
+   Master 2026-12-06 报：EV-0656 的效果「抽 1 张」没处理。
+   准入判据（严格）：① 不需要玩家做任何选择 ② 不依赖延后时点（「登场したとき」「バトル中」这类） ③ 只有一个确定结果。
+   只收「抽 N 张」这一类。凡是涉及目标/条件/后续时点的效果，一律**不进表** ——
+   本作前端不替玩家结算，边界在 AGENTS.md §0，这张表是例外清单不是结算引擎。
+   两条路都要结算（卡面原文对「使用」和「当登场费用」是同一条效果）：
+     · 使用（→ 墓地）：declSlotDrop 的 useThisCard
+     · 当费用（确认支付 → 墓地）：declSlotMenu 的「确认支付」 */
+const AUTO_AFTER_DECLARE = {
+  // 変身コスプレくん：宣言后「自分のデッキから１枚ドローする」。
+  // 后半「そのキャラが登場したとき、ゴミ箱の[月]属性のアイテム１枚を…装備する」依赖登场时点 + 目标选择，不自动。
+  'EV-0656': [{ op: 'draw', n: 1, note: '抽 1 张' }],
+};
+// 必须有可见回执：不给提示的话玩家只会看到「墓地多一张卡、手牌莫名多一张」。
+function autoEffectAfterDeclare(cards) {
+  const done = [];
+  for (const c of (cards || [])) {
+    for (const a of (AUTO_AFTER_DECLARE[c && c.c] || [])) {
+      op({ op: a.op, n: a.n });
+      done.push(a.note || a.op);
+    }
+  }
+  if (done.length) toast(`已按卡面结算：${[...new Set(done)].join('、')}`, 2600);
+}
 function declSlotMenu(p, seq, cards) {
   const all = (cards || []).filter(c => Number(c.dq) === Number(seq));
   const costs = all.filter(c => c.g !== 1);          // 真卡（费用卡）
@@ -1190,7 +1307,10 @@ function declSlotMenu(p, seq, cards) {
     };
     // 官方 0603 步骤 3 / 1160：支付本应在宣言成立时立即处理；本作把粒度延后到玩家点确认（docs/17 §5）
     if (isMine(p)) {
-      if (costs.length && !paid) mk('确认支付（→ 墓地）', () => op({op:'declPay', seq}),
+      if (costs.length && !paid) mk('确认支付（→ 墓地）', () => op({op:'declPay', seq}).then(j => {
+        if (!j) return;                 // 支付没成功就别结算，否则效果对着一次没成的支付发生
+        autoEffectAfterDeclare(costs);  // 白名单内的机械效果（EV-0656 的抽 1）随支付结算
+      }),
         '该 seq 下所有费用卡移入墓地，幻影保留并标记「已支付」（宣言失败时已付费用也不退）');
       if (phantoms.length) mk('移除幻影', () => op({op:'declClear', seq}),
         '删除该条连锁的幻影；若有未支付费用卡，一并送入墓地（已付费用不退）');
@@ -1218,11 +1338,60 @@ function toTable(e) {
   return { x:(e.clientX-r.left)/scale, y:(e.clientY-r.top)/scale };
 }
 function zoneAt(x,y) {
-  for (const p of ['2','1']) for (const zn of Object.keys(ZR[p])) {
-    const [zx,zy,zw,zh] = ZR[p][zn];
-    if (x>=zx && x<=zx+zw && y>=zy && y<=zy+zh) return {seat:p, zone:zn};
+  // 遍历真实座位号，但屏幕矩形按槽位取 —— 返回的 seat 仍是真实 p（op / 高亮都靠它）
+  for (const p of ['2','1']) {
+    const vs = slotOf(p);
+    for (const zn of Object.keys(ZR[vs])) {
+      const [zx,zy,zw,zh] = ZR[vs][zn];
+      if (x>=zx && x<=zx+zw && y>=zy && y<=zy+zh) return {seat:p, zone:zn};
+    }
   }
   return null;
+}
+// 登场前的同名拦截（规则 1406）。**只判「手牌 → 场地」**，且只拦 block 级：
+//   · 引擎的同名循环会把「被移动的那张卡自己」也算成「己方已有同名」——场内换位若走这里必被误伤，
+//     所以调用点一律带 `src==='hand'` / 卡来自手牌作前置条件。
+//   · 引擎是软辅助（docs/19 §3.4）：`window.LyceeEngine` / `S` / 快照任一不可用 ⇒ false 静默放行，
+//     绝不能因为引擎没加载就把正常操作变成死键。
+//   · 己方 6 格全占（没有空格可借）⇒ false：把「6 格已满」留给服务端照旧报，不抢它的错。
+//   · 提示文本直接用 reasons[].msg（引擎给的是干净中文），不在这里另写带规则行号的句子。
+// 返回 true = 已在本地拦下（调用方不得再发 op）。
+function deployBlocked(ids) {
+  const eng = window.LyceeEngine;
+  if (!eng || !eng.validate || !eng.snapshot || !S || !S.zones) return false;
+  const seat = mySeat();
+  const zs = S.zones[seat];
+  const hand = (zs && Array.isArray(zs.hand)) ? zs.hand : [];
+  const list = Array.isArray(ids) ? ids : [];
+  const gk = (eng.geom && typeof eng.geom.key === 'function')
+    ? (s, sl) => eng.geom.key(s, sl)
+    : (s, sl) => s + '|' + sl;                      // geom 缺失时按契约拼格键 '1|G'
+  let snap = null;
+  for (const id of list) {
+    let card = null;
+    for (const h of hand) if (h && h.i === id) { card = h; break; }
+    if (!card || !card.c) continue;                 // ids 里混进非手牌下标 ⇒ 跳过，不越权判定
+    if (layerOf(card.c) !== 'char') continue;       // 道具 / 场地卡 / 事件不受同名限制
+    if (!snap) {
+      snap = eng.snapshot.build(S, seat);
+      if (!snap || snap.ok !== true) return false;   // 快照不可用 ⇒ 降级放行
+    }
+    // 同名是**全场**约束，与具体格位无关 —— 借己方第一个真正空白的格来问引擎就够
+    let key = null;
+    for (const sl of SLOTS) {
+      const k = gk(seat, sl);
+      const cell = k ? snap.cells[k] : null;
+      if (cell && cell.empty === true) { key = k; break; }
+    }
+    if (!key) return false;                         // 6 格全满 ⇒ 交给服务端报
+    const v = eng.validate.canPlace(snap, key, 'char', card.c);
+    if (!v || v.ok) continue;                       // ok / warn 一律放行（引擎只拦 block）
+    const bad = (v.reasons || []).filter(r => r && r.code === 'SAME_NAME')[0];
+    if (!bad) continue;                             // 其它 block（格已占等）不在本地抢答
+    toast(bad.msg);
+    return true;
+  }
+  return false;
 }
 // src = 拖拽**来源区**（'hand' / 'field' / 'tapped' / 'decl' / undefined=未知）。
 // 只有它能让落点分流知道「手牌 → 场上/墓地」要不要顺带补一张幻影，以及「手牌 → 宣言区槽」是不是付费。
@@ -1258,12 +1427,14 @@ function attachDrag(el, ids, fc, src) {
     const dh = window.LyceeDecl?.hitTest?.(st.x, st.y);
     if (dh) {
       // 只能往**自己的**宣言区付费（连锁号是双方共用的一条串，但费用只能由本方手牌出）
-      if (dh.seq && d.src === 'hand' && dh.seat === mySeat()) op({op:'declCost', seq:dh.seq, ids:d.ids});
+      if (d.src === 'hand' && dh.seat === mySeat()) declSlotDrop(dh.seq, d.ids);
       return;                     // 非手牌来源（或空格 / 对方区）一律吞掉，不落到下面的 move 分支
     }
     // ② 三路分流，顺序不能颠倒：格位 ⊂ 场地容器矩形，先判格位才不会把落点退化成容器空白
     const hit = slotAt(st.x, st.y);
     if (hit) {
+      // 手牌 → 格位：先做同名拦截（只对手牌来源生效，场内换位不受影响）
+      if (d.src === 'hand' && deployBlocked(d.ids)) return;
       // 只报格位：host 由服务端反查写入，前端不许自选（契约 §7.0）
       const r = op({op:'move', ids:d.ids, zone:'field', dstSeat:hit.seat, slot:hit.slot});
       if (d.src === 'hand') autoPhantom(r, d.ids);       // 手牌 → 场上：落位成功后补幻影
@@ -1273,7 +1444,11 @@ function attachDrag(el, ids, fc, src) {
     if (!z) return;
     let r;
     if (z.zone==='tapped') r = op({op:'move', ids:d.ids, zone:'tapped', dstSeat:z.seat});
-    else if (z.zone==='field') r = op({op:'move', ids:d.ids, zone:'field', dstSeat:z.seat});   // 容器空白 → 服务端自动补空
+    else if (z.zone==='field') {
+      // 容器空白 → 服务端自动补空；手牌来源要先过同名拦截，否则「拖到场地空白处」是条漏网入口
+      if (d.src === 'hand' && deployBlocked(d.ids)) return;
+      r = op({op:'move', ids:d.ids, zone:'field', dstSeat:z.seat});
+    }
     else r = op({op:'move', ids:d.ids, zone:z.zone, dstSeat:z.seat});
     // 手牌 → 墓地 = 「事件/弃牌落墓」，按契约也补一张幻影（其它组合一律不补：docs/17 §4.5 的 ⚠️）
     if (d.src === 'hand' && (z.zone==='field' || z.zone==='trash')) autoPhantom(r, d.ids);
@@ -1284,6 +1459,61 @@ function attachDrag(el, ids, fc, src) {
 function autoPhantom(p, ids) {
   if (!p || typeof p.then !== 'function') return;
   p.then(j => { if (!j) return; for (const id of ids) op({op:'declAdd', id}); });
+}
+/* ── 宣言区落点（docs/17 §4.5）：带「コストとして宣言する」卡面文本的卡要先问「使用 还是 当费用」──
+   这类卡（Master 2026-12-06 报的 EV-0656「変身コスプレくん」就是）**既能当登场宣言的费用、也能被使用**，
+   以前拖到付费位一律压成 declCost，玩家无从表达意图。
+   判据看**卡面文本**而不是卡类型：全库命中 241 张，按层分散（CH 185 / EV 31 / IT 19 / AR 6）——
+   角色卡也带这句，所以「角色卡也会弹窗」是正常的，不是异常。
+   正则必须带 \s*（容排版空格）且以「する」收尾：写成 /コストとして宣言/ 会误伤 EV-0292 乱入
+   （原文「コストとして宣言**されている**カード1枚を破棄する」，它是在引用别人的卡，自己不是费用宣言）。 */
+// 命中：有内容的槽 → 二选一；空槽（seq=null）→ 只问「使用」一项（付费得先有一条连锁可挂）。
+// 未命中：角色 / 道具 / 场地等 → **照旧静默 declCost，不弹窗**（每次付费多一步纯干扰）；空槽仍静默吞掉。
+const COST_DECLARE_RE = /コスト\s*として宣言する/;
+const isCostDeclare = cid => COST_DECLARE_RE.test(String((CARDS[cid] || {}).eff || ''));
+function handCardsOf(ids) {
+  const zs = (S && S.zones) ? S.zones[mySeat()] : null;
+  const hand = (zs && Array.isArray(zs.hand)) ? zs.hand : [];
+  return (Array.isArray(ids) ? ids : []).map(id => hand.find(c => c && c.i === id)).filter(Boolean);
+}
+function declSlotDrop(seq, ids) {
+  const picked = handCardsOf(ids);
+  const hitCount = picked.filter(c => c.c && isCostDeclare(c.c)).length;   // 混拖时只要有一张命中就弹
+  if (!hitCount) {
+    // 未命中：原行为原样（有槽才付费用，空槽静默吞掉）
+    if (seq) op({op:'declCost', seq, ids});
+    return;
+  }
+  // 卡名进 modal 一律 esc()（SEC-1：卡号来自对局状态，cname 查不到时会原样回卡号）。
+  // 这里只拼原始名，落进模板时统一 esc 一次 —— 逐张 esc 再整体 esc 会把 & 转成 &amp;amp;
+  const names = picked.filter(c => c.c).map(c => cname(c.c)).join('、');
+  // 「使用」= **只**进墓地（不发 declCost、也不发 declAdd）：卡若停在费用位就等于又「挂在那儿」了，
+  // 与「使用」相反；也不补幻影。落墓成功后按白名单结算「不需要选择的」机械效果（抽 1 这类）。
+  const useThisCard = () => op({op:'move', ids, zone:'trash'}).then(j => {
+    if (!j) return;                       // move 失败就别结算，否则效果对着一次没成的搬运发生
+    autoEffectAfterDeclare(picked);
+  });
+
+  const mk = (b, label, tip, fn) => {
+    const x = document.createElement('button');
+    x.className = 'mitem'; x.textContent = label;
+    if (tip) x.title = tip;
+    x.onclick = () => { closeModal(); fn(); };
+    b.appendChild(x);
+  };
+  if (seq === null) {
+    modal(`<h3>宣言区 · 空槽</h3>
+      <div class="hint">${esc(names)}：这一格还没有连锁，只能「使用」它。</div>`, b => {
+      mk(b, '使用这张卡（→ 墓地）', '卡进墓地，不进宣言区（不生成幻影）；卡面里的「抽 N 张」会自动结算，其余你自己处理', useThisCard);
+    });
+    return;
+  }
+  modal(`<h3>宣言区 · 第 ${seq} 条连锁</h3>
+    <div class="hint">${esc(names)}：这张卡既能当这条连锁的费用，也能被「使用」。</div>`, b => {
+    mk(b, '作为费用支付（挂到这条连锁）', '卡留在费用位，确认支付后才进墓地；不结算卡面效果',
+      () => op({op:'declCost', seq, ids}));
+    mk(b, '使用这张卡（→ 墓地）', '卡进墓地，不进宣言区（不生成幻影）；卡面里的「抽 N 张」会自动结算，其余你自己处理', useThisCard);
+  });
 }
 window.addEventListener('pointermove', e => { if (drag?.moved) e.preventDefault(); }, {passive:false});
 
@@ -1362,21 +1592,15 @@ function pileMenu(p, zn, cards) {
       } else modal(`<h3>${p==='2'?'2P':'1P'} 卡组：${cards.length} 张（对方专属操作）</h3>`);
     });
   } else if (zn==='trash') {
-    modal(`<h3>墓地（${cards.length} 张）</h3>`, b => {
-      const mk=(l,f)=>{const x=document.createElement('button');x.className='mitem';x.textContent=l;x.onclick=()=>{closeModal();f();};b.appendChild(x);};
-      if (cards.length && isMine(p)) {
-        mk('顶卡 → 手牌', ()=>op({op:'move', ids:[cards[0].i], zone:'hand'}));
-        mk('顶卡 → 卡组顶（回牌组）', ()=>op({op:'move', ids:[cards[0].i], zone:'deck', where:'top'}));
-        mk('全部除外', ()=>op({op:'exileAll'}));
-        mk('查看列表…', ()=>showList(cards));
-      } else if (cards.length) mk('查看列表…', ()=>showList(cards));
-    });
+    // Master 2026-12-06：单击墓地直接看卡列表，不再先弹一层「查看列表…」菜单。
+    // 顶卡回手 / 回顶 / 全部除外仍在底部快捷条（PILE_ACTIONS.trash），能力没有丢。
+    if (cards.length) showList(cards, '墓地');
   } else if (zn==='exile') {
-    if (cards.length) showList(cards);
+    if (cards.length) showList(cards, '除外区');
   }
 }
-function showList(cards) {
-  modal(`<h3>区域列表（${cards.length}）</h3><div class="rowwrap" style="max-height:50vh;overflow:auto"></div>`, b=>{
+function showList(cards, title) {
+  modal(`<h3>${esc(title || '区域列表')}（${cards.length}）</h3><div class="rowwrap" style="max-height:50vh;overflow:auto"></div>`, b=>{
     const w=b.querySelector('.rowwrap');
     for (const c of cards) {
       const d=document.createElement('div'); d.className='peekcard';
@@ -1401,7 +1625,7 @@ function bindZoneDblClick() {
     const tp = toTable(e);
     const z = zoneAt(tp.x, tp.y);
     if (!z || !DBL_LIST_ZONES[z.zone]) return;
-    showList(S.zones[z.seat][z.zone] || []);
+    showList(S.zones[z.seat][z.zone] || [], ZNAME[z.zone] || '区域列表');
   });
 }
 function showPeek(title, list, zone, from) {
@@ -1426,7 +1650,7 @@ function peekCardMenu(c, zone, from) {
     mk('→ 另一端', ()=>op({op:'move', ids:[c.i], zone:'deck', where:from==='top'?'bottom':'top'}));
     // 落点改格位：空格由本地 state 现算，算不出来就不带 slot，交给服务端兜底
     const s0 = firstEmptySlotForMySeat(layerOf(c.c));
-    mk('→ 场地（正面）', ()=>op({op:'move', ids:[c.i], zone:'field', f:true, ...(s0?{slot:s0}:{})}));
+    mk('→ 场地（正面）', ()=>{ if (deployBlocked([c.i])) return; op({op:'move', ids:[c.i], zone:'field', f:true, ...(s0?{slot:s0}:{})}); });
     mk('→ 墓地', ()=>op({op:'move', ids:[c.i], zone:'trash'}));
     mk('→ 除外', ()=>op({op:'move', ids:[c.i], zone:'exile'}));
   });
@@ -1508,7 +1732,11 @@ function emptySlotMenu(p, slot) {
         dd.className = 'peekcard'; dd.style.cursor = 'pointer';
         dd.innerHTML = `<img src="${c.c?img(c.c):back}" onerror="this.src='${back}'"><div>${c.c?esc(cname(c.c)):'??'}</div>`;
         // 落点带 slot + dstSeat：服务端只按 slot 校验占用，不再走 x/y 吸附那套旧坐标兜底
-        dd.onclick = () => { closeModal(); op({ op: 'move', ids: [c.i], zone: 'field', slot, dstSeat: p, f: true }); };
+        dd.onclick = () => {
+          if (deployBlocked([c.i])) return;   // 手牌 → 指定格：先做同名拦截，拦下就留在原地
+          closeModal();
+          op({ op: 'move', ids: [c.i], zone: 'field', slot, dstSeat: p, f: true });
+        };
         wrap.appendChild(dd);
       });
     };
@@ -1560,7 +1788,9 @@ function fieldCardMenu(p, c) {
       mk('→ 墓地', ()=>op({op:'move', ids:[c.i], zone:'trash'}));
       mk('→ 除外', ()=>op({op:'move', ids:[c.i], zone:'exile'}));
       // 送对方场地沿用同一字母：格位是持有者视角，对方用自己的 G~L
-      mk('→ 对方场地', ()=>op({op:'move', ids:[c.i], zone:'field', dstSeat:p==='1'?'2':'1', ...(c.slot?{slot:c.slot}:{})}));
+      // 守卫：本菜单的卡在**己方 field** 上（fieldCardMenu 只由 renderField 调用），
+      // deployBlocked 只认「手里还有这张卡」⇒ 这里恒放行；留着是防菜单被复用到手牌入口时漏拦。
+      mk('→ 对方场地', ()=>{ if (deployBlocked([c.i])) return; op({op:'move', ids:[c.i], zone:'field', dstSeat:p==='1'?'2':'1', ...(c.slot?{slot:c.slot}:{})}); });
       // —— M2 新 op（仅自己的牌可操作，服务端亦校验座位）——
       mk('叠放其他卡到此…', ()=>stackMenu(p, c));
       mk('加标记…', ()=>markerMenu(p, c));
@@ -1585,7 +1815,8 @@ function tappedCardMenu(p, c) {
     if (isMine(p)) {
       // 「回场上」＝普通 move，落格由服务端补空位（角色离场即丢失已行动状态：0229 / 499-506）。
       // 这不是唤醒 —— 唤醒只对 field 上 r=1 的角色有意义，入口在卡片自己的场地菜单里。
-      mk('→ 场上（自动补空格位）', ()=>op({op:'move', ids:[c.i], zone:'field', dstSeat:p}),
+      // 守卫同上：横置区的卡不在手里 ⇒ deployBlocked 恒放行，避免漏拦手牌入口的「保险丝」。
+      mk('→ 场上（自动补空格位）', ()=>{ if (deployBlocked([c.i])) return; op({op:'move', ids:[c.i], zone:'field', dstSeat:p}); },
          '普通搬运：服务端挑我方第一个可用格位。横置区不记来源格，所以没有「归位」这回事');
       mk('→ 手牌', ()=>op({op:'move', ids:[c.i], zone:'hand', dstSeat:p}));
       mk('→ 墓地', ()=>op({op:'move', ids:[c.i], zone:'trash'}));
@@ -1712,6 +1943,10 @@ function initBuilder(prefix) {
 }
 
 function init() {
+  // 昵称行先同步一次（不等卡池），再挂登录态订阅；auth.js 晚于本文件求值时
+  // 由 hookAuthNick 的延迟重试兜住（详见其函数注释）。
+  hookAuthNick();
+  setTimeout(hookAuthNick, 0);
   loadCards().then(()=>{
     initBuilder('1'); initBuilder('2'); refreshDeckSel(); deckChanged(); refreshRooms(true).catch(e=>console.warn('房间列表刷新失败', e));   // 首屏静默刷新，不弹 toast
     // 大厅视图 Tab：恢复上次选择（默认「联机」），点击切换
@@ -1748,11 +1983,11 @@ function init() {
     $('#jankenClose').onclick = ()=>$('#jankenPanel').hidden=true;
     $('#jankenBtns').onclick = e => {
       const b = e.target.closest('button[data-j]'); if (!b) return;
-      const JN = {1:'石头',2:'剪刀',3:'布'};
       op({op:'janken', choice:+b.dataset.j}).then(j=>{
-        if (!j) return;
+        if (!j || j.err) return;                    // 成功 = 无 err（act=op 成功返回裸 state）
         $('#jankenState').textContent='已出拳，等待对方…';
-        toast(`已出拳：${JN[+b.dataset.j] || b.dataset.j}`);
+        const p = $('#jankenPanel'); if (p) p.hidden = true;   // 出拳后面板自动收起
+        toast('已出拳，等待对方…');
       });
     };
     $('#btnRestart').onclick = ()=>{ if (confirm('清空全场并重新开局？')) op({op:'restart'}); };
