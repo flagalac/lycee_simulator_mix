@@ -29,8 +29,8 @@
  *   LYCEE_DEBUG_CHAIN=1                打印 chain 分支的等待/节流细节（排查卡顿用，默认关）
  *
  * 自动结算（v4）：AI 走服务端同一套 chain 状态机（docs/28 §3）——
- *   自己主阶段挑卡宣言（角色/场地带 slot，道具带 host，EV 无落点）→ 付费用 → 双方 pass → resolve；
- *   对方宣言时只在自己有优先权时 pass 一次。
+ *   自己主阶段挑卡宣言（角色/场地带 slot，道具带 host，EV 无落点）→ 付费用 → 对方表态 → resolve；
+ *   对方宣言时，手上还有 EV 就发一次 respond 对应（每条链至多一次），没有才 pass。
  *   后端还没有 chain 时会打印 `[chain] 后端未就绪，降级旧路径` 并退回老的「挑卡 → move」逻辑。
  *
  * 定位说明：本项目是「手动桌面 + 规则辅助」，不是裁决器。AI 只做桌面级动作
@@ -227,10 +227,11 @@ function freeItemSlot(field) {
 
 /* ────────────────────── chain 状态机（v4 自动结算 · 契约 docs/28 §3） ────────────────────── *
  * 真人前端和 AI 走同一套裁决：宣言 → 支付费用 → 询问对应 → 无对应才结算。
- * AI 在这个状态机里只做四件事（respond 留给人，AI 一律 pass，不做对应）：
+ * AI 在这个状态机里只做五件事：
  *   declare  在自己手牌里挑一张宣言（角色/场地带 slot、道具带 host、EV 固定进墓地）
  *   payCost  把自己那条链的费用逐张弃手牌付清（绝不用 op:'pay' —— 那是 [T] 代偿）
- *   pass     对应窗口里自己有优先权时 pass 一次（幂等，绝不刷屏）
+ *   respond  对应窗口里对方最后一条宣言成立时，用**手牌里的 EV** 顶一次（每条链至多一次）
+ *   pass     对应窗口里自己有优先权、但没 EV 可对应时 pass 一次（幂等，绝不刷屏）
  *   resolve  window==='resolve' 且自己有优先权时让服务端结算（逆序与落卡都由服务端负责）
  * 空链 = chain:null → 完全走旧逻辑（不回归）。
  *
@@ -400,6 +401,7 @@ function decideChain(state, seat, ctx) {
   // 空链 = null：不挡旧路径，但 AI 自己可以「开链」（服务端 chainPrecheck 允许 chain===null 时 declare）
   if (!chOpen) {
     ctx.passTry = new Map();                   // 链关了 → 清 pass 重试台账，下一条链从头算
+    ctx.respondTry = new Map();                // 同上：respond 的「每条链至多一次」台账跟着链走
     ctx.itemDeclared = false;                  // 新链可以再挂一张道具
     return openChain(state, seat, ctx);
   }
@@ -465,7 +467,33 @@ function decideChain(state, seat, ctx) {
     }
   }
 
-  // ⑥ response 窗口：轮到我看对方宣言 —— AI 一律 pass。
+  // ⑥ 对应窗口：手上有 EV（layer==='other'）就顶对方**最后一条**宣言一次（规则 1105）。
+  //    本地必须同口径判一次「最后一条不是自己的宣言」—— 服务端也是按 items 末尾判的，
+  //    本地先拦掉可以省一条无谓的 warn（被拒 op 计数会被这条白白吃掉）。
+  //    只放 EV：1105 的对应只允许「基本能力/特殊能力/事件/支持」四类，后端还没做类型限制，
+  //    而 EV 是唯一能用卡号前缀（EV-）100% 判定的层，所以先只放这一类，别拿角色/道具/场地去对应。
+  //    body 只带 ids：EV 的 dst 后端固定 trash，多带 slot/host 反而可能被 chainDst() 判成不合法。
+  //    每条链至多一次：判据挂在**当前链的标识**上（首条 items 的 座位#实例#seq）。items 只在末尾
+  //    追加、结算只从末尾删，所以首条在整条链生命周期内不变；链被 resolve 清空后 seq 归 1，但实例 id
+  //    全局唯一，旧链的台账不会误伤下一条链 —— 这就是「不用只增不减计数器」的落点。
+  if (win === 'response') {
+    const chainKey = `${items[0].seat}#${items[0].i}#${items[0].seq}`;
+    const lastIt = items[items.length - 1];
+    const tries = ctx.respondTry.get(chainKey) || 0;
+    const foeLast = !!lastIt && String(lastIt.seat) !== String(seat);
+    if (foeLast && tries < 1) {                 // 上限 1 次：被拒也不再纠缠，直接落到下面的 pass
+      const evs = hand.filter((c) => typeof c.c === 'string' && c.c && layerOf(c.c) === 'other');
+      if (evs.length) {
+        // 优先挑付得起费用的一张（EV 的费用也要付）；都付不起也照发 —— 结算不要求已付清
+        const pick = evs.find((c) => planCost(hand, c).ok) || evs[0];
+        ctx.respondTry.set(chainKey, tries + 1);
+        console.log(`[chain] respond ${pick.c} 对应 P${lastIt.seat} 的 ${lastIt.card || '宣言'}（链 #${lastIt.seq} · items ${items.length}）`);
+        return [{ op: 'respond', ids: [pick.i] }];
+      }
+    }
+  }
+
+  // ⑦ response 窗口：轮到我看对方宣言 —— 没 EV 可对应 / 已经对应过 → pass。
   //    幂等靠**服务端记账**：自己那条 passes[seat] 已经是 true 就绝不再发（这是最准的
   //    「同一窗口只发一次」判据；比自己记代际可靠 —— 轮询可能跳过「链已关闭」那一帧）。
   //    另加一个重试上限：万一 pass 被拒（rev 不动），同一条链最多试 2 次，绝不刷屏。
@@ -711,9 +739,9 @@ async function runSeat(tag, room, token, seat, maxTurns, deck) {
   let stall = 0;
   let rejected = 0;          // 被服务端 warn 拒掉的 op 条数（验收要 ≤ 3）
   let netFails = 0;          // 连续读局面失败次数（>12 优雅停机）
-  let chainHits = { declare: 0, payCost: 0, pass: 0, resolve: 0 };
+  let chainHits = { declare: 0, payCost: 0, pass: 0, respond: 0, resolve: 0 };
 
-  /* 每座位的可变上下文：chain 台账 + pass 重试台账 + 降级标记。
+  /* 每座位的可变上下文：chain 台账 + pass/respond 重试台账 + 降级标记。
    * chainOk: undefined=还没判过 / true=后端有 chain / false=已降级走旧路径 */
   const ctx = {
     tag,
@@ -724,6 +752,7 @@ async function runSeat(tag, room, token, seat, maxTurns, deck) {
     declareN: 0,
     payTry: new Map(),
     passTry: new Map(),
+    respondTry: new Map(),
   };
 
   const log = (...a) => console.log(`[${tag}]`, ...a);
@@ -767,7 +796,7 @@ async function runSeat(tag, room, token, seat, maxTurns, deck) {
     const turnNo = Number((state.turn && state.turn.no) || 1);
     if (turnNo > maxTurns) {
       log(`已达回合上限 ${maxTurns}，停机`);
-      log(`chain 统计 declare=${chainHits.declare} payCost=${chainHits.payCost} pass=${chainHits.pass} resolve=${chainHits.resolve} · 被拒 op ${rejected}`);
+      log(`chain 统计 declare=${chainHits.declare} payCost=${chainHits.payCost} pass=${chainHits.pass} respond=${chainHits.respond} resolve=${chainHits.resolve} · 被拒 op ${rejected}`);
       return { ok: true, actions, turnNo, rejected, chainHits };
     }
 
@@ -816,7 +845,7 @@ async function runSeat(tag, room, token, seat, maxTurns, deck) {
   }
 
   log(`达到动作上限 ${MAX_ACTIONS}，停机`);
-  log(`chain 统计 declare=${chainHits.declare} payCost=${chainHits.payCost} pass=${chainHits.pass} resolve=${chainHits.resolve} · 被拒 op ${rejected}`);
+  log(`chain 统计 declare=${chainHits.declare} payCost=${chainHits.payCost} pass=${chainHits.pass} respond=${chainHits.respond} resolve=${chainHits.resolve} · 被拒 op ${rejected}`);
   return { ok: false, actions, rejected, chainHits };
 }
 
@@ -974,15 +1003,16 @@ async function selftest(maxTurns, deckArg, deckName) {
   console.log(`站位限制 P1=${bad1.length ? bad1.join(' / ') : 'OK'} P2=${bad2.length ? bad2.join(' / ') : 'OK'}`);
   console.log(`同名限制 P1=${same1.length ? same1.join(' / ') : 'OK'} P2=${same2.length ? same2.join(' / ') : 'OK'}`);
 
-  // chain（v4 自动结算）验收口径：declare → 对方 pass → resolve 至少各一次、被拒 op ≤ 3、结算后不残留
+  // chain（v4 自动结算）验收口径：declare → 对方 pass（或 respond）→ resolve 至少各一次、被拒 op ≤ 3、结算后不残留
   const hits = (k) => ((a.chainHits || {})[k] || 0) + ((b.chainHits || {})[k] || 0);
   const rej = (a.rejected || 0) + (b.rejected || 0);
   const residue = hasChainKey(fin) ? fin.chain : '后端无 chain 键';
-  console.log(`chain 统计 declare=${hits('declare')} payCost=${hits('payCost')} pass=${hits('pass')} resolve=${hits('resolve')} · 被拒 op ${rej}`);
+  console.log(`chain 统计 declare=${hits('declare')} respond=${hits('respond')} pass=${hits('pass')} resolve=${hits('resolve')} · 被拒 op ${rej}（payCost=${hits('payCost')}）`);
   console.log(`链残留 chain=${JSON.stringify(residue)}`);
   if (hits('declare') > 0) {
     const fullChain = hits('declare') > 0 && hits('pass') > 0 && hits('resolve') > 0;
     console.log(`chain 判据 ${fullChain ? '✅ 出现完整连锁 declare→pass→resolve' : '⚠ 连锁不完整'}` +
+                ` · respond ${hits('respond') > 0 ? '✅ ' + hits('respond') + ' 次' : '⚠ 0 次（手上始终没有 EV）'}` +
                 ` · 被拒 op ${rej} ${rej <= 3 ? '✅' : '❌'} · 结算后 ${residue === null ? '✅ chain===null' : '⚠ 未回到 null'}`);
   } else {
     console.log('chain 判据 ⏸ 后端未提供 chain（等 T-024）· 已走降级旧路径，未卡死');
