@@ -147,11 +147,22 @@ function saveRoom(array &$r): bool {
 function unlockRoom(array $r): void {
     if (isset($r['_fp']) && is_resource($r['_fp'])) { flock($r['_fp'], LOCK_UN); fclose($r['_fp']); }
 }
+/* 落盘失败即当场拒绝（T-029 增量）：saveRoom() 返回 false 时盘上是**旧数据**，
+   若照样回「成功」，客户端看到状态前进、重进房间却退回上一步 —— 那是最难复现的一类对局错乱。
+   ⚠️ 失败路径里**不要**再调 unlockRoom()：saveRoom 已经解锁关句柄并 unset(_fp)，重复解锁是空操作，
+   但更糟的是它给了「还有锁要放」的错觉。fail() 自己 exit，之前只要不再碰锁即可。
+   文案不写「请重试」：序列化异常重试也救不回来，玩家需要知道的是「这步没生效」。 */
+function saveRoomOrFail(array &$r): void {
+    if (!saveRoom($r)) fail('保存失败（序列化异常），本次操作未生效');
+}
 // 轮询也算「有人用」。没有这一步，两个玩家开着牌桌各自思考 6 小时没碰牌，
 // 房间就会被 GC 当成死房间删掉 —— 「6h 没人用」的「用」必须包含「在看」。
 // 节流 60s：桌面轮询是 700ms 一次，每次都落盘等于把只读请求变成写放大。
 function touchRoom(array &$r): void {
     if (time() - (int)($r['lastActive'] ?? 0) < 60) return;
+    // 这里是**唯一**允许忽略 saveRoom() 返回值的地方：它只是刷新 lastActive 的尽力而为写，
+    // 失败最坏后果是这间房早几分钟被 GC 看见（玩家稍后再轮询一次就补上了）。
+    // 反过来，若在这里 fail()，一次纯读请求会变成「看一眼桌面就报错」。
     saveRoom($r);
 }
 function newRoom(string $name, string $pass): array {
@@ -2170,7 +2181,8 @@ if ($act === 'create') {
     $tok = bin2hex(random_bytes(8));
     $r['players']['1'] = mb_substr(trim(sstr($in['player'] ?? 'P1')), 0, 12) ?: 'P1';
     setToken($r, '1', $tok);   // 明文只在内存；saveRoom 落盘时自动降级为 hash
-    saveRoom($r);
+    // 建不落盘 = 返回一个不存在的房间号，玩家进不去还看不到原因 → 必须当场拒
+    saveRoomOrFail($r);
     echo json_encode(['ok' => true, 'room' => $id, 'seat' => '1', 'token' => $tok]); exit;
 }
 
@@ -2183,7 +2195,8 @@ if ($act === 'join') {
     if (!$r['tokens']['1'] || !$r['players']['1']) { $seat = '1'; $r['players']['1'] = $nm; setToken($r, '1', $tok); }
     elseif (!$r['tokens']['2'] || !$r['players']['2']) { $seat = '2'; $r['players']['2'] = $nm; setToken($r, '2', $tok); }
     else $tok = 'spectator-' . $tok;   // 观战者不占座，自然也不落任何 token
-    saveRoom($r);
+    // 座位/token 没落盘的话，发回去的 token 下次请求必然认证失败 → 必须当场拒
+    saveRoomOrFail($r);
     echo json_encode(['ok' => true, 'room' => $r['id'], 'seat' => $seat, 'token' => $tok]); exit;
 }
 
@@ -2205,7 +2218,8 @@ if ($act === 'leave') {
     setToken($r, $seat, null);   // 走统一入口，确保 _tok 同步清空（否则 saveRoom 可能把旧明文 hash 回去）
     $r['players'][$seat] = null;
     $r['rev']++;                 // 与其他玩家的 rev 比对挂钩，否则对方轮询一直 same:true，看不到座位已空
-    saveRoom($r);
+    // 没落盘就等于「嘴上说走了、座位上还挂着人」（新玩家进不来）→ 必须当场拒
+    saveRoomOrFail($r);
     echo json_encode(['ok' => true, 'seat' => $seat]); exit;
 }
 
@@ -2234,7 +2248,9 @@ if ($act === 'op') {
     // ops 必须是数组：字符串直传 applyOps(array) 会抛 TypeError Fatal，裸 HTML 混入响应
     if (!is_array($in['ops'] ?? null)) { unlockRoom($r); fail('bad ops'); }
     $secret = applyOps($r, $seat, $in['ops']);
-    saveRoom($r);
+    // 操作没落盘 = 「客户端以为成功、盘上还停在上一步」：下一轮轮询就把画面退回，
+    // 玩家会以为操作被吞。宁可当场报「本次操作未生效」，也不要给假成功。
+    saveRoomOrFail($r);
     $out = sanitize($r, $seat);
     unlockRoom($r);
     $out['seat'] = $seat; $out['secret'] = $secret;
