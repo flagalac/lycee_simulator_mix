@@ -67,6 +67,11 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 .attr{width:16px;height:16px;border-radius:50%;display:inline-block;border:1px solid #0008}
 .a-Star{background:#8f8f9c}.a-Snow{background:#5aa7e8}.a-Moon{background:#e8c84e}.a-Flower{background:#e86a9a}.a-Sky{background:#7ecbe0}.a-Sun{background:#e8793f}
 /* 官方属性图标 (雪月花宙日) 优先于色块 */
+/* 属性图标全局默认尺寸：.ai 出现在任何容器里都不该无限放大。
+   容器要更大就自己覆盖（.crow 17px / .cardinfo 15px / .rule-badge 13px）。
+   注意：不要再用「后代元素」式选择器给卡图定宽（曾出现 `.cardinfo img{width:150px}`
+   连带把面板里的属性图标撑到 150px），卡图一律用类名限定。 */
+img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;border-radius:0;vertical-align:middle;margin:0 1px}
 .crow .ai{width:17px;height:17px;object-fit:contain;flex:none;background:#0000;border-radius:0}
 .pvp{font-family:monospace;font-size:11px;color:var(--tx2);background:#0004;border-radius:4px;padding:0 4px;letter-spacing:-.3px}
 .pvp::before{content:'AP/DP/SP ';font-size:9px;opacity:.6}
@@ -96,7 +101,9 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 .tg{color:var(--acc2)}
 /* 卡牌详情 */
 .cardinfo{display:flex;gap:12px;align-items:flex-start}
-.cardinfo img{width:150px;border-radius:8px;flex:none}
+.cardinfo > .dp-img{width:150px;border-radius:8px;flex:none}
+/* 属性图标：.cardinfo 内的 .ai 不能被卡图那条 150px 连带命中（detail.js 的 tip-line / tip-eff 里全是 <img class="ai">） */
+.cardinfo .ai{width:15px;height:15px;object-fit:contain;flex:none;background:#0000;border-radius:0;vertical-align:middle;margin:0 1px}
 .cardinfo .ci-body{font-size:12px;line-height:1.7;min-width:0}
 .cardinfo .ci-eff{white-space:pre-wrap;background:#0003;border-radius:6px;padding:8px;margin-top:6px;max-height:240px;overflow:auto}
 .cardinfo .ci-meta{color:var(--tx2);margin-top:6px}
