@@ -1,17 +1,23 @@
 # Lycee Simulator Mix — 研发文档中心
 
 > 目标：复刻并超越已停运的《Lycee Overture Simulator》（riki Games, 2021, Unity+Photon）。
-> 当前状态：**v3.2**（官方 6 格位场地 + **严格点对称桌面布局** + 行動済み/横向き/`[T]` 语义分离 +
+> 当前状态：**v4.0**（官方 6 格位场地 + **严格点对称桌面布局** + 行動済み/横向き/`[T]` 语义分离 +
 > 构筑器 Grid 对齐 + **P0 安全封堵（静态目录不再暴露）** + 卡组按座位隔离 +
 > **v2.0/v2.1 用户系统与 MySQL 存储层** + **v2.3 官方列式布局** + **v3.0 规则引擎（只读解释器）**；
-> 验收基线：协议/端到端 **e2e 221** 条 + 点击级 UI **~138** 条 + 规则引擎 **engine 54** 条全绿）
+> v4.0 增量：**默认开启自动结算（顶栏开关可退回纯手动桌面）** + **chain 状态机 5 个 op**
+> （declare / payCost / pass / respond / resolve）+ **AST v1** 效果解析器 + **真人 UI 站位限制**；
+> 验收基线：协议/端到端 **e2e 249** 条 + 点击级 UI **ui_flow 159** 条 + 规则引擎 **engine 57** 条 +
+> AST 守门 **ast_check 434** 条全绿）
 > 质量流程：双模型交叉审计 → 并行开发代理（文件域隔离）→ 独立测试验收 → 推送；
-> 已完成 21 轮：v0.4 协议层 / v0.5 点击级 UI / v0.6 M7+公开徽标 / v0.7 安全审计 /
+> 已完成 25 轮（v0.4~v3.2 共 21 轮 + v4.0 各期 4 轮）：v0.4 协议层 / v0.5 点击级 UI / v0.6 M7+公开徽标 / v0.7 安全审计 /
 > v0.8 主流程与详情层交互重构 / v0.9 官方 6 格位 + 格内三层 + 独立横置区 /
 > **v1.0 点对称布局 + 横置语义分离 + P0 封堵** / v1.2 横置区通用化 / v1.3 回合阶段流程 /
 > v1.6 `[T]` 原地横置 / **v2.0 用户系统** / **v2.1 MySQL 存储层** / v2.3 官方列式布局 /
-> v2.4 宣言区 / v2.5 顶栏 IA / **v3.0 规则引擎** / v3.1 测试固化 / **v3.2 位置记法解析**
-> （见 docs/06-conventions.md §5、docs/09、docs/10、docs/14、docs/16、docs/19）
+> v2.4 宣言区 / v2.5 顶栏 IA / **v3.0 规则引擎** / v3.1 测试固化 / **v3.2 位置记法解析**；
+> **v4.0 各期**：一期 chain 状态机与自动结算开关（`docs/28`）/ 二期 AST v1 + 全卡池效果普查（`docs/29`、`docs/30`）/
+> 三期对应类型限制 · `paid` 校验 · 宣言选格 · 同批挂道具 · AST 接入（`docs/31`）/
+> 四期 P0 真人 UI 站位限制（`docs/32`）
+> （见 docs/06-conventions.md §5、docs/09、docs/10、docs/14、docs/16、docs/19、docs/28~32）
 
 ## 文档地图（按职责入口）
 
@@ -37,30 +43,38 @@
 | [18-topbar-ia-and-overlay-fix-plan.md](18-topbar-ia-and-overlay-fix-plan.md) | **v2.5 顶栏信息架构 + 遮罩穿透契约** | 动顶栏/浮层前必读 |
 | [19-rule-engine-plan.md](19-rule-engine-plan.md) | **v3.0 规则引擎契约冻结**（统一 rr/rxc 坐标系 + 四模块 UMD 接口 + 原文 NOTES 反验） | 动引擎/几何前必读 |
 | [20-next-iteration-plan.md](20-next-iteration-plan.md) | v3.3 迭代计划（缺口证据表 + P0~P4 分期 + 协作编排） | 排下一轮优先级前必读 |
+| [27-auto-response-engine-plan.md](27-auto-response-engine-plan.md) | 完整规则引擎立项（P0–P5 分阶段）· v4.0 自动结算的上位文档 | 做自动结算前必读 |
+| [28-auto-resolve-v4-plan.md](28-auto-resolve-v4-plan.md) | **v4.0 第一期契约冻结**：`chain` 状态机 + 5 个 op（declare / payCost / pass / respond / resolve）、结算逆序、`dst` 规则 | 动 chain / 自动结算前必读 |
+| [29-auto-resolve-phase2-plan.md](29-auto-resolve-phase2-plan.md) | v4.0 第二期：**AST v1** 语法与解释器（`server/rules/ast.php`、`data/ast_rules.json`、`tools/ast_check.js`） | 动 AST / 效果解析前必读 |
+| [30-effects-coverage.md](30-effects-coverage.md) | v4.0 第二期：全卡池 9728 张效果文本四档覆盖率普查（auto 930 / choice 1500 / unknown 7105 / empty 193） | 决定下一步扩哪些效果前必读 |
+| [31-auto-resolve-phase3-plan.md](31-auto-resolve-phase3-plan.md) | v4.0 第三期：`respond` 类型限制、`resolve` 校验 `paid`、宣言选 `slot`、同批挂道具、`ast.php` 接入 `effects.php` | 动 chain 契约前必读 |
+| [32-auto-resolve-phase4-plan.md](32-auto-resolve-phase4-plan.md) | v4.0 第四期：真人 UI 站位限制（`GET ?act=poslimit`，9827 条点阵）+ 剩余缺口清单与优先级 | 排 v4.0 后续优先级前必读 |
 | [../AGENTS.md](../AGENTS.md) | **双端协作规则唯一真源**（WB × CB 文件域划分、测试基线、协作协议） | **所有 agent 开工前必读** |
 | [../rule/lycee_verture_rule_text_all.txt](../rule/lycee_verture_rule_text_all.txt) | 官方 LYCEE OVERTURE ジャッジ用詳細ルール全文（编号 0001–1600） | 裁定基准 |
 
-## 模块进度速览（2026-11-07 · v3.2）
+## 模块进度速览（2026-12-06 · v4.0）
 
 > 图例：✅ 已完成（含验收） ｜ 🔨 开发中（部分交付） ｜ ⬜ 未开工 ｜ 详见 04-modules.md 分工总表
 
 | 模块 | 状态 | 已交付 | 下一步 |
 |---|---|---|---|
 | M1 构筑器 | ✅ 完成 | 搜索/分页/过滤/高级语法/cost 曲线/导入导出/变体折叠/近似搜索/**右键「删此卡全部」**(extras.js) | — |
-| M2 对战桌面 | ✅ 完成 | **29 op** 后端全实测 + 前端 UI 全接入（右键菜单/顶栏按钮/叠放·标记渲染/横置徽标/手牌排列）+ **公开徽标 👁**(服务端 revealedIds 回传 + extras.js 渲染) + **v0.9 官方 6 格位（G~L 点对称）+ 格内三层（场地卡/角色/道具）+ 独立横置区** + v1.2 横置区通用化 + v1.3 回合/阶段流程 + v1.6 `[T]` 原地横置 + v2.3 官方列式布局 + v2.4 宣言区 + v2.5 顶栏 IA | — |
+| M2 对战桌面 | ✅ 完成 | **34 op** 后端全实测 + 前端 UI 全接入（右键菜单/顶栏按钮/叠放·标记渲染/横置徽标/手牌排列）+ **公开徽标 👁**(服务端 revealedIds 回传 + extras.js 渲染) + **v0.9 官方 6 格位（G~L 点对称）+ 格内三层（场地卡/角色/道具）+ 独立横置区** + v1.2 横置区通用化 + v1.3 回合/阶段流程 + v1.6 `[T]` 原地横置 + v2.3 官方列式布局 + v2.4 宣言区 + v2.5 顶栏 IA + **v4.0 chain 状态机 5 op（declare / payCost / pass / respond / resolve）** | — |
 | M3 卡牌详情 | ✅ 完成 | detail.js 点击常驻大图面板 + hover tip；`[雪]` 占位替换图标；盖伏卡只显卡背 | 桌面卡 hover 与点击行为统一 |
 | M4 中文卡名 | ✅ 完成（机制） | zh.js 覆盖机制（列表行/hover/详情三处中文化, 文件缺失静默） | 无 —— 内容已由 Master 2026-11-11 裁决取消，覆盖机制保留但不启用 |
-| M5 规则辅助层 | ✅ 完成 | 费用提示/battle 浮窗/回合指示/牌堆预警/一键整理/总开关, 全非阻断 + **v3.0 规则引擎（只读解释器：`web/engine/{geom,effects,snapshot,validate}.js` 纯函数四模块 + `rules.js` 按卡解释）** + v3.2 位置记法结构化解析 | 费用判定精确化（需服务端费用区状态） |
+| M5 规则辅助层 | ✅ 完成 | 费用提示/battle 浮窗/回合指示/牌堆预警/一键整理/总开关 + **v3.0 规则引擎（只读解释器：`web/engine/{geom,effects,snapshot,validate}.js` 纯函数四模块 + `rules.js` 按卡解释）** + v3.2 位置记法结构化解析 + **v4.0 自动结算（默认开启，顶栏开关可退回纯手动桌面：chain 状态机 + 服务端执行并把每一步写进日志 + AST v1 效果解析器 + 真人 UI 站位限制）** | 费用属性匹配 / 角色基本能力·特殊能力的对应（`docs/32` P1/P2）；战斗数学（AP/DP 比较、ダメージ）**不做** |
 | M6 部署上线 | ⬜ 未开工 | 本地 PHP 跑通 | CentOS + PHP-FPM 上线（**Master 明确暂缓**，非资源问题） |
 | M7 持久化/重连 | ✅ 完成 | **6h 无活动直接删除**（v1.5 起，不再归档；api.php 节流 GC + `tools/clean_rooms.php`）+ **会话持久化/断线重连 + 观战只读链接 + 连接中断可见化 + rev=0 全量一致性** | 无（M7 收口） |
 
-**当前开发中（进行中任务）**：M6 部署上线（下一步可启动，未开工；**Master 已明确暂缓**）。M1/M2/M3/M5/M7 全部收口。
+**当前开发中（进行中任务）**：暂无新立项 —— M1/M2/M3/M5/M7 全部收口；M6 部署上线 **未开工且 Master 已明确暂缓**，
+不因 v4.0 各期交付而解冻（重新立项须 Master 明确裁决）。M5 的后续可选增量见 `docs/32 §1`（P1 费用属性匹配 / P2 能力对应），
+属**需 Master 立项**的候选，不是已开工任务。
 M5 补充一条已交付但未进此表的：**v2.0 用户系统 + v2.1 MySQL 存储层**（`DataStore` 抽象 + `JsonFileStore`/`MysqlStore`）——
 见 `docs/14`；房间状态本身仍是 JSON 文件 + `flock`。
 
 > 下方各「本轮交付」段落是**当时的历史验收快照**（v0.5~v2.5 各轮的实测数字），
 > **不是当前基线**。当前基线以 `AGENTS.md §3` 为唯一真源：
-> `engine 54` / `ui_flow ~138` / `e2e 221` / `store_conformance 94`（需本机 MySQL）。
+> `engine 57` / `ui_flow 159` / `e2e 249` / `ast_check 434`（不进 verify）/ `store_conformance 94`（需本机 MySQL）。
 > 历史快照**保留原数不改写**，此处仅作注记。
 
 **v0.5 本轮交付（集成测试轮）**：新增点击级 UI 验收脚本 `tools/ui_flow_check.js`（当时 58 条），
@@ -110,27 +124,35 @@ M5 补充一条已交付但未进此表的：**v2.0 用户系统 + v2.1 MySQL �
 - **验收**：协议层 **132/132** + 点击级 UI **58/58**；P0 攻击 4/4 全部失效；正向对照 9/9 合法路径未修坏。
   > ℹ️ 上述 132/58 是 **v0.7 当时的验收快照**，非当前基线；当前基线见 `AGENTS.md §3`。
 
-## 验收脚本（四个，互补）
+## 验收脚本（五个，互补）
 
 ```bash
-# ① 协议/服务端层：e2e 221 条（单机 / 联机 29 op + act=leave / 三视角信息隐藏 / 越权与形变输入 G 段 / 回归 / 性能）
+# ① 协议/服务端层：e2e 249 条（单机 / 联机 34 op + act=leave / 三视角信息隐藏 / 越权与形变输入 G 段 /
+#    chain 五 op 全流程 CH-01~CH-12 / 响应序列化 X-08·X-09 / respond 与 paid 校验 Y-01~Y-08 /
+#    服务端权威站位校验 Z-01~Z-05 / 回归 / 性能）
 node tools/e2e_check.js
 
-# ② 点击级 UI 层：~138 条（真实点按钮、填表单、读 localStorage 的端到端用户路径）
+# ② 点击级 UI 层：ui_flow 159 条（真实点按钮、填表单、读 localStorage 的端到端用户路径；
+#    含自动结算开关 A-U01~A-U09、X 段 B-U01~B-U04、站位限制 C-U01~C-U03）
 node tools/ui_flow_check.js
 
-# ③ 规则引擎层：54 条（纯 Node，零浏览器零服务器；位置记法契约 v4 断言 P-01~P-12）
+# ③ 规则引擎层：engine 57 条（纯 Node，零浏览器零服务器；位置记法契约 v4 断言 P-01~P-12、同名与换装同名 V-07a~c）
 node tools/engine_check.js
 
-# ④ 存储层等价性：94 条（需本机 MySQL 127.0.0.1:3306 / root / 空密码 / 库 lycee_test；**只在动 server/store* 时跑**）
+# ④ AST 守门层：ast_check 434 条（纯 Node + php CLI，零服务器；AST v1 定档与守门断言，docs/29）
+#    暂不并入 collab verify
+node tools/ast_check.js
+
+# ⑤ 存储层等价性：94 条（需本机 MySQL 127.0.0.1:3306 / root / 空密码 / 库 lycee_test；**只在动 server/store* 时跑**）
 php tools/store_conformance.php
 ```
 
-后两者依赖 jsdom 的只有 ②；`e2e_check.js` / `ui_flow_check.js` 会读 `LYCEE_JSDOM` 环境变量定位 jsdom 路径（默认临时安装目录）。
+依赖 jsdom 的只有 ②；`e2e_check.js` / `ui_flow_check.js` 会读 `LYCEE_JSDOM` 环境变量定位 jsdom 路径（默认临时安装目录）。
+③ / ④ 是纯 Node（④ 另需 `php` CLI），都不进浏览器。
 产物：`tools/e2e_last_run.log` + `tools/e2e_last_report.json`、`tools/ui_flow_report.json`。
-一键：`node tools/collab.js verify`（快检：语法 + engine）/ `verify --full`（加 ui_flow + e2e，需 8642 在跑）。
+一键：`node tools/collab.js verify`（快检：语法 + engine）/ `verify --full`（加 ui_flow + e2e，需 8642 在跑；不含 ast_check）。
 
-**断言数说明**：四个脚本的条数是**运行时动态统计**（由脚本自身遍历/用例表算出），不是写死在脚本里的固有属性；
+**断言数说明**：各脚本的条数是**运行时动态统计**（由脚本自身遍历/用例表算出），不是写死在脚本里的固有属性；
 因此文档里写的数字是**某次实测快照**，改动脚本后以实际运行输出为准（`AGENTS.md §3` 是基线真源）。
 已知偶发：`e2e B-05b`（观战隔离）约 1/5 概率假红，**复跑即绿**，不要为它改产品代码。
 
@@ -140,6 +162,7 @@ php tools/store_conformance.php
 localStorage 持久化、建房密码、观战只读等真实操作路径。
 v0.5 的 3 个缺陷（保存无回执 / 建房密码失效 / 带密码建房后房主自己被拒）正是由它发现的。
 `engine_check.js` 则把规则引擎的坐标/记法语义钉成纯函数断言，不依赖浏览器与服务器。
+`ast_check.js` 把 AST v1 的定档与守门断言钉成纯 Node + `php -r` 的子进程检查，同样零浏览器零服务器。
 
 ## 一分钟上手
 
@@ -162,10 +185,12 @@ php -S 127.0.0.1:8642 server/router.php   # 必须走 router.php
 web/          前端 (index.html / app.js / style.css / detail.js / rules.js / extras.js / gallery.js / cards.json / icons/ / cards/本地兜底图)
               engine/ 子目录 = v3.0 规则引擎四模块 (geom / effects / snapshot / validate.js) + rules.js 按卡解释
 server/       api.php (房间制状态同步) / router.php (唯一门禁) / store.php (JsonFileStore + MysqlStore 双后端) / config.php
+              rules/ 子目录 = v4.0 自动结算 (ast.php AST v1 解释器 / effects.php 效果白名单)
               房间状态默认 = JSON 文件 + flock；账号与卡组库可切 MySQL（LYCEE_STORE_BACKEND=mysql）
 data/         carddb.json (Unity侧) / spider_cards.json (爬虫侧) / cdn_missing.json
+              ast_rules.json (AST v1 规则表) / card_poslimit.json (站位限制点阵) / effects_survey.json (全卡池普查)
 tools/        etl_spider.py / merge_cards.py / export_images.py / check_cdn.py / verify_cdn_all.py
-              collab.js (WB×CB 协作 CLI) / engine_check.js / ui_flow_check.js / e2e_check.js / store_conformance.php
+              collab.js (WB×CB 协作 CLI) / engine_check.js / ui_flow_check.js / e2e_check.js / ast_check.js / store_conformance.php
 docs/         本文档中心
 .collab/      双端协作信箱（看板 STATE.md / 任务卡 tasks/ / 交接单 outbox/）
 ```
@@ -178,4 +203,7 @@ docs/         本文档中心
 - 卡图 CDN：`https://moetcg-card.hkg.bcebos.com/lycee-img/{ch|ev|it|ar}_{编号数字}{后缀字母大写}_l.jpg`
   - 例：`CH-5629B` → `ch_5629B_l.jpg`；`EV-0639` → `ev_0639_l.jpg`
 - 原版**没有规则引擎**，纯手动桌面（TTS 式）→ 规则引擎是本项目的差异化方向
+  - v3.0 起引擎为**只读解释器**；**v4.0 起默认开启自动结算**（`AGENTS.md §0`），
+    但自动结算只做抽 / 弃 / 横置 / 唤醒 / 登场 / 进墓这类能一眼定死的效果，
+    战斗数学（AP/DP 比较、ダメージ）与目标选择类效果**仍不执行**，涉及延后时点的一律降级为「提示原文、不执行」
 - 原版 DeckContent 结构：`{DeckName, CardAssetIDs[], Sleeve, Playmat}`（localStorage 兼容）
