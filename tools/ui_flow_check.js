@@ -789,13 +789,19 @@ function tapOps(w) {
     await u.w.LyceeApp.op({ op: 'draw', n: 2 });
     await sleep(150);
 
-    // S-U05 拖拽落到格位 → 发出含 slot 的 move
+    /* S-U05 拖拽落到格位 → 发出含 slot 的 move
+       ⚠️ v4.0 第三期（docs/31 §1 #3）：自动结算开着时「手牌 → 自己格位」已经是 **declare{slot}**，
+       move 只剩**手动桌面**这条路。本条守的正是那条老路（关掉开关后落格仍发 move），
+       所以先把开关关掉 —— 测完立刻开回来：后面的 L-U55 依赖「进这一段时是开的，点一次变关」这个初态。
+       断言文本与本条要证明的东西一个字没改（拖拽到格位 → 含 slot 的 move）。 */
+    click(u.w, '#btnAutoResolve'); await sleep(140);
     sent.length = 0;
     const [hx, hy] = centerOf('1', 'H');
     await dragCardTo(u.w, u.w.document.querySelector('#table .zone[data-zone="hand"][data-seat="1"] .cardimg'), hx, hy);
     const mv1 = sent.filter(o => o.op === 'move' && o.zone === 'field').pop();
     chk('S-U05', '拖拽落到格位 → 发出含 slot 的 move', `move 带 slot='H' 且 dstSeat='1'`,
       JSON.stringify(sent), !!mv1 && mv1.slot === 'H' && mv1.dstSeat === '1' && Array.isArray(mv1.ids) && mv1.ids.length === 1);
+    click(u.w, '#btnAutoResolve'); await sleep(140);   // 复原「默认开」：L-U55 进来时必须是开的
 
     // S-U06 拖拽落到场地容器空白 → 发出不含 slot 的 move（服务端自动补空）
     // 为什么不再写死 (30,480)：v1.0 改成点对称布局后 1P 场地挪到 [440,470,720,420]，
@@ -3292,6 +3298,229 @@ function tapOps(w) {
     n3.dom.window.close();
     n5.dom.window.close();
     n8.dom.window.close();
+  }
+
+  /* ─────── O. 第三期落点手势（docs/31 §1 #2~#4 / §2.2 / §2.4；任务卡 T-031）───────
+   * B-U01 拖手牌到**格位** = {op:'declare', ids:[i], slot:'G'}（自动结算开，不再走 move）
+   * B-U02 角色 + 道具**一次提交**：ids 顺序 [角色, 道具]，全程只有一条 declare
+   * B-U03 needsCost=false（免费卡）：不给「支付费用」入口，拖卡到它的槽是**新宣言**而不是 payCost
+   * B-U04 任一条未付清 → #btnChainResolve 禁用 + 写明原因，点它不发 resolve
+   *
+   * 状态一律走真实 op（同 A 段口径）：往内部 S 里塞假 chain 只能证明「渲染函数能画一个对象」，
+   * 证明不了「服务端吐出来的 chain 能画出来」。 */
+  section('O. 第三期落点手势（slot / 多张 declare / needsCost）');
+  {
+    /* 建房 + boot + 接管座位：四条用例各占一间房（chain 是共用的一条串，串味就测不清） */
+    const mkDesk = async (label) => {
+      const rm = await (await fetch(API + '?act=create', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ player: label, name: 'QA-' + label, pass: '' }),
+      })).json();
+      roomsCreated[rm.room] = true;
+      const n = await boot({});
+      stubTableRect(n.w);
+      n.w.eval(`me = {seat:'1', token:'${rm.token}', room:'${rm.room}', pass:''}; $("#lobby").hidden=true; $("#tableScreen").hidden=false; startPolling();`);
+      await sleep(1050);
+      return { rm, n, w: n.w, sent: tapOps(n.w) };
+    };
+    // jsdom 无布局：格位中心按 slotRect() 手算（#table rect 已打桩成 1600×900 ⇒ scale=1）
+    const slotCenter = (w, seat, slot) => {
+      const r = w.eval(`slotRect('${seat}','${slot}')`);
+      return [r[0] + r[2] / 2, r[1] + r[3] / 2];
+    };
+    // 宣言区第 k 条槽中心（ZR['1'].decl = [330,470,650,170]，槽从 top:18 起、固定 130 宽）
+    const declSlotXY = k => [330 + 130 * (k - 1) + 65, 470 + 18 + (170 - 18) / 2];
+    const handImgAt = (w, id) => w.document.querySelector(
+      `#table .zone[data-zone="hand"][data-seat="1"] .cardimg[data-cardid="${id}"]`);
+    const modalShown = w => (w.document.querySelector('#modal') || {}).hidden === false;
+    const barOf = w => w.document.querySelector('#table .zone.decl-zone[data-seat="1"] .decl-chain-bar');
+
+    /* ── B-U01 带 slot 的 declare wire ──
+       契约（docs/31 §1 #3）：自动结算开着时「手牌 → 自己格位」= declare{ids, slot}，
+       slot 在 declare 时就写进 dst（结算时照着送），**不再走 move**。
+       为什么必须钉住它：走 move 的话卡直接落场，链上根本没有这条宣言，对手无从对应 ——
+       自动结算整条链路从第一步就断了。 */
+    {
+      const d1 = await mkDesk('UI三期槽位');
+      const w1 = d1.w, sent1 = d1.sent;
+      await w1.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0002', 'CH-0003'] });   // 两张都是角色、都不含 IT
+      await w1.LyceeApp.op({ op: 'draw', n: 2 });
+      await sleep(240);
+      const st1 = w1.LyceeApp.getState().zones['1'];
+      const id1 = (st1.hand.find(c => c.c === 'CH-0003') || {}).i;
+      const [gx1, gy1] = slotCenter(w1, '1', 'G');
+      sent1.length = 0;
+      const el1 = handImgAt(w1, id1);
+      if (el1) await dragCardTo(w1, el1, gx1, gy1);
+      await sleep(450);
+      const dec1 = sent1.filter(o => o.op === 'declare').pop();
+      const mv1 = sent1.filter(o => o.op === 'move');
+      const ch1 = (w1.LyceeApp.getState() || {}).chain || null;
+      const it1 = ((ch1 || {}).items || [])[0] || null;
+      const declHas1 = ((w1.LyceeApp.getState().zones['1'] || {}).decl || []).some(c => c && c.i === id1);
+      chk('B-U01', '自动结算开：拖手牌到**格位** → wire 发 {op:"declare", ids:[该卡], slot:"G"}（不再走 move），chain 的 dst.slot 就是 G',
+        '拖 CH-0003 到自己的 G 格：wire 里出现且仅出现 1 条 {op:"declare", ids:[该卡实例], slot:"G"}，'
+        + '0 条 move→field；返回的 state 里 chain.items[0].dst = {zone:"field", slot:"G"}，且卡已进 zones.decl（dq=1）',
+        `拖拽=${!!el1} 落点=(${gx1},${gy1})；wire=${JSON.stringify(sent1.map(o => o.op))}；`
+        + `declare=${JSON.stringify(dec1 || null)}；`
+        + `move 次数=${mv1.length}；chain=${JSON.stringify(it1 ? { seq: it1.seq, dst: it1.dst } : null)}；进宣言区=${declHas1}`,
+        !!el1 && !!dec1 && JSON.stringify(dec1.ids) === JSON.stringify([id1]) && dec1.slot === 'G'
+        && mv1.length === 0 && !!it1 && it1.dst && it1.dst.zone === 'field' && it1.dst.slot === 'G'
+        && declHas1,
+        '落格意图只能由玩家表达（AGENTS §0 不替玩家猜格位）：拖到哪一格，declare 就该带着哪一格。'
+        + '走 move 的话卡会直接落场、链上不留宣言 —— 对手无从对应，结算顺序也无从谈起');
+      await sleep(60);
+      d1.n.dom.window.close();
+    }
+
+    /* ── B-U02 多张 declare 的 ids 顺序（角色先、道具后；一条 wire）──
+       契约（docs/31 §2.2）：一次宣言 = 一条 item，ids[0] 必须是角色，ids[1..] 只能是道具；
+       服务端结算时「角色先落格、道具再挂」。所以前端交出去的**顺序**就是契约本身。 */
+    {
+      const d2 = await mkDesk('UI三期多张');
+      const w2b = d2.w, sent2b = d2.sent;
+      await w2b.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0003', 'IT-0191'] });
+      await w2b.LyceeApp.op({ op: 'draw', n: 2 });
+      await sleep(240);
+      const st2b = w2b.LyceeApp.getState().zones['1'];
+      const idC2 = (st2b.hand.find(c => c.c === 'CH-0003') || {}).i;
+      const idI2 = (st2b.hand.find(c => c.c === 'IT-0191') || {}).i;
+      const [gx2, gy2] = slotCenter(w2b, '1', 'G');
+      sent2b.length = 0;
+      const elC2 = handImgAt(w2b, idC2);
+      if (elC2) await dragCardTo(w2b, elC2, gx2, gy2);
+      await sleep(200);
+      const pickOpen2 = modalShown(w2b);
+      const hint2 = String(((w2b.document.querySelector('#modalBox .hint') || {}).textContent) || '');
+      const picks2 = Array.from(w2b.document.querySelectorAll('#modalBox .peekcard'));
+      if (picks2[0]) picks2[0].dispatchEvent(new w2b.MouseEvent('click', { bubbles: true, cancelable: true, view: w2b }));
+      const go2 = w2b.document.querySelector('#declItemGo');
+      if (go2) go2.dispatchEvent(new w2b.MouseEvent('click', { bubbles: true, cancelable: true, view: w2b }));
+      await sleep(600);
+      const decs2 = sent2b.filter(o => o.op === 'declare');
+      const dec2 = decs2[0] || null;
+      const ch2 = (w2b.LyceeApp.getState() || {}).chain || null;
+      const items2 = (ch2 && Array.isArray(ch2.items)) ? ch2.items : [];
+      const cards2 = (items2[0] && Array.isArray(items2[0].cards)) ? items2[0].cards.map(m => m.i) : [];
+      chk('B-U02', '角色 + 道具随一次宣言提交：wire 恰 1 条 declare，ids 顺序 = [角色, 道具]，chain 里同属一条 item',
+        '拖 CH-0003 到 G → 弹「要不要带上道具」的选择器（.peekcard 列出自己手牌里的 IT，hint 含「道具会随这次宣言挂到该角色」）；'
+        + '选中 IT-0191 后点「确认宣言」→ wire 里**只有 1 条** declare，ids 恰为 [CH-0003 的实例, IT-0191 的实例]（角色在前）；'
+        + 'state.chain.items 长度 1，items[0].cards 的 i 顺序同上（一条 item，不拆两条）',
+        `选择器=${pickOpen2} hint=${JSON.stringify(hint2.slice(0, 40))} IT 候选=${picks2.length}；`
+        + `declare 次数=${decs2.length} ids=${JSON.stringify(dec2 ? dec2.ids : null)} slot=${JSON.stringify(dec2 ? dec2.slot : null)}；`
+        + `chain.items=${items2.length} cards=${JSON.stringify(cards2)}`,
+        pickOpen2 && /道具会随这次宣言挂到该角色/.test(hint2) && picks2.length >= 1
+        && decs2.length === 1 && !!dec2 && JSON.stringify(dec2.ids) === JSON.stringify([idC2, idI2])
+        && dec2.slot === 'G' && items2.length === 1
+        && JSON.stringify(cards2) === JSON.stringify([idC2, idI2]),
+        '「角色 + 它的道具」在规则上是一次宣言（逆序结算以宣言为单位，1092-1099）：拆成两条 declare，'
+        + '先结算的那条就找不到宿主，道具只能留在宣言区。ids 的顺序同样是契约 —— ids[0] 必须是角色，'
+        + '服务端据此判「同批只能挂角色」，顺序反了整条会被拒');
+      await sleep(60);
+      d2.n.dom.window.close();
+    }
+
+    /* ── B-U03 needsCost=false 不显示付费（免费卡当场即付清）──
+       CH-0001 的卡库 cost 为空 ⇒ 服务端 declare 时 needsCost=false、paid=true。
+       这种条目不该出现「支付费用」按钮，也不该被当成「可付费的槽」把拖进来的手牌吃掉 ——
+       拖到它的槽上必须是**新宣言**（后端 payCost 也会拒，前端先拦一道免得白点）。 */
+    {
+      const d3 = await mkDesk('UI三期免费');
+      const w3b = d3.w, sent3b = d3.sent;
+      await w3b.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0001', 'CH-0003'] });
+      await w3b.LyceeApp.op({ op: 'draw', n: 2 });
+      await sleep(240);
+      const st3b = w3b.LyceeApp.getState().zones['1'];
+      const idFree3 = (st3b.hand.find(c => c.c === 'CH-0001') || {}).i;
+      const idPaid3 = (st3b.hand.find(c => c.c === 'CH-0003') || {}).i;
+      const [gx3, gy3] = slotCenter(w3b, '1', 'G');
+      sent3b.length = 0;
+      const elFree3 = handImgAt(w3b, idFree3);
+      if (elFree3) await dragCardTo(w3b, elFree3, gx3, gy3);
+      await sleep(550);
+      const ch3b = (w3b.LyceeApp.getState() || {}).chain || null;
+      const it3 = ((ch3b || {}).items || [])[0] || null;
+      const payBtn3 = w3b.document.querySelector('#btnPayCost');
+      const barTxt3 = String(((barOf(w3b) || {}).textContent) || '');
+      // 再把一张**要钱**的角色拖到这条免费宣言的槽上 → 不许变成 payCost（免费条目没有账要付）
+      sent3b.length = 0;
+      const [dx3, dy3] = declSlotXY(1);
+      const elPaid3 = handImgAt(w3b, idPaid3);
+      if (elPaid3) await dragCardTo(w3b, elPaid3, dx3, dy3);
+      await sleep(400);
+      const pay3 = sent3b.filter(o => o.op === 'payCost');
+      const dec3b = sent3b.filter(o => o.op === 'declare').pop();
+      chk('B-U03', 'needsCost=false（卡库 cost 为空）的宣言：不显示「支付费用」，拖卡到它的槽 = 新宣言，绝不会发 payCost',
+        'CH-0001 宣言后 chain.items[0].needsCost===false 且 paid===true；提示条里**没有** #btnPayCost、文本不含「支付费用」；'
+        + '再把 CH-0003 拖到第 1 条槽 → wire 出现 {op:"declare"}、0 条 payCost',
+        `needsCost=${JSON.stringify(it3 ? it3.needsCost : null)} paid=${JSON.stringify(it3 ? it3.paid : null)}；`
+        + `#btnPayCost=${payBtn3 ? '有（错）' : '无'} 提示条文本=${JSON.stringify(barTxt3.slice(0, 60))}；`
+        + `拖到槽后 wire=${JSON.stringify(sent3b.map(o => o.op))} declare=${JSON.stringify(dec3b ? dec3b.ids : null)}`,
+        !!it3 && it3.needsCost === false && it3.paid === true && !payBtn3
+        && barTxt3.indexOf('支付费用') < 0 && pay3.length === 0 && !!dec3b
+        && JSON.stringify(dec3b.ids) === JSON.stringify([idPaid3]),
+        '免费卡「当场即付清」是服务端的判据（docs/31 §2.4），前端若照着 paid!==true 与否反着写，'
+        + '玩家会对着一条本来就不用付钱的宣言反复找「支付费用」；更糟的是把拖进来的手牌当费用吃掉 —— '
+        + '那张卡会进墓地，而链上根本没有它对应得上的账');
+      await sleep(60);
+      d3.n.dom.window.close();
+    }
+
+    /* ── B-U04 未付清时结算按钮禁用 ──
+       契约（docs/31 §2.4）：所有条目 paid===true 才允许 resolve。前端不等后端拒绝 ——
+       按钮先置灰并写明「还有宣言没付清费用」，点它也不该发出任何 resolve。
+       造窗口的办法同 A-U04：对方（非链主）pass 才把链推进 resolve 窗口，优先权回到链主 1P。 */
+    {
+      const d4 = await mkDesk('UI三期未付清');
+      const rm4 = d4.rm, w4 = d4.w, sent4 = d4.sent;
+      const join4 = await (await fetch(API + '?act=join', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ player: 'UI三期未付清b', room: rm4.room, pass: '' }),
+      })).json();
+      const apiOp4 = (token, ops) => fetch(API + '?act=op', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ room: rm4.room, pass: '', token, ops }),
+      }).then(r => r.json());
+      await w4.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0003', 'CH-0002'] });
+      await w4.LyceeApp.op({ op: 'draw', n: 2 });
+      await sleep(240);
+      const st4 = w4.LyceeApp.getState().zones['1'];
+      const id4 = (st4.hand.find(c => c.c === 'CH-0003') || {}).i;   // 要钱的角色（cost 2）
+      const [gx4, gy4] = slotCenter(w4, '1', 'G');
+      sent4.length = 0;
+      const el4 = handImgAt(w4, id4);
+      if (el4) await dragCardTo(w4, el4, gx4, gy4);
+      await sleep(600);
+      const ch4a = (w4.LyceeApp.getState() || {}).chain || null;
+      const own4 = ((ch4a || {}).items || []).find(it => it && it.seat === '1') || null;
+      const pass4 = own4 ? await apiOp4(join4.token, [{ op: 'pass' }]) : null;
+      const passErr4 = String((pass4 && pass4.err) || '');
+      await sleep(1300);                                  // 等 700ms 轮询把 resolve 窗口拉回来
+      const ch4b = (w4.LyceeApp.getState() || {}).chain || null;
+      const rb4 = w4.document.querySelector('#btnChainResolve');
+      const barTxt4 = String(((barOf(w4) || {}).textContent) || '');
+      sent4.length = 0;
+      if (rb4) rb4.dispatchEvent(new w4.MouseEvent('click', { bubbles: true, cancelable: true, view: w4 }));
+      await sleep(650);
+      const res4 = sent4.filter(o => o.op === 'resolve');
+      chk('B-U04', '任一条未付清费用 → #btnChainResolve 禁用并写明原因，点它不发 resolve',
+        'CH-0003（cost 非空）宣言后 paid=false；对方 pass 进 resolve 窗口（priority=1）→ '
+        + '#btnChainResolve 存在但 disabled===true、title 含「还有宣言没付清费用」，提示条文本也说明差多少；'
+        + '派发一次 click → wire 里 0 条 {op:"resolve"}',
+        `chain 初态=${JSON.stringify(ch4a ? { window: ch4a.window, n: (ch4a.items || []).length } : null)}；`
+        + `自己那条 paid=${JSON.stringify(own4 ? own4.paid : null)} needsCost=${JSON.stringify(own4 ? own4.needsCost : null)}；`
+        + `2P pass 拒绝=${JSON.stringify(passErr4)}；结算窗口=${JSON.stringify(ch4b ? { window: ch4b.window, priority: ch4b.priority } : null)}；`
+        + `按钮=${!!rb4} disabled=${rb4 ? rb4.disabled : '-'} title=${JSON.stringify(rb4 ? rb4.title : '')}；`
+        + `提示条=${JSON.stringify(barTxt4.slice(0, 50))}；wire=${JSON.stringify(sent4.map(o => o.op))}`,
+        !!own4 && own4.paid === false && own4.needsCost === true
+        && !!ch4b && ch4b.window === 'resolve' && ch4b.priority === '1'
+        && !!rb4 && rb4.disabled === true && /还有宣言没付清费用/.test(String(rb4.title || ''))
+        && /没付清费用/.test(barTxt4) && res4.length === 0,
+        '费用是「能不能结算」的前置（docs/31 §2.4），服务端已经会拒；但让玩家点一下再收一条拒绝提示，'
+        + '等于把规则教给玩家之前先罚他一次。按钮置灰 + 写明差什么，玩家才知道该去点「支付费用」');
+      await sleep(60);
+      d4.n.dom.window.close();
+    }
   }
 
   /* ─────── L. 汇总 ─────── */
