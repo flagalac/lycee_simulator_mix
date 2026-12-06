@@ -91,6 +91,7 @@ const costNorm = s => (s||'').replace(/[雪月花宙日星]/g, ch => COST_JP[ch]
 const ATTRC = {Star:'#8f8f9c',Snow:'#5aa7e8',Moon:'#e8c84e',Flower:'#e86a9a',Sky:'#7ecbe0',Sun:'#e8793f'};
 
 let CARDS = {};                       // cid -> {n,t,a,ex,k}
+let POSLIMIT = null;                  // cid -> "RRR/wRw"（docs/32 §2.1；null = 数据未加载 ⇒ 全部放行）
 let me = { seat:'s', token:'', room:'', pass:'' };
 let S = null;                         // latest state
 let polling = null;
@@ -138,6 +139,16 @@ async function loadCards() {
   // 规则引擎的同名/换装判定与主界面共用同一份卡池，避免两处各读一次产生漂移
   if (window.LyceeEngine && window.LyceeEngine.validate && window.LyceeEngine.validate.setCards) {
     window.LyceeEngine.validate.setCards(CARDS);
+  }
+  // docs/32 §2.1：站位限制点阵走公开接口（data/ 不在 /web/ 门禁内，不能开静态目录）。
+  // 软辅助：拉取失败 / 响应无数据 ⇒ POSLIMIT=null，缺记录一律放行，绝不把正常操作变死键。
+  try {
+    const p = await (await fetch(API + '?act=poslimit')).json();
+    POSLIMIT = (p && p.poslimit && typeof p.poslimit === 'object' && !Array.isArray(p.poslimit))
+      ? p.poslimit : null;
+  } catch (e) {
+    POSLIMIT = null;
+    console.warn('站位限制数据未加载，已放行所有格位', e);
   }
 }
 const cname = cid => CARDS[cid]?.n ?? cid;
@@ -1649,50 +1660,74 @@ function zoneAt(x,y) {
   }
   return null;
 }
-// 登场前的同名拦截（规则 1406）。**只判「手牌 → 场地」**，且只拦 block 级：
+// 登场前的软辅助拦截：① 同名（规则 1406）② 站位（docs/32 §2.2）。**只判「手牌 → 场地」**：
 //   · 引擎的同名循环会把「被移动的那张卡自己」也算成「己方已有同名」——场内换位若走这里必被误伤，
-//     所以调用点一律带 `src==='hand'` / 卡来自手牌作前置条件。
-//   · 引擎是软辅助（docs/19 §3.4）：`window.LyceeEngine` / `S` / 快照任一不可用 ⇒ false 静默放行，
-//     绝不能因为引擎没加载就把正常操作变成死键。
-//   · 己方 6 格全占（没有空格可借）⇒ false：把「6 格已满」留给服务端照旧报，不抢它的错。
-//   · 提示文本直接用 reasons[].msg（引擎给的是干净中文），不在这里另写带规则行号的句子。
+//     所以调用点一律带 `src==='hand'` 作前置条件，函数内部也只认「卡确实在自己手牌里」。
+//   · 两段都是软辅助（docs/19 §3.4）：引擎 / S / POSLIMIT 任一不可用 ⇒ 静默放行，
+//     绝不能因为辅助数据没加载就把正常操作变成死键。
+//   · 站位只对角色生效，且只在调用点给了明确格位（slot）时判 —— 宣言区留白、对方场地不判。
+//   · 提示文本不带规则行号（AGENTS.md §4）。
 // 返回 true = 已在本地拦下（调用方不得再发 op）。
-function deployBlocked(ids) {
-  const eng = window.LyceeEngine;
-  if (!eng || !eng.validate || !eng.snapshot || !S || !S.zones) return false;
-  const seat = mySeat();
-  const zs = S.zones[seat];
+function deployBlocked(ids, slot) {
+  const zs = (S && S.zones) ? S.zones[mySeat()] : null;
   const hand = (zs && Array.isArray(zs.hand)) ? zs.hand : [];
   const list = Array.isArray(ids) ? ids : [];
-  const gk = (eng.geom && typeof eng.geom.key === 'function')
-    ? (s, sl) => eng.geom.key(s, sl)
-    : (s, sl) => s + '|' + sl;                      // geom 缺失时按契约拼格键 '1|G'
-  let snap = null;
+  // ① 同名：依赖引擎快照，任一环缺失整段降级，不影响后面的站位判定。
+  const eng = window.LyceeEngine;
+  if (eng && eng.validate && eng.snapshot) {
+    const seat = mySeat();
+    const gk = (eng.geom && typeof eng.geom.key === 'function')
+      ? (s, sl) => eng.geom.key(s, sl)
+      : (s, sl) => s + '|' + sl;                      // geom 缺失时按契约拼格键 '1|G'
+    let snap = null;
+    for (const id of list) {
+      const card = hand.find(h => h && h.i === id);
+      if (!card || !card.c || layerOf(card.c) !== 'char') continue;
+      if (!snap) {
+        snap = eng.snapshot.build(S, seat);
+        if (!snap || snap.ok !== true) break;         // 快照不可用 ⇒ 降级放行
+      }
+      // 同名是**全场**约束，与具体格位无关 —— 借己方第一个真正空白的格来问引擎就够
+      let key = null;
+      for (const sl of SLOTS) {
+        const k = gk(seat, sl);
+        const cell = k ? snap.cells[k] : null;
+        if (cell && cell.empty === true) { key = k; break; }
+      }
+      if (!key) break;                               // 6 格全满 ⇒ 交给服务端报
+      const v = eng.validate.canPlace(snap, key, 'char', card.c);
+      if (!v || v.ok) continue;                      // ok / warn 一律放行（引擎只拦 block）
+      const bad = (v.reasons || []).filter(r => r && r.code === 'SAME_NAME')[0];
+      if (!bad) continue;                            // 其它 block（格已占等）不在本地抢答
+      toast(bad.msg);
+      return true;
+    }
+  }
+  // ② 站位：与 tools/ai_opponent.js 的 allowedSlots() 同一判据，不依赖引擎。
+  if (!slot) return false;
   for (const id of list) {
-    let card = null;
-    for (const h of hand) if (h && h.i === id) { card = h; break; }
-    if (!card || !card.c) continue;                 // ids 里混进非手牌下标 ⇒ 跳过，不越权判定
-    if (layerOf(card.c) !== 'char') continue;       // 道具 / 场地卡 / 事件不受同名限制
-    if (!snap) {
-      snap = eng.snapshot.build(S, seat);
-      if (!snap || snap.ok !== true) return false;   // 快照不可用 ⇒ 降级放行
+    const card = hand.find(h => h && h.i === id);
+    if (!card || !card.c || layerOf(card.c) !== 'char') continue;
+    const allow = posAllowedSlots(card.c);
+    if (allow === null) continue;                   // 缺记录 / 格式非法 / 数据未加载 ⇒ 放行
+    if (allow.indexOf(slot) < 0) {
+      toast('这张卡不能登场到该格位');
+      return true;
     }
-    // 同名是**全场**约束，与具体格位无关 —— 借己方第一个真正空白的格来问引擎就够
-    let key = null;
-    for (const sl of SLOTS) {
-      const k = gk(seat, sl);
-      const cell = k ? snap.cells[k] : null;
-      if (cell && cell.empty === true) { key = k; break; }
-    }
-    if (!key) return false;                         // 6 格全满 ⇒ 交给服务端报
-    const v = eng.validate.canPlace(snap, key, 'char', card.c);
-    if (!v || v.ok) continue;                       // ok / warn 一律放行（引擎只拦 block）
-    const bad = (v.reasons || []).filter(r => r && r.code === 'SAME_NAME')[0];
-    if (!bad) continue;                             // 其它 block（格已占等）不在本地抢答
-    toast(bad.msg);
-    return true;
   }
   return false;
+}
+// docs/32 §2.2：点阵 "aaa/bbb" —— 前段 AF G/H/I、后段 DF J/K/L；R = 红点可登场、w = 白点不可。
+// 返回 null = 无有效记录（放行）；返回数组 = 允许集合（空数组 = 有记录但任何格都不能登场）。
+function posAllowedSlots(cid) {
+  if (!POSLIMIT || typeof POSLIMIT !== 'object') return null;
+  const v = POSLIMIT[cid];
+  if (typeof v !== 'string' || !/^[Rw]{3}\/[Rw]{3}$/.test(v)) return null;
+  const out = [];
+  for (let i = 0; i < SLOTS.length; i++) {
+    if (v[i < 3 ? i : i + 1] === 'R') out.push(SLOTS[i]);
+  }
+  return out;
 }
 // src = 拖拽**来源区**（'hand' / 'field' / 'tapped' / 'decl' / undefined=未知）。
 // 只有它能让落点分流知道「手牌 → 场上/墓地」要不要顺带补一张幻影，以及「手牌 → 宣言区槽」是不是付费。
@@ -1745,8 +1780,9 @@ function attachDrag(el, ids, fc, src) {
     // ② 三路分流，顺序不能颠倒：格位 ⊂ 场地容器矩形，先判格位才不会把落点退化成容器空白
     const hit = slotAt(st.x, st.y);
     if (hit) {
-      // 手牌 → 格位：先做同名拦截（只对手牌来源生效，场内换位不受影响）
-      if (d.src === 'hand' && deployBlocked(d.ids)) return;
+      // 手牌 → 格位：先做同名 + 站位拦截（只对手牌来源生效，场内换位不受影响）。
+      // 站位只判**自己的**格位：AF/DF 是相对自己场地的登场制限，拖到对方场地是搬运不是登场。
+      if (d.src === 'hand' && deployBlocked(d.ids, hit.seat === mySeat() ? hit.slot : undefined)) return;
       // v4.0 第三期（docs/31 §1 #3）：自动结算开着 + 手牌落到**自己的**格位 = **宣言**，
       // slot 在 declare 时就定死（结算时照着送），不再走 move —— move 只负责「已经在场上的卡换位」。
       // 只对「角色 / 场地」生效：道具的 dst 是 host（同批挂载或普通 move 装到场上角色），
@@ -1767,9 +1803,21 @@ function attachDrag(el, ids, fc, src) {
     let r;
     if (z.zone==='tapped') r = op({op:'move', ids:d.ids, zone:'tapped', dstSeat:z.seat});
     else if (z.zone==='field') {
-      // 容器空白 → 服务端自动补空；手牌来源要先过同名拦截，否则「拖到场地空白处」是条漏网入口
-      if (d.src === 'hand' && deployBlocked(d.ids)) return;
-      r = op({op:'move', ids:d.ids, zone:'field', dstSeat:z.seat});
+      // 容器空白 → 服务端自动补空；手牌来源要先过同名 / 站位拦截，否则「拖到场地空白处」是条漏网入口。
+      // docs/32 §2.3：有站位记录的角色必须显式挑一个允许且空着的格并带 slot 发 op，
+      // 不能再让服务端 firstEmptySlot 猜出非法格。对方场地 / 非手牌来源一字不改走旧路径。
+      let s0 = null, blocked0 = false;
+      if (d.src === 'hand' && z.seat === mySeat()) {
+        const lead0 = handCardsOf(d.ids)[0];
+        if (lead0) {
+          const pick0 = firstAllowedEmptySlotForMySeat(lead0.c, lead0.i, null);
+          if (pick0 === false) blocked0 = true;
+          else s0 = pick0;
+        }
+      }
+      if (blocked0) { toast('这张卡不能登场到该格位'); return; }
+      if (d.src === 'hand' && deployBlocked(d.ids, s0 || undefined)) return;
+      r = op({op:'move', ids:d.ids, zone:'field', dstSeat:z.seat, ...(s0?{slot:s0}:{})});
     }
     else r = op({op:'move', ids:d.ids, zone:z.zone, dstSeat:z.seat});
     // 手牌 → 墓地 = 「事件/弃牌落墓」，按契约也补一张幻影（其它组合一律不补：docs/17 §4.5 的 ⚠️）
@@ -1970,9 +2018,15 @@ function peekCardMenu(c, zone, from) {
     mk('→ 手牌', ()=>op({op:'move', ids:[c.i], zone:'hand'}));
     mk('→ 放回'+(from==='top'?'顶':'底'), ()=>op({op:'move', ids:[c.i], zone:'deck', where:from}));
     mk('→ 另一端', ()=>op({op:'move', ids:[c.i], zone:'deck', where:from==='top'?'bottom':'top'}));
-    // 落点改格位：空格由本地 state 现算，算不出来就不带 slot，交给服务端兜底
-    const s0 = firstEmptySlotForMySeat(layerOf(c.c));
-    mk('→ 场地（正面）', ()=>{ if (deployBlocked([c.i])) return; op({op:'move', ids:[c.i], zone:'field', f:true, ...(s0?{slot:s0}:{})}); });
+    // 落点改格位：空格由本地 state 现算，算不出来就不带 slot，交给服务端兜底。
+    // docs/32 §2.3：有站位记录且卡确实在手牌里时，改用允许集合里的第一个空格（非手牌的 peek 沿用旧值）。
+    const s0old = firstEmptySlotForMySeat(layerOf(c.c));
+    const s0 = firstAllowedEmptySlotForMySeat(c.c, c.i, s0old);
+    mk('→ 场地（正面）', ()=>{
+      if (s0 === false) { toast('这张卡不能登场到该格位'); return; }
+      if (deployBlocked([c.i], typeof s0 === 'string' ? s0 : undefined)) return;
+      op({op:'move', ids:[c.i], zone:'field', f:true, ...(typeof s0 === 'string' ? {slot:s0} : {})});
+    });
     mk('→ 墓地', ()=>op({op:'move', ids:[c.i], zone:'trash'}));
     mk('→ 除外', ()=>op({op:'move', ids:[c.i], zone:'exile'}));
   });
@@ -2008,6 +2062,26 @@ function firstEmptySlotForMySeat(layer) {
     if (layer === 'other') return s;
   }
   return null;   // 6 格全满 / 无可用格 → 调用方不带 slot，交由服务端 firstEmptySlot 兜底
+}
+// docs/32 §2.3：没有显式格位的入口（拖到场地容器空白 / peek「→ 场地」）不能让服务端
+// firstEmptySlot 猜出一个该角色根本不能登场的格。从允许集合里挑第一个还没角色的格并显式带 slot 发 op。
+// fallback = 调用方原本会用的落点（无站位数据时一字不改地沿用，保证既有路径零变化）。
+// 返回：格位字符串 / null（沿用 fallback）/ false（允许集合全被占 ⇒ 调用方拦下并提示）。
+function firstAllowedEmptySlotForMySeat(cid, i, fallback) {
+  const zs = S && S.zones ? S.zones[mySeat()] : null;
+  const hand = (zs && Array.isArray(zs.hand)) ? zs.hand : [];
+  const inHand = i == null ? true : hand.some(h => h && h.i === i);
+  const allow = posAllowedSlots(cid);
+  // 非手牌（peek 卡组顶 / 底）、非角色、或没有站位记录 ⇒ 沿用旧落点，不越权判定。
+  if (!inHand || layerOf(cid) !== 'char' || allow === null) return fallback;
+  const field = (zs && zs.field) || [];
+  const hasChar = new Set();
+  for (const c of field) {
+    if (!c.slot) continue;
+    if (c.layer === 'char' || !c.layer) hasChar.add(c.slot);
+  }
+  for (const s of allow) if (!hasChar.has(s)) return s;
+  return false;
 }
 // S3：空格位右键菜单 —— 「上角色 / 贴场地卡」，手牌里挑一张直接落格。
 // 手牌里某层没有卡时给「（手牌无）」而不是什么都不显示：否则玩家右键空格只见一个空菜单，会以为功能坏了。
@@ -2055,7 +2129,8 @@ function emptySlotMenu(p, slot) {
         dd.innerHTML = `<img src="${c.c?img(c.c):back}" onerror="this.src='${back}'"><div>${c.c?esc(cname(c.c)):'??'}</div>`;
         // 落点带 slot + dstSeat：服务端只按 slot 校验占用，不再走 x/y 吸附那套旧坐标兜底
         dd.onclick = () => {
-          if (deployBlocked([c.i])) return;   // 手牌 → 指定格：先做同名拦截，拦下就留在原地
+          // 手牌 → 指定格：先做同名 + 站位拦截（只判自己的格位），拦下就留在原地
+          if (deployBlocked([c.i], p === mySeat() ? slot : undefined)) return;
           closeModal();
           op({ op: 'move', ids: [c.i], zone: 'field', slot, dstSeat: p, f: true });
         };

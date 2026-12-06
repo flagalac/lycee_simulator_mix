@@ -83,6 +83,18 @@ async function boot(o) {
           return { ok: true, status: 200, json: async () => JSON.parse(CARDS_TXT), text: async () => CARDS_TXT };
         }
         if (/cards\.zh\.json$/.test(u)) return { ok: false, status: 404, json: async () => null, text: async () => '' };
+        // docs/32 §2.5：站位限制点阵默认 stub 成**空表** → 前端「缺记录一律放行」。
+        // 既有 156 条断言里大量把 CH-0003 拖到 G，而真实点阵 wRw/RwR 的 G 是白点，
+        // 不 stub 会把它们全打红；C 段用 o.poslimit 注入点阵测拦截，'real' 才走真实接口。
+        if (/[?&]act=poslimit(?:&|$)/.test(u)) {
+          if (o.poslimit === 'real') {
+            const rp = await nodeFetch(u);
+            return { ok: rp.ok, status: rp.status, json: () => rp.json(), text: () => rp.text() };
+          }
+          const map = (o.poslimit && typeof o.poslimit === 'object') ? o.poslimit : {};
+          const body = { ok: true, count: Object.keys(map).length, poslimit: map };
+          return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
+        }
         const r = await nodeFetch(u, init ? { method: init.method, headers: init.headers, body: init.body } : undefined);
         return { ok: r.ok, status: r.status, json: () => r.json(), text: () => r.text() };
       };
@@ -3311,13 +3323,13 @@ function tapOps(w) {
   section('O. 第三期落点手势（slot / 多张 declare / needsCost）');
   {
     /* 建房 + boot + 接管座位：四条用例各占一间房（chain 是共用的一条串，串味就测不清） */
-    const mkDesk = async (label) => {
+    const mkDesk = async (label, bootOpt) => {
       const rm = await (await fetch(API + '?act=create', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ player: label, name: 'QA-' + label, pass: '' }),
       })).json();
       roomsCreated[rm.room] = true;
-      const n = await boot({});
+      const n = await boot(bootOpt || {});
       stubTableRect(n.w);
       n.w.eval(`me = {seat:'1', token:'${rm.token}', room:'${rm.room}', pass:''}; $("#lobby").hidden=true; $("#tableScreen").hidden=false; startPolling();`);
       await sleep(1050);
@@ -3520,6 +3532,73 @@ function tapOps(w) {
         + '等于把规则教给玩家之前先罚他一次。按钮置灰 + 写明差什么，玩家才知道该去点「支付费用」');
       await sleep(60);
       d4.n.dom.window.close();
+    }
+
+    /* ─────── P. 第四期 P0：真人 UI 站位限制（docs/32 §2）───────
+     * C-U01 真实公开接口 / C-U02 AF 拦截 / C-U03 DF 放行 + 场内换位不误伤。
+     * ⚠️ 用 boot 注入点阵而非真实数据：真实表里 CH-0003 = "wRw/RwR"（G 是白点），
+     *    上面 B-U01/B-U02/B-U04 都把 CH-0003 拖到 G，真实表会把它们全打红。
+     *    默认 stub 返回空表 ⇒ 前端「缺记录一律放行」，既有 156 条断言零变化。 */
+    {
+      const plRaw = await (await fetch(API + '?act=poslimit')).json();
+      const plKeys = Object.keys(plRaw || {});
+      chk('C-U01', 'GET ?act=poslimit 返回公开站位限制点阵',
+        '合法 JSON、无 err、count>=9800，含 CH-0071="www/RRR" 与 CH-0003="wRw/RwR"；顶层不含房间 / token / 账号字段',
+        `ok=${JSON.stringify(plRaw && plRaw.ok)} err=${JSON.stringify(plRaw && plRaw.err)} count=${plRaw && plRaw.count}；`
+        + `CH-0071=${JSON.stringify(plRaw && plRaw.poslimit && plRaw.poslimit['CH-0071'])} CH-0003=${JSON.stringify(plRaw && plRaw.poslimit && plRaw.poslimit['CH-0003'])}；顶层键=${JSON.stringify(plKeys)}`,
+        !!plRaw && !plRaw.err && plRaw.count >= 9800
+        && !!plRaw.poslimit && plRaw.poslimit['CH-0071'] === 'www/RRR' && plRaw.poslimit['CH-0003'] === 'wRw/RwR'
+        && plKeys.indexOf('token') < 0 && plKeys.indexOf('rooms') < 0,
+        'data/ 不在 /web/ 门禁内，只能经 api.php 输出；这是纯公开数据，不需要入座');
+
+      const dc = await mkDesk('UI站位', { poslimit: { 'CH-0071': 'www/RRR', 'CH-0003': 'wRw/RwR' } });
+      const wc = dc.w, sentc = dc.sent;
+      const plLoaded = wc.eval('typeof POSLIMIT === "object" && POSLIMIT !== null && POSLIMIT["CH-0071"] === "www/RRR"');
+      await wc.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0071', 'CH-0003'] });
+      await wc.LyceeApp.op({ op: 'draw', n: 2 });
+      await sleep(280);
+      const handc = (wc.LyceeApp.getState().zones['1'] || {}).hand || [];
+      const idDF = (handc.find(c => c.c === 'CH-0071') || {}).i;
+      const toastc = () => String((wc.document.getElementById('lyceeToast') || {}).textContent || '');
+      const [gx, gy] = slotCenter(wc, '1', 'G');
+      const [jx, jy] = slotCenter(wc, '1', 'J');
+
+      /* C-U02：www/RRR（仅 DF）拖到 AF 的 G → 拦下 */
+      sentc.length = 0;
+      const elDF = handImgAt(wc, idDF);
+      if (elDF) await dragCardTo(wc, elDF, gx, gy);
+      await sleep(240);
+      const wireBad = sentc.filter(o => o.op === 'move' || o.op === 'declare');
+      const stillHand = (((wc.LyceeApp.getState().zones['1'] || {}).hand) || []).some(c => c && c.c === 'CH-0071');
+      chk('C-U02', '仅 DF 可登场的角色拖到 AF 格 → 前端拦下，wire 上无 move / declare，toast 说明原因',
+        '注入 CH-0071="www/RRR"；拖手牌里的 CH-0071 到自己 G 格：0 条 move / declare，toast 含「不能登场」，卡仍在手牌',
+        `点阵已加载=${plLoaded}；拖拽=${!!elDF}；wire=${JSON.stringify(sentc.map(o => o.op))}；toast=${JSON.stringify(toastc())}；手牌仍有 CH-0071=${stillHand}`,
+        plLoaded && !!elDF && wireBad.length === 0 && /不能登场/.test(toastc()) && stillHand,
+        'AF 三格全白点的角色不许落到前卫；提示不带规则行号（AGENTS.md §4）');
+
+      /* C-U03：关自动结算后拖到 DF 的 J 走 move（卡真落场），再从 field 拖到 G 验场内换位不误伤 */
+      click(wc, '#btnAutoResolve');
+      await sleep(160);
+      sentc.length = 0;
+      const elDF2 = handImgAt(wc, idDF);
+      if (elDF2) await dragCardTo(wc, elDF2, jx, jy);
+      await sleep(420);
+      const wireGood = sentc.filter(o => o.op === 'move');
+      const wireSlot = (wireGood[0] || {}).slot || '';
+      const fieldEl = wc.document.querySelector(`#table .zone[data-zone="field"][data-seat="1"] .cardimg[data-cardid="${idDF}"]`);
+      sentc.length = 0;
+      if (fieldEl) await dragCardTo(wc, fieldEl, gx, gy);
+      await sleep(240);
+      const wireMove = sentc.filter(o => o.op === 'move');
+      chk('C-U03', '同一张卡拖到 DF 格正常发 op；场内换位不受点阵影响',
+        'CH-0071 拖到 J（DF）：wire 出现 move 且带 slot="J"；把已在场上的卡从 J 拖到 G：仍发出 move，不被站位拦截',
+        `DF 拖拽=${!!elDF2}；DF wire=${JSON.stringify(wireGood.map(o => ({ op: o.op, slot: o.slot })))}；`
+        + `场内卡=${!!fieldEl}；换位 wire=${JSON.stringify(wireMove.map(o => ({ op: o.op, slot: o.slot })))}`,
+        !!elDF2 && wireGood.length >= 1 && wireSlot === 'J' && !!fieldEl && wireMove.length >= 1,
+        'docs/32 §2.2：站位只对「手牌 → 场地」生效，场内换位不误伤（与同名拦截同一条纪律）');
+
+      await sleep(60);
+      dc.n.dom.window.close();
     }
   }
 

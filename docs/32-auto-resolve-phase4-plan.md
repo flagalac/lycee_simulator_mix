@@ -72,17 +72,37 @@ GET /server/api.php?act=poslimit
 
 ---
 
-## 4. 出口
+## 4. 出口（P0 已实测达标）
 
 ```bash
 node tools/collab.js verify --full
-# 目标：20 js · engine 57/57 · ui_flow 159/159 · e2e 244/244（以实测为准）
+# 实测：20 js · engine 57/57 · ui_flow 159/159 · e2e 244/244（143.4s）
+node tools/ast_check.js   # 434/434
 ```
 
-P0 完成后同步 `AGENTS.md §3` 与 `.collab/STATE.md` 的 ui_flow 条数（156→159），提交前缀 `[wb]`。
+P0 已同步 `AGENTS.md §2`（act 清单补 `poslimit`）/ `§3`（156→159）与 `.collab/STATE.md`，提交前缀 `[wb]`。
 
 ## 5. 执行纪律
 
 - 按 `AGENTS.md §6` 拆域；共享 git index，只 `git add <明确路径>`，commit 前 `git status --porcelain`。
 - `phase3-ai2` 刚因 DEEPSEEK4.1flash 429 失败（00:26:45 重置）；本轮先由主控本地实施 P0。若再派代理，按 429 提示切默认模型；失败即本地接管，不留半成品 WIP。
 - 每完成一项：跑全量、改基线、写日志、提交；未完成项照实列在下一轮计划里，不冒充已交付。
+
+## 6. P0 收口记录（2026-12-06）
+
+| 域 | 文件 | 落地 |
+|---|---|---|
+| A | `server/api.php` | `act=poslimit`：`lycee_json()` 输出 9827 条、`Cache-Control: public, max-age=3600`、数据不可用 503+JSON；**不改 `router.php` 白名单** |
+| B | `web/app.js` | `POSLIMIT` + `posAllowedSlots()` + `deployBlocked(ids, slot?)` + `firstAllowedEmptySlotForMySeat()`；4 个入口显式带 slot |
+| D | `tools/ui_flow_check.js` | `boot()` 的 poslimit stub + `mkDesk(label, bootOpt)` + `C-U01~C-U03` |
+
+**实现期发现的契约外冲突**：`CH-0003` 点阵 `wRw/RwR`（G 白点），而 `B-U01/B-U02/B-U04` 全把 `CH-0003` 拖到 G。
+真实点阵一旦加载，三条断言必红。解法不是改测试卡、也不是给产品代码开后门，而是 `boot()` 的 fetch stub 把 `act=poslimit` 默认返回**空表**（`{}`）→ 前端「缺记录一律放行」；C 段用 `o.poslimit` 注入点阵测拦截，`'real'` 才走真实接口。既有 156 条零改动。
+
+**两条实现口径补充**（冻结契约未写、开工后定案）：
+
+1. 站位只判**自己的**格位：AF/DF 是相对自己场地的登场制限，拖到对方场地是搬运不是登场。
+2. `firstAllowedEmptySlotForMySeat(cid, i, fallback)` 带 `fallback`：无站位数据 / 非手牌（peek 卡组顶底）/ 非角色时**一字不改**沿用旧落点，只有「手牌角色且有点阵记录」才显式带 slot。避免把道具 / 场地卡的旧路径也改掉。
+3. `deployBlocked` 拆成两段：同名依赖引擎快照、站位只依赖 `POSLIMIT`。引擎不在场时同名整段降级，站位仍能拦 —— 不能让「引擎没加载」把站位也一并吞掉。
+
+**P0-b 待办**：服务端权威校验仍未做（本期按 §2.4 明确不做）。绕过前端直发 `move/declare` 仍能落到非法格；下一轮改 `fieldPlacement()` 共用实现，不另写一份。

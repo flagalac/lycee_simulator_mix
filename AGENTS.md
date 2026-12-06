@@ -37,7 +37,7 @@ php -S 127.0.0.1:8642 server/router.php      # 入口 http://127.0.0.1:8642/web/
 
 **三个绝不能忘的约定**
 
-1. `act` 参数必须走 **query**，不能放 body（`act=list/create/join/state/op/leave`，注意参数名是 `act`）
+1. `act` 参数必须走 **query**，不能放 body（`act=list/create/join/state/op/leave/poslimit`，注意参数名是 `act`）
 2. 成功响应判「**无 `err`**」，不要用 `!j.ok` —— `act=op` / `act=state` 成功时返回裸 state，没有 `ok` 字段。用 `!j.ok` 会让桌面永不渲染
 3. 私密区 = `PRIVATE_ZONES = ['deck','hand']`（v1.0 起已移除 `side`，以 `server/api.php:31` 为准）；`field`（盖伏除外）/`trash`/`exile`/`decl` 是公开区。
    隐藏发生在**服务端序列化层** `sanitize()` —— 前端拿不到数据就没有秘密
@@ -46,7 +46,7 @@ php -S 127.0.0.1:8642 server/router.php      # 入口 http://127.0.0.1:8642/web/
 
 ```bash
 node tools/engine_check.js      # 57 条（P-01~P-12 位置记法 · 契约 v4 / V-07a~c 同名与换装同名），纯 Node，零浏览器零服务器
-node tools/ui_flow_check.js     # 156 条，需要 8642 在跑（S-U07/U08 同名登场拦截；S-U09 墓地单击直达；L-U55 事件卡二选一=手动模式；A-U01~A-U09 自动结算开关/窗口/declare 拖拽/付费手势/链卡隔离旧菜单；B-U01~B-U04 格位 declare/多张 declare/needsCost 付费提示）
+node tools/ui_flow_check.js     # 159 条，需要 8642 在跑（S-U07/U08 同名登场拦截；S-U09 墓地单击直达；L-U55 事件卡二选一=手动模式；A-U01~A-U09 自动结算开关/窗口/declare 拖拽/付费手势/链卡隔离旧菜单；B-U01~B-U04 格位 declare/多张 declare/needsCost 付费提示；C-U01~C-U03 站位限制公开接口/AF 拦截/DF 放行）
 node tools/e2e_check.js         # 244 条，需要 8642 在跑（自建自清测试房间；N-01 起始手牌 7 张；CH-01~CH-12 chain 五 op 全流程；X-08/X-09 响应序列化永不空 body；Y-01~Y-08 respond 类型限制/paid 校验/同批挂载/ast 接入）
 node tools/ast_check.js         # 434 条，纯 Node + php CLI，零服务器（AST v1 定档与守门断言，docs/29；暂不进 collab verify）
 ```
@@ -123,7 +123,7 @@ node tools/collab.js claim T-012 b --by cb        # 认领 B 域（有人占着�
 node tools/collab.js handoff --to wb --title "..." --body "..."   # 写交接单
 node tools/collab.js inbox --by wb                # 看别人交给我什么
 node tools/collab.js done T-012 --by cb --note "..."              # 归档任务 + 释放域锁
-node tools/collab.js verify                       # 语法 + engine 54 条
+node tools/collab.js verify                       # 语法 + engine 57 条
 node tools/collab.js verify --full                # 再加 ui_flow + e2e（需 8642 在跑）
 ```
 

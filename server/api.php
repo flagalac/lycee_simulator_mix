@@ -2308,6 +2308,21 @@ if ($act === 'deck') {
 // act=list 强制扫：大厅刷新是人手动触发的、频率低，用户点进来时看到的就是删干净后的列表。
 gcRooms($ROOMS, ROOM_TTL, $act === 'list');
 
+/* docs/32 §2.1：站位限制点阵是**纯公开数据**（不含房间 / token / 账号），
+ * 但 data/ 不在 server/router.php 的 /web/ 白名单内 —— 只能经 api.php 输出，
+ * 绝不为它单独开一个静态目录（那等于把 /data/ 连同仓库其它目录一起放行）。
+ * 输出走 lycee_json()：非法 UTF-8 时 json_encode 返回 false，裸 echo 会给出空 body。 */
+if ($act === 'poslimit') {
+    $pf = dirname(__DIR__) . '/data/card_poslimit.json';
+    $pj = is_file($pf) ? json_decode((string)@file_get_contents($pf), true) : null;
+    if (!is_array($pj)) {
+        http_response_code(503);
+        echo lycee_json(['err' => '站位限制数据暂时不可用']); exit;
+    }
+    header('Cache-Control: public, max-age=3600');
+    echo lycee_json(['ok' => true, 'count' => count($pj), 'poslimit' => $pj]); exit;
+}
+
 if ($act === 'gc') {
     // 供 cron / tools/clean_rooms.php 之外的调用方手动触发；只删过期房间，不接任何 room 参数，
     // 因此不存在「传个 id 就删谁」的越权面。
