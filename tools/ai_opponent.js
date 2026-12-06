@@ -29,9 +29,17 @@
  *   LYCEE_DEBUG_CHAIN=1                打印 chain 分支的等待/节流细节（排查卡顿用，默认关）
  *
  * 自动结算（v4）：AI 走服务端同一套 chain 状态机（docs/28 §3）——
- *   自己主阶段挑卡宣言（角色/场地带 slot，道具带 host，EV 无落点）→ 付费用 → 对方表态 → resolve；
+ *   自己主阶段挑卡宣言（角色/场地带 slot，EV 无落点）→ 付费用 → 对方表态 → resolve；
  *   对方宣言时，手上还有 EV 就发一次 respond 对应（每条链至多一次），没有才 pass。
  *   后端还没有 chain 时会打印 `[chain] 后端未就绪，降级旧路径` 并退回老的「挑卡 → move」逻辑。
+ *
+ * v4.0 第三期（docs/31 §2）：
+ *   · 一条 declare 可以带多张（`ids:[角色, 道具...]`，`ids[0]` 必须是角色）—— 道具**同批**挂到角色身上，
+ *     不再靠 host 跨拍指定。后端不收多张时（warn 里任何拒绝）自动退回单张，且同一张道具本回合不再重试。
+ *   · `paid` 语义：`needsCost=false`（卡库 cost 为空）的宣言**不发** payCost（后端会拒）；
+ *     要付费的仍一次付清。旧后端 items[] 上没有 needsCost 时按卡库 cost 自算（和后端同一套口径）。
+ *   · `respond` 仍**只出 EV**：后端虽放开到 EV/IT/AR，但只有 EV 能靠卡号前缀 100% 判合法，
+ *     拿 IT/AR 去对应会被 host 校验拒掉，反而白吃被拒计数。
  *
  * 定位说明：本项目是「手动桌面 + 规则辅助」，不是裁决器。AI 只做桌面级动作
  * （抽牌 / 出牌 / 推进阶段 / 交棒），不自动结算战斗与胜负。
@@ -267,13 +275,14 @@ function isChainOps(ops) {
  * 挑卡顺序沿用旧路径：角色 → 道具 → 场地 → EV（EV 旧路径本来就不出，放最后）。
  * 站位限制 / 同名过滤 / 逐卡付费三条能力仍由 freeAllowedCharSlot / VALIDATE.nameKey / planCost 判定。
  *
- * @returns {{card: object, body: object}|null}  null = 这一拍没有可宣言的牌
+ * @returns {{card: object, ids: number[], body: object}|null}  null = 这一拍没有可宣言的牌
  */
 function planDeclare(hand, field, chain, ctx) {
   const tag = ctx.tag || 'AI';
   const done = ctx.declared || new Set();
+  const banned = ctx.banned || new Set();          // 同一张卡连拒两次 → 本回合不再碰（防打转）
   const visible = (hand || []).filter(
-    (c) => typeof c.c === 'string' && c.c && !done.has(String(c.i))
+    (c) => typeof c.c === 'string' && c.c && !done.has(String(c.i)) && !banned.has(String(c.i))
   );
   const affordable = (c) => {
     const pc = planCost(hand, c);
@@ -281,8 +290,10 @@ function planDeclare(hand, field, chain, ctx) {
     return pc.ok;
   };
   const say = (c, extra) => console.log(`[${tag}] ${c.c} → declare${extra}`);
+  // 多张 declare（docs/31 §2.2）：undefined = 还没试过 / true = 后端收多张 / false = 只收单张
+  const multiOn = ctx.multiOk !== false;
 
-  // ① 角色：登场制限 + 同名过滤 + 付得起
+  // ① 角色：登场制限 + 同名过滤 + 付得起；能带就顺手把一张道具**同批发**出去（一条 declare 带两个 id）
   const onField = new Set(
     field.filter((c) => c.layer === 'char' && c.c).map((c) => VALIDATE.nameKey(c.c)).filter(Boolean)
   );
@@ -293,26 +304,34 @@ function planDeclare(hand, field, chain, ctx) {
     const slot = freeAllowedCharSlot(field, c.c);
     if (!slot) continue;                        // 允许格全满 → 这张不出，更不塞 AF
     if (!affordable(c)) continue;
+    const mate = multiOn ? pickAttachCard(hand, visible, c, done, tag) : null;
+    if (mate) {
+      const ids = [c.i, mate.card.i];
+      console.log(`[${tag}] ${c.c}+${mate.card.c} → declare slot=${slot}（同批挂道具 · ${mate.detail}）`);
+      return { card: c, ids, body: { op: 'declare', ids, slot } };
+    }
     say(c, ` slot=${slot}`);
-    return { card: c, body: { op: 'declare', ids: [c.i], slot } };
+    return { card: c, ids: [c.i], body: { op: 'declare', ids: [c.i], slot } };
   }
 
-  // ② 道具：必须能挂到「链上自己那条角色宣言」（host = 那条 seq），否则留着别宣言
+  // ② 道具：必须能挂到「链上自己那条角色宣言」（host = 那条 seq），否则留着别宣言。
+  //    只作为**退路**存在：多张 declare 已经由 ① 覆盖；这里用于「角色早已单独宣言、道具后到」的场景。
   const items = visible.filter((c) => layerOf(c.c) === 'item');
   if (items.length) {
     const hostSeq = ((chain && chain.items) || [])
       .filter((it) => String(it.seat) === String(ctx.seat) && it.layer === 'char')
       .map((it) => Number(it.seq))[0] || 0;
-    if (hostSeq > 0) {
+    // 新契约下同批挂载用不着 host，所以「后端收多张」时不再走这条跨拍指定（host 本期不开放）
+    if (hostSeq > 0 && ctx.multiOk === false) {
       for (const c of items) {
         if (!affordable(c)) continue;
         say(c, ` host=#${hostSeq}`);
-        return { card: c, body: { op: 'declare', ids: [c.i], host: hostSeq } };
+        return { card: c, ids: [c.i], body: { op: 'declare', ids: [c.i], host: hostSeq } };
       }
     }
   }
 
-  // ③ 场地卡：格子允许即可
+  // ③ 场地卡：格子允许即可（场地也必须显式带 slot —— 不带就由服务端兜底，会绕过格位占用判断）
   const areas = visible.filter((c) => layerOf(c.c) === 'area');
   if (areas.length) {
     const slot = freeAreaSlot(field);
@@ -320,7 +339,7 @@ function planDeclare(hand, field, chain, ctx) {
       for (const c of areas) {
         if (!affordable(c)) continue;
         say(c, ` slot=${slot}`);
-        return { card: c, body: { op: 'declare', ids: [c.i], slot } };
+        return { card: c, ids: [c.i], body: { op: 'declare', ids: [c.i], slot } };
       }
     }
   }
@@ -329,15 +348,74 @@ function planDeclare(hand, field, chain, ctx) {
   for (const c of visible.filter((x) => layerOf(x.c) === 'other')) {
     if (!affordable(c)) continue;
     say(c, '');
-    return { card: c, body: { op: 'declare', ids: [c.i] } };
+    return { card: c, ids: [c.i], body: { op: 'declare', ids: [c.i] } };
   }
 
   return null;
 }
 
 /**
- * 链上已有自己那条角色宣言时，给它挂一张道具：body 带 host = 那条角色宣言的 seq。
- * 服务端只认自己座位的 host（指错会被拒），所以这里只在自己那条 char item 上用。
+ * 给「即将宣言的角色」挑一张能**同批**带上场的道具（docs/31 §2.2：一条 declare 带多张）。
+ * 只挑 IT，且「角色 + 道具」两笔费用必须**一笔付得起**：付不起就宁可不挂 ——
+ * 少挂一张不算违规，挂上去却付不光才是把链卡死在结算窗口（resolve 要求所有 item paid）。
+ * @returns {{card: object, detail: string}|null}
+ */
+function pickAttachCard(hand, visible, charCard, done, tag) {
+  for (const it of visible) {
+    if (layerOf(it.c) !== 'item') continue;
+    if (done && done.has(String(it.i))) continue;
+    const pc = planCostMulti(hand, [charCard, it], []);
+    if (!pc.ok) {
+      console.log(`[${tag || 'AI'}] 道具 ${it.c} 同批费用不足：${pc.detail}`);
+      continue;
+    }
+    return { card: it, detail: pc.detail };
+  }
+  return null;
+}
+
+/**
+ * 一条 chain item 的卡（新契约 `cards[]`，旧后端只有 `i` / `card` 两个字段）。
+ * 统一成一个数组给费用计算用 —— 多张同批时费用要一起算，不能只看第一张。
+ */
+function chipsOf(it) {
+  if (it && Array.isArray(it.cards) && it.cards.length) {
+    return it.cards.filter((c) => c && typeof c.c === 'string').map((c) => ({ c: c.c, i: c.i }));
+  }
+  if (!it) return [];
+  return [{ c: it.card, i: it.i }];
+}
+
+/**
+ * 这条宣言**要不要付费**（docs/31 §2.4：`needsCost = count(cost) > 0`，`paid = !needsCost`）。
+ * 新后端会把 needsCost 写在 items[] 上，读了就用；旧后端没有这个字段，
+ * 按卡库 cost 自算 —— 与后端同一套口径（同一个 web/cards.json），不是自创规则。
+ */
+function needsCostOf(it) {
+  if (it && typeof it.needsCost === 'boolean') return it.needsCost;
+  return chipsOf(it).some((c) => costOf(c.c).length > 0);
+}
+
+/**
+ * 颜色配不上时的兜底付法：随便挑够张数的手牌交出去。
+ * 后端规则只要求「费用卡是手牌里的卡」，**不校验颜色匹配**（docs/31 §5 明确本期不补颜色校验），
+ * 所以这条路一定能付清；比「付不动 → resolve 被拒 → 链卡死」划算。
+ */
+function planCostForce(hand, chips) {
+  const n = Math.max(1, (chips || []).reduce((s, c) => s + costOf(c.c).length, 0));
+  const out = [];
+  for (const c of (hand || [])) {
+    if (out.length >= n) break;
+    if (typeof c.c !== 'string' || !c.c) continue;
+    if ((chips || []).some((x) => Number(x.i) === Number(c.i))) continue;
+    out.push(c.i);
+  }
+  return out;
+}
+
+/**
+ * 退路：链上已有**自己那条角色宣言**时，把一张道具按 host（那条宣言的 seq）挂上去。
+ * 新契约用「同批多张」取代它，所以只在后端不收多张（multiOk===false）时才用 —— host 本期不再开放。
  */
 function planItemDeclare(hand, hostSeq, ctx) {
   const done = ctx.declared || new Set();
@@ -348,8 +426,9 @@ function planItemDeclare(hand, hostSeq, ctx) {
     const pc = planCost(hand, c);
     if (!pc.ok) { console.log(`[${ctx.tag || 'AI'}] ${c.c} 宣言费用不足：${pc.detail}`); continue; }
     done.add(String(c.i));
+    if (ctx.idToCid) ctx.idToCid.set(String(c.i), c.c);
     console.log(`[${ctx.tag || 'AI'}] ${c.c} → declare host=#${hostSeq}`);
-    return { card: c, body: { op: 'declare', ids: [c.i], host: hostSeq } };
+    return { card: c, ids: [c.i], body: { op: 'declare', ids: [c.i], host: hostSeq } };
   }
   return null;
 }
@@ -368,10 +447,18 @@ function openChain(state, seat, ctx) {
   const mine = (state.zones || {})[seat] || {};
   const pick = planDeclare(mine.hand || [], mine.field || [], null, ctx);
   if (!pick) return undefined;                       // 没牌 / 付不起 → 旧逻辑推进阶段
-  ctx.declared.add(String(pick.card.i));
-  ctx.declareN = (ctx.declareN || 0) + 1;
+  markDeclared(ctx, pick);
   console.log(`[chain] declare ${pick.card.c}（开链）`);
   return [pick.body];
+}
+
+/** 记账：宣言过的卡本回合不再重复挑；同时留一份「实例 id → 卡号」给统计用。 */
+function markDeclared(ctx, pick) {
+  for (const id of (pick.ids || [pick.card.i])) {
+    ctx.declared.add(String(id));
+  }
+  if (ctx.idToCid) ctx.idToCid.set(String(pick.card.i), pick.card.c);
+  ctx.declareN = (ctx.declareN || 0) + 1;
 }
 
 /**
@@ -390,9 +477,11 @@ function decideChain(state, seat, ctx) {
   if (ctx.turnNo !== turnNo) {
     ctx.turnNo = turnNo;
     ctx.declared = new Set();
+    ctx.banned = new Set();
     ctx.declareN = 0;
     ctx.payTry = new Map();
     ctx.itemDeclared = false;
+    ctx.passFallback = false;
   }
 
   const ch = state.chain;
@@ -403,6 +492,8 @@ function decideChain(state, seat, ctx) {
     ctx.passTry = new Map();                   // 链关了 → 清 pass 重试台账，下一条链从头算
     ctx.respondTry = new Map();                // 同上：respond 的「每条链至多一次」台账跟着链走
     ctx.itemDeclared = false;                  // 新链可以再挂一张道具
+    ctx.resolveN = 0;                          // 结算被拒的连击数也跟着链走
+    ctx.passFallback = false;                  // 「结算被拒 → 退一步 pass」每条链只来一次
     return openChain(state, seat, ctx);
   }
 
@@ -413,27 +504,54 @@ function decideChain(state, seat, ctx) {
   const hand = mine.hand || [];
   const field = mine.field || [];
 
+  // 后端支持多张 declare 的证据：链上任意一条 item 带 cards[]（新契约 §2.1 新增字段）
+  if (ctx.multiOk === undefined && items.some((it) => Array.isArray(it.cards))) ctx.multiOk = true;
+
   // ① 自己宣言了但没付清费用 → 逐卡付费（弃手牌）。付费与优先权无关，只有链主自己能付。
-  const unpaid = items.filter((it) => String(it.seat) === String(seat) && it.paid !== true);
+  //    ⚠️ needsCost=false 的宣言**绝不发** payCost：后端会当成「没有待付费用」拒掉，
+  //    白吃一次被拒计数（docs/31 §2.4）。多张同批时按 cards[] 一起付，一次付清。
+  const unpaid = items.filter(
+    (it) => String(it.seat) === String(seat) && it.paid !== true && needsCostOf(it)
+  );
   if (unpaid.length) {
     const it = unpaid[unpaid.length - 1];      // 逆序结算，先把最晚宣言那条付清
-    const pc = planCost(hand, { c: it.card, i: it.i });
-    if (pc.ok && pc.pays.length) {             // 免费卡没有可付的卡，别发改空 ids 的 payCost（会被拒）
-      const key = 'p' + String(it.seq);
-      const tries = ctx.payTry.get(key) || 0;
-      if (tries < 2) {                         // 付不动就退让，别在同一拍无限重试
-        ctx.payTry.set(key, tries + 1);
-        return [{ op: 'payCost', ids: pc.pays.map((c) => c.i) }];
-      }
-    } else if (!pc.ok) {
-      console.log(`[chain] 付费失败：${pc.detail}（退让，交给对应/结算流程）`);
+    const chips = chipsOf(it);
+    const pc = planCostMulti(hand, chips, []);
+    const key = 'p' + String(it.seq);
+    const tries = ctx.payTry.get(key) || 0;
+    if (pc.ok && pc.pays.length && tries < 2) { // 付不动就退让，别在同一拍无限重试
+      ctx.payTry.set(key, tries + 1);
+      return [{ op: 'payCost', ids: pc.pays.map((c) => c.i) }];
     }
+    if (!pc.ok && tries < 2) {
+      // 属性配不上（手牌里没有对应符号）：后端不校验颜色，按张数兜底付掉，
+      // 免得 resolve 因为「还有没付清」被拒、整条链卡在结算窗口。
+      const force = planCostForce(hand, chips);
+      if (force.length) {
+        ctx.payTry.set(key, tries + 1);
+        console.log(`[chain] 付费按颜色配不上（${pc.detail}），改按张数兜底付 ${force.length} 张`);
+        return [{ op: 'payCost', ids: force }];
+      }
+    }
+    if (!pc.ok) console.log(`[chain] 付费失败：${pc.detail}（退让，交给对应/结算流程）`);
     // 走到这里说明「没费用可付 / 付不动」→ 继续看窗口，别把链卡在付费上
   }
 
   // ② resolve 窗口：逆序结算由服务端执行，有优先权就推一下
   if (win === 'resolve') {
     if (!isPri) return null;
+    // 结算被拒（后端说「还有宣言没付清」）时的保命路径：①里的付费已经试过两轮，
+    // 这里**不再反复刷 resolve**，改按重试键退一次 pass（后端若已开放在结算窗口放弃对应就直接生效），
+    // 再不行就让位轮询 —— 宁可慢一拍，也不把整局卡在同一个被拒的 op 上。
+    if ((ctx.resolveN || 0) >= 2) {
+      if (!ctx.passFallback) {
+        ctx.passFallback = true;
+        console.log(`[chain] 结算已被拒 ${ctx.resolveN} 次，退让发一次 pass`);
+        return [{ op: 'pass' }];
+      }
+      if (process.env.LYCEE_DEBUG_CHAIN) console.log(`[dbg ${ctx.tag}] 结算被拒 ${ctx.resolveN} 次，暂停重试`);
+      return null;
+    }
     return [{ op: 'resolve' }];
   }
 
@@ -448,16 +566,15 @@ function decideChain(state, seat, ctx) {
     if (ctx.declareN >= 12) return undefined;  // 硬上限，剩下交给旧逻辑推进阶段
     const pick = planDeclare(hand, field, ch, ctx);
     if (!pick) return undefined;                // 没牌 / 付不起 → 旧逻辑推进阶段
-    ctx.declared.add(String(pick.card.i));
-    ctx.declareN++;
+    markDeclared(ctx, pick);
     console.log(`[chain] declare ${pick.card.c}（宣言窗口）`);
     return [pick.body];
   }
 
-  // ⑤ 对应窗口、有优先权时：如果链上有自己那条**角色**宣言，顺手把道具挂上去（等价旧的「装备」）。
-  //    契约容许在 response 窗口继续 declare（只要 window!=='resolve' 且优先权在自己），
-  //    这是道具唯一能拿到 host 的时机 —— 每条链只挂一张，别把链无限延长。
-  if (win === 'response' && !ctx.itemDeclared) {
+  // ⑤ 对应窗口、有优先权时：链上有自己那条**角色**宣言就顺手把道具挂上去（旧的「装备」路径）。
+  //    ⚠️ 只作为**退路**：后端已收多张 declare（multiOk===true）时，道具在 ① 的宣言里就同批带走了，
+  //    这里再按 host 追加一条反而是「跨拍指定」（docs/31 §5：本期不开放）。
+  if (win === 'response' && !ctx.itemDeclared && ctx.multiOk !== true) {
     const hostSeq = items
       .filter((it) => String(it.seat) === String(seat) && it.layer === 'char')
       .map((it) => Number(it.seq))[0] || 0;
@@ -642,16 +759,33 @@ function pickMove(hand, field, tag) {
 }
 
 /**
- * 从手牌里挑出恰好够付 chip 的 cost 的若干张：cost 的每个符号挑一张属性含该符号的牌
- * （同属性逐一匹配，"None" 用任意一张兜底），同一张手牌不能付两次，也不能付它自己。
+ * 单张的登场费用：内部转发 planCostMulti —— **一套配对逻辑**，不许两份。
+ * （两份的话迟早出现「挑卡时说付得起、付费时配不上」的裂缝。）
  * @returns {{pays: object[], ok: boolean, detail: string}}
  */
 function planCost(hand, chip) {
-  const need = costOf(chip.c);
+  return planCostMulti(hand, [{ c: chip.c, i: chip.i }], []);
+}
+
+/**
+ * 多张同批的**合计**费用（docs/31 §2.2：角色 + 它的道具是一条 declare，费用一起付）。
+ * cost 的每个符号挑一张属性含该符号的手牌（同属性逐一匹配，"None" 用任意一张兜底），
+ * 同一张手牌不能付两次，也不能付本次宣言自己的那几张（chips）与 excludeIds。
+ * @param {object[]} hand
+ * @param {{c: string, i?: number}[]} chips 本次宣言的卡（按 cards[] 口径，可多张）
+ * @param {number[]} excludeIds 额外不能当费用用的实例 id
+ * @returns {{pays: object[], ok: boolean, detail: string}}
+ */
+function planCostMulti(hand, chips, excludeIds) {
+  const need = [];
+  for (const c of (chips || [])) if (c && c.c) for (const s of costOf(c.c)) need.push(s);
   if (!need.length) return { pays: [], ok: true, detail: '免费' };
 
+  const skip = new Set();
+  for (const c of (chips || [])) skip.add(Number(c.i));
+  for (const id of (excludeIds || [])) skip.add(Number(id));
   const pool = (hand || []).filter(
-    (c) => typeof c.c === 'string' && c.c && Number(c.i) !== Number(chip.i)
+    (c) => typeof c.c === 'string' && c.c && !skip.has(Number(c.i))
   );
   const used = new Set();
   const pays = [];
@@ -740,6 +874,8 @@ async function runSeat(tag, room, token, seat, maxTurns, deck) {
   let rejected = 0;          // 被服务端 warn 拒掉的 op 条数（验收要 ≤ 3）
   let netFails = 0;          // 连续读局面失败次数（>12 优雅停机）
   let chainHits = { declare: 0, payCost: 0, pass: 0, respond: 0, resolve: 0 };
+  let batchN = 0;              // 「一条 declare 带多张」成功了几次（验收要看这个 > 0）
+  const costSeqs = new Set();  // 自己宣言里 needsCost=true 的 seq（付费次数不得多于它）
 
   /* 每座位的可变上下文：chain 台账 + pass/respond 重试台账 + 降级标记。
    * chainOk: undefined=还没判过 / true=后端有 chain / false=已降级走旧路径 */
@@ -783,7 +919,7 @@ async function runSeat(tag, room, token, seat, maxTurns, deck) {
         log(`读局面失败（第 ${netFails} 次）：${e.message}`);
         if (netFails > 12) {
           log('服务端持续无响应，本座位停机（不崩）');
-          return { ok: false, actions, rejected, chainHits, netFail: true };
+          return { ok: false, actions, rejected, chainHits, batchN, costN: costSeqs.size, netFail: true };
         }
         await sleep(POLL_MS);
         continue;
@@ -796,8 +932,8 @@ async function runSeat(tag, room, token, seat, maxTurns, deck) {
     const turnNo = Number((state.turn && state.turn.no) || 1);
     if (turnNo > maxTurns) {
       log(`已达回合上限 ${maxTurns}，停机`);
-      log(`chain 统计 declare=${chainHits.declare} payCost=${chainHits.payCost} pass=${chainHits.pass} respond=${chainHits.respond} resolve=${chainHits.resolve} · 被拒 op ${rejected}`);
-      return { ok: true, actions, turnNo, rejected, chainHits };
+      log(`chain 统计 declare=${chainHits.declare} payCost=${chainHits.payCost} pass=${chainHits.pass} respond=${chainHits.respond} resolve=${chainHits.resolve} · 被拒 op ${rejected} · 同批 declare ${batchN} 次 · needsCost 条目 ${costSeqs.size}`);
+      return { ok: true, actions, turnNo, rejected, chainHits, batchN, costN: costSeqs.size };
     }
 
     const ops = decide(state, seat, ctx);
@@ -827,6 +963,45 @@ async function runSeat(tag, room, token, seat, maxTurns, deck) {
       warned ? `⚠ ${resp.secret.warn.map((w) => w.msg).join(' / ')}` : ''
     );
 
+    // ── 被拒处理（rev 不变 + 有 warn = 后端明确拒绝；绝不在同一拍原样重发）──
+    // ① resolve 被拒：唯一可能是「还有宣言没付清」（docs/31 §2.4）。付费已在 decideChain ①
+    //    试过两轮，这里只累计次数，交给 decideChain 的 resolveN 兜底退让（先 pass 一次，再等）。
+    // ② declare 带多张被拒：永久退回单张，并把同批那几张道具本回合拉黑 —— 否则每拍都挑同一张，
+    //    会一直吃 warn 却永远不推进（「同批只允许」「一次只能指定 1 张」两种文案都算）。
+    // ③ declare 单张被拒：本回合不再碰这张卡（站位/同名/费用竞态都可能在服务端才发现）。
+    if (warned && !changed) {
+      for (const o of ops) {
+        if (o.op === 'resolve') { ctx.resolveN = (ctx.resolveN || 0) + 1; continue; }
+        if (o.op !== 'declare' || !Array.isArray(o.ids) || !o.ids.length) continue;
+        if (o.ids.length > 1) {
+          ctx.multiOk = false;                       // 后端不收同批多张（或契约收紧）
+          ctx.declared.delete(String(o.ids[0]));     // 角色本身合法，退回单张照常出
+          for (const id of o.ids.slice(1)) {
+            ctx.declared.delete(String(id));
+            ctx.banned.add(String(id));              // 这张道具本回合不再重试
+          }
+          log('[chain] 后端拒「同批多张」→ 退回单张 declare（本回合不再挂这张道具）');
+        } else {
+          for (const id of o.ids) {
+            ctx.declared.delete(String(id));
+            ctx.banned.add(String(id));
+          }
+          log('[chain] declare 被拒 → 本回合不再出这张卡');
+        }
+      }
+    }
+    // 结算成功一次 = 链在推进，连击计数归零（不然一次偶发被拒会让后面的链都被迫退让）
+    if (changed && ops.some((o) => o.op === 'resolve')) ctx.resolveN = 0;
+    if (changed) {
+      for (const o of ops) if (o.op === 'declare' && Array.isArray(o.ids) && o.ids.length > 1) batchN++;
+    }
+    // needsCost=true 的宣言条数：从链上读（服务端算的，AI 不自己猜）
+    if (hasChainKey(resp) && resp.chain && Array.isArray(resp.chain.items)) {
+      for (const it of resp.chain.items) {
+        if (String(it.seat) === String(seat) && it.needsCost === true) costSeqs.add(String(it.i));
+      }
+    }
+
     // 降级判定：chain op 发了却没生效、且响应里连 chain 键都没有 → 后端还没这 5 个 op。
     // 老后端对未知 op 是静默忽略（不写 warn），所以只能靠这两个信号。
     if (isChainOps(ops) && !changed && !hasChainKey(resp)) degradeChain(ctx);
@@ -845,8 +1020,8 @@ async function runSeat(tag, room, token, seat, maxTurns, deck) {
   }
 
   log(`达到动作上限 ${MAX_ACTIONS}，停机`);
-  log(`chain 统计 declare=${chainHits.declare} payCost=${chainHits.payCost} pass=${chainHits.pass} respond=${chainHits.respond} resolve=${chainHits.resolve} · 被拒 op ${rejected}`);
-  return { ok: false, actions, rejected, chainHits };
+  log(`chain 统计 declare=${chainHits.declare} payCost=${chainHits.payCost} pass=${chainHits.pass} respond=${chainHits.respond} resolve=${chainHits.resolve} · 被拒 op ${rejected} · 同批 declare ${batchN} 次 · needsCost 条目 ${costSeqs.size}`);
+  return { ok: false, actions, rejected, chainHits, batchN, costN: costSeqs.size };
 }
 
 /** 生成一副够用的测试卡组（卡号必须过 validCardId 白名单）。 */
@@ -856,6 +1031,32 @@ function makeDeck(n) {
   const out = [];
   for (let i = 0; i < (n || 20); i++) out.push(pool[i % pool.length]);
   return out;
+}
+
+/** 卡库里**免费**的道具（cost=[]）：补进自测卡组时不额外增加付费失败面。 */
+function freeItemPool(want) {
+  const out = [];
+  for (const cid of Object.keys(CARDS)) {
+    if (!/^IT-/.test(cid)) continue;
+    if (costOf(cid).length !== 0) continue;
+    out.push(cid);
+    if (out.length >= (want || 10)) break;
+  }
+  return out;
+}
+
+/**
+ * 自测夹具：公共卡组「八月单」这类套牌可能一张道具都没有 —— 那样「角色 + 道具同批宣言」
+ * （docs/31 §2.2）这条路径永远跑不到，验收也就无从看日志。只在**卡组里没有任何 IT** 时
+ * 补几张免费道具进去，并明确打印补了几张。只影响 `--selftest`，`--host` / 陪打不碰卡组。
+ * @returns {{deck: string[], added: number}}
+ */
+function ensureItemCards(deck) {
+  const list = (deck || []).slice();
+  if (list.some((c) => /^IT-/i.test(String(c)))) return { deck: list, added: 0 };
+  const add = freeItemPool(10);
+  for (const cid of add) list.push(cid);
+  return { deck: list, added: add.length };
 }
 
 /* ────────────────────────── 公共卡组库 ────────────────────────── *
@@ -974,6 +1175,13 @@ async function selftest(maxTurns, deckArg, deckName) {
     deck = d.cards;
     label = `${d.name}（公共卡组）`;
   }
+  // 自测夹具：卡组里一张道具都没有时补几张免费 IT，否则「角色+道具同批宣言」这条路径
+  // 在验收里永远空跑（不是 AI 不做事，是手上根本没有道具可挂）。
+  const top = ensureItemCards(deck);
+  if (top.added) {
+    deck = top.deck;
+    console.log(`卡组里没有道具卡 → 自测补 ${top.added} 张免费 IT（只为覆盖「同批挂载」，实际对局不受影响）`);
+  }
 
   // 双方各自装牌（各发各的 init，默认装自己座位）
   const r1 = await sendOps(room, c.token, [{ op: 'init', cards: deck }]);
@@ -1008,6 +1216,10 @@ async function selftest(maxTurns, deckArg, deckName) {
   const rej = (a.rejected || 0) + (b.rejected || 0);
   const residue = hasChainKey(fin) ? fin.chain : '后端无 chain 键';
   console.log(`chain 统计 declare=${hits('declare')} respond=${hits('respond')} pass=${hits('pass')} resolve=${hits('resolve')} · 被拒 op ${rej}（payCost=${hits('payCost')}）`);
+  // 同批「角色 + 道具」：一条 declare 带多张（docs/31 §2.2）成功了几次
+  const batch = (a.batchN || 0) + (b.batchN || 0);
+  const costN = (a.costN || 0) + (b.costN || 0);
+  console.log(`同批 declare ${batch} 次 ${batch > 0 ? '✅' : '⚠ 没挂上道具'} · needsCost 条目 ${costN} · payCost ${hits('payCost')} ${hits('payCost') <= costN ? '✅ 没白付' : '❌ 付费多于需付费的条目'}`);
   console.log(`链残留 chain=${JSON.stringify(residue)}`);
   if (hits('declare') > 0) {
     const fullChain = hits('declare') > 0 && hits('pass') > 0 && hits('resolve') > 0;
