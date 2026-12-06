@@ -102,11 +102,24 @@
 
 ```bash
 node tools/collab.js verify --full
-# 目标：20+ js · engine 57/57 · ui_flow 156/156 · e2e 244/244（以实测为准）
-node tools/ai_opponent.js --selftest 12 --deck-name "八月单"   # 3 次
+# 实测：20 js · engine 57/57 · ui_flow 156/156 · e2e 244/244（132.4s，全绿）
+node tools/ast_check.js                                        # 434/434
+node tools/ai_opponent.js --selftest 12 --deck-name "八月单"   # 3 次，exit=0
 ```
 
 外加手工：新房一局，真人宣言角色带 slot → AI 对应 → 结算落到指定格；给场上角色装道具走 `declare` 多张路径。
+
+## 4.1 收口记录（2026-12-06）
+
+| 任务 | 提交 | 实测 |
+|---|---|---|
+| T-031 前端 | `2e8dcc6` | ui_flow 156/156；B-U01~B-U04 四条 wire 全绿 |
+| T-030 后端 | `0cfd6ac` | e2e 244/244；Y-01~Y-08 全绿；CH-01~CH-12 按新契约补齐付费步骤，断言意图未削弱 |
+| T-032 AI | `4726ec0` | 三次 `--selftest 12`：declare 21/17/13 · respond 6/4/2 · payCost = needsCost · 被拒 0 · 同批 declare 2~3 次 · chain=null |
+
+⚠️ 流程事故：`phase3-ai2` 因模型 429 频率限制失败（未交付、未提交），AI 域由主控本地接管验收并提交；
+`e2e B-05b` 在收口期间出现 3 次假红（观测视角空场），单独复跑与 `verify --full` 复跑均绿，
+与既有「约 1/5 概率假红、复跑即绿」记录一致，未改产品代码。
 
 ---
 
