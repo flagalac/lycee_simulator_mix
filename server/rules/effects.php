@@ -1,35 +1,52 @@
 <?php
 declare(strict_types=1);
 /**
- * server/rules/effects.php — 效果 AST v0（契约：docs/28 §3.3）
+ * server/rules/effects.php — 效果**执行**层（契约：docs/28 §3.3 + docs/31 §2.5）
  *
- * 为什么要有一个「极窄白名单」而不是通用解析器：本项目的边界是**自动结算只做能一眼定死的效果**
- * （AGENTS.md §0）。规则文言（`rule/lycee_verture_rule_text_all.txt`）里绝大多数效果都带「～できる」
- * 「好きな値にする」「対象を選ぶ」这类需要玩家决策的句式，凡是要选目标 / 要延后时点的效果一律
- * **降级为「提示原文、不执行」** —— 猜错一次就是把对局改错，比不结算危险得多。
+ * 第三期起「解析」不再属于本文件：parseEffect($cid) 直接委托 server/rules/ast.php 的
+ * lycee_ast_parse()（T-027 交付的 AST v1，独立实现、自带 --selftest、自己读 data/ast_rules.json）。
+ * 本文件只剩两件事：
+ *   ① parseEffect() 的兼容外壳 —— 返回结构不变（永远是数组，最差是 unknown + raw）；
+ *   ② applyEffect() 按 docs/31 §2.5 那张表**消费** AST。
  *
- * 三条硬约束（违反任何一条就等于偷偷替玩家做决定）：
- *  ① 只做**整段文本精确命中** —— 不认子串。子串匹配会把
- *     「創作 / [T] / 自分のデッキから１枚ドローする。」（CH-0004：要先付 [T] 代价）当成
- *     「宣言就白抽 1 张」，而前置条件根本没被支付。
- *  ② 「～できる」绝不当作「必须」：可选效果一律 unknown（不执行）。
- *  ③ 命中不了就 unknown，结算时只写日志「需手动处理：<原文>」，**不动任何区**。
+ * 为什么执行口径必须这么窄（AGENTS.md §0）：自动结算只做能一眼定死的效果。规则文言里绝大多数
+ * 效果都带「～できる」「好きな値にする」「対象を選ぶ」，凡是要选目标 / 要延后时点的一律降级为
+ * 「提示原文、不执行」。猜错一次就是把对局改错，比不结算危险得多。
  *
- * v0 白名单（当前真实卡池里没有任何一张卡的整段文本正好是这些句子，因此线上实际几乎全是 unknown ——
- * 这是刻意的：v0 只保证「链能走完、命令能落地」，不保证「效果能自动跑」。等 docs/27 的解析器
- * 做到能识别「手順 + 代价」之后，再逐条放宽）。
+ * 四个落点，只有前两个会「执行」：
+ *   auto    draw / discard / rest / wakeup / trash（以及**每一句都认得**的 seq） → 照做
+ *   costed  + requires **只含用法标记**（cost-declare） → 执行 steps；unparsed 逐句提示
+ *   costed  + requires 含 tap（[T] / このキャラを横に置く …） → **一步都不执行**，整条提示原文
+ *   人工登记 partial → 执行 steps，manual 逐句提示
+ *   choice / unknown / 任一句不认得 → 一步都不执行，逐句提示原文
+ *
+ * `tap` 那档为什么必须整条拒执行：payCost 只处理宣言区的费用卡，**不校验 [T] 是否真付过**；
+ * 放行就等于「宣言白抽 1 张」（CH-0004 正是这个反例）。而 `cost-declare` 是**用法标记**，
+ * 「使用」这个动作本身就让条件成立 —— 两者混为一谈，要么 EV-0656 的抽 1 被误禁，
+ * 要么 CH-0004 的 [T] 被白嫖。
  */
+
+// 解析器（只读依赖）：它自己负责 data/ast_rules.json 与卡库，本文件不碰规则表。
+require_once __DIR__ . '/ast.php';
 
 // 单次抽/弃的硬上限：AST 里的 n 来自精确解析，理论上 1~3；这里只做脏数据兜底，
 // 不让一个畸形 ast 把整副卡组搬空（那种 bug 在日志里看起来完全正常）。
 const EFFECT_BATCH_MAX = 10;
+// 「照做」的单步类型表：applyEffect 与 effectStep / seq 分支共用一份，
+// 三个地方各写一份的话，加一种类型时迟早漏掉其中一处（后果是静默不结算）。
+const EFFECT_AUTO_TYPES = ['draw', 'discard', 'rest', 'wakeup', 'trash'];
+// 可自动放行的**用法标记**代价（白名单，不是黑名单）：不在表里的 requires 一律当作
+// 「要真付的场上代价」处理 —— 宁可少结算，也绝不替玩家白打一张。
+const EFFECT_USAGE_COST = ['cost-declare'];
+
+/** 标量转字符串（本文件被 api.php require，但不依赖它里面的 sstr()：单独 php -l 也能跑） */
+function effectStr($v): string { return is_scalar($v) ? (string)$v : ''; }
 
 /**
  * 从 web/cards.json 取一张卡的效果原文（只读，进程内静态缓存）。
  *
- * 为什么不把卡库塞进 server/：服务端刻意「不加载卡库」（见 api.php 的 cardLayer 注释），
- * 卡号自带类型就够用了。效果文本只在结算这一处需要，所以这里单独按需读一次。
- * 文件不存在 / 卡号不在库里 → 返回空串，parseEffect 会把它当 unknown —— 绝不猜。
+ * 现在只在**降级提示**里用到（tap 那档必须把整条原文交回玩家，而 costed AST 不携带 raw）。
+ * 文件不存在 / 卡号不在库里 → 返回空串，提示会退化成「（无效果文本）」—— 绝不猜。
  */
 function lycee_card_eff(string $cid): string
 {
@@ -49,73 +66,69 @@ function lycee_card_eff(string $cid): string
 }
 
 /**
- * parseEffect($cid) → ast（docs/28 §3.3 的白名单 v0）
+ * parseEffect($cid) → ast —— **委托** server/rules/ast.php（docs/31 §2.5）。
  *
- * 返回值**永远**是一个可落盘的数组，调用方不需要判 null：
- *   命中 → ['type'=>'draw','n'=>1] 这类确定结构
- *   未命中 → ['type'=>'unknown','raw'=>'<原文>']
+ * 返回值的契约与第一期一致：**永远**是可落盘的数组，调用方不需要判 null。
+ *   auto    → ['type'=>'draw','n'=>1] 这类确定结构
+ *   costed  → ['type'=>'costed','requires'=>[...],'steps'=>[...], 'unparsed'=>[...]]
+ *   其余    → ['type'=>'unknown'|'choice','raw'=>'<原文>']（raw **必须**非空，日志要写给玩家看）
  */
 function parseEffect(string $cid): array
 {
-    $raw = lycee_card_eff($cid);
-    // 折叠所有空白（含全角空格/换行）：卡池里的效果文本换行与缩进不统一，
-    // 但**只做空白归一**，绝不做标点或语序归一 —— 那一步就开始猜了。
-    $flat = trim((string)preg_replace('/[\s\x{3000}]+/u', ' ', $raw));
-    // 句末「。」可有可无（卡池里两种写法都存在）；除了这一个字符，别的都不许变
-    $key = rtrim($flat, '。');
+    $ast = lycee_ast_parse($cid);
+    if (is_array($ast)) return $ast;
+    // 理论上到不了这里（ast.php 保证返回数组）；真到了也必须是「不执行 + 带原文」。
+    return ['type' => 'unknown', 'raw' => '（卡 ' . $cid . ' 的效果无法解析，需手动处理）'];
+}
 
-    // 白名单：**整段文本**必须与下面某一句**完全相等**（不是包含）
-    static $table = [
-        '自分のデッキから１枚ドローする' => ['type' => 'draw', 'n' => 1],
-        '自分のデッキから２枚ドローする' => ['type' => 'draw', 'n' => 2],
-        '自分のデッキから３枚ドローする' => ['type' => 'draw', 'n' => 3],
-        '自分の手札から１枚破棄する'     => ['type' => 'discard', 'n' => 1, 'from' => 'hand'],
-        '自分の手札から２枚破棄する'     => ['type' => 'discard', 'n' => 2, 'from' => 'hand'],
-        'このキャラを横に置く'           => ['type' => 'rest', 'target' => 'self'],
-        'このキャラをウェイクアップする' => ['type' => 'wakeup', 'target' => 'self'],
-        'このキャラを破棄する'           => ['type' => 'trash', 'target' => 'self'],
-    ];
-    if ($key !== '' && isset($table[$key])) return $table[$key];
-
-    // unknown 也必须带原文：结算日志要写给玩家看「请自己处理这条」，没原文等于什么都没说。
-    if ($raw === '') return ['type' => 'unknown', 'raw' => '（卡 ' . $cid . ' 的效果文本为空，不在卡库内）'];
-    return ['type' => 'unknown', 'raw' => $raw];
+/** 提示用的原文：优先 ast.raw（unknown/choice 自带），否则回读卡库（costed 不带 raw） */
+function effectTextOf(array $ast, string $card): string
+{
+    $raw = effectStr($ast['raw'] ?? '');
+    if ($raw !== '') return $raw;
+    $raw = $card !== '' ? lycee_card_eff($card) : '';
+    return $raw !== '' ? $raw : '（无效果文本）';
 }
 
 /**
  * 降级通道：任何「不合法 / 不认得 / 定位不到」的路径最终都走这里。
- * 只写一条日志，**不动任何区** —— 这是「不猜、不静默结算」的唯一落点。
- * 单独成函数而不是写在内联分支里，是为了让「漏写提示」这件事在代码结构上不可能发生
- * （switch 里每一处 reject 都是 $this 一行，读代码时一眼就能数清有几处）。
+ * 只写日志，**不动任何区** —— 这是「不猜、不静默结算」的唯一落点。
+ * 逐句调用（unparsed 的每一句各写一条），玩家照着日志就知道还剩哪几句要自己处理。
  */
+function effectManual(array &$r, string $seat, array $lines): void
+{
+    $n = 0;
+    foreach ($lines as $ln) {
+        $s = effectStr($ln);
+        if ($s === '') continue;
+        addLog($r, $seat, '需手动处理：' . $s);
+        $n++;
+    }
+    if ($n === 0) addLog($r, $seat, '需手动处理：（无效果文本）');
+}
+
+/** 老名字保留：一期就是它把「降级」收敛成一个出口，调用方/文档都在引用这个名字 */
 function effectFallback(array &$r, string $seat, array $ast): void
 {
-    $raw = is_scalar($ast['raw'] ?? null) ? (string)$ast['raw'] : '';
-    if ($raw === '') $raw = '（无效果文本）';
-    addLog($r, $seat, '需手动处理：' . $raw);
+    effectManual($r, $seat, [effectTextOf($ast, '')]);
 }
 
 /**
- * applyEffect(array &$r, string $seat, array $item) —— 执行一条已结算的链条目
+ * 执行**一个** auto 步（draw / discard / rest / wakeup / trash）。
+ * 返回 false = 这一步的类型不认识（调用方负责降级，本函数绝不自己猜）。
  *
- * $seat 是**宣言者**的座位（抽自己的牌、弃自己的手牌），不是结算按钮的点击者：
- * 对应宣言逆序结算时（规则 1092-1099），点结算的可能是链主，效果却必须落在各自宣言者的名下。
- * $item 就是 chain.items 里那一条：['seq','seat','i','card','layer','ast','paid']。
- *
- * 只动 `zones` 与 `log` 两处，**不碰 chain**（chain 的增删由 api.php 的 resolve 分支负责）。
+ * $tag 由 applyEffect 统一拼（「结算 #seq（卡号）：」），这样一条多句效果的每行日志都能对上同一条宣言。
  */
-function applyEffect(array &$r, string $seat, array $item): void
+function effectStep(array &$r, string $seat, array $ast, array $item, string $tag): bool
 {
-    $ast   = (isset($item['ast']) && is_array($item['ast'])) ? $item['ast'] : ['type' => 'unknown', 'raw' => ''];
-    $type  = is_scalar($ast['type'] ?? null) ? (string)$ast['type'] : 'unknown';
-    $card  = is_scalar($item['card'] ?? null) ? (string)$item['card'] : '';
-    $seq   = (int)($item['seq'] ?? 0);
-    $tag   = '结算 #' . $seq . '（' . ($card !== '' ? $card : '未知卡') . '）：';
+    $type = effectStr($ast['type'] ?? '');
+    $card = effectStr($item['card'] ?? '');
 
     switch ($type) {
         case 'draw': {
             $n = (int)($ast['n'] ?? 0);
-            if ($n < 1 || $n > EFFECT_BATCH_MAX) { effectFallback($r, $seat, $ast); break; }   // 数量不合法 → 降级，不猜
+            // 数量不合法 → 降级，不猜
+            if ($n < 1 || $n > EFFECT_BATCH_MAX) { effectManual($r, $seat, [effectTextOf($ast, $card)]); return true; }
             $deck = $r['zones'][$seat]['deck'] ?? [];
             $taken = array_splice($deck, 0, $n);
             $r['zones'][$seat]['deck'] = $deck;
@@ -125,30 +138,29 @@ function applyEffect(array &$r, string $seat, array $item): void
             $got = count($taken);
             addLog($r, $seat, $tag . ($got === 0 ? '卡组已空，抽不到牌'
                 : ($got === $n ? "抽 $n 张" : "抽 $n 张（卡组不足，实际 $got 张）")));
-            break;
+            return true;
         }
         case 'discard': {
             $n = (int)($ast['n'] ?? 0);
-            if ($n < 1 || $n > EFFECT_BATCH_MAX) { effectFallback($r, $seat, $ast); break; }
+            if ($n < 1 || $n > EFFECT_BATCH_MAX) { effectManual($r, $seat, [effectTextOf($ast, $card)]); return true; }
             $hand = $r['zones'][$seat]['hand'] ?? [];
             $gone = array_splice($hand, 0, $n);
             $r['zones'][$seat]['hand'] = $hand;
             foreach ($gone as $c) trashCard($r, $seat, $c);
             addLog($r, $seat, $tag . '弃 ' . count($gone) . ' 张 → 墓地');
-            break;
+            return true;
         }
         case 'rest':
         case 'wakeup':
         case 'trash': {
             // target=self → 只认「宣言的那一张卡」本身，而且只认它**还在自己场上**的情况。
-            // 找不到就按 unknown 口径提示原文：猜「大概是某个角色」正是 v0 明令禁止的事。
-            // （宣言时卡「仍在手牌」，所以真卡走 rest/wakeup/trash 时多半会落到提示分支 —— 这没问题，
-            //   因为 v0 的白名单里这三条本来就没在真实卡池命中过。）
+            // 找不到就按降级口径提示原文：猜「大概是某个角色」正是本层明令禁止的事。
+            // （宣言时卡「仍在手牌」，所以真卡走 rest/wakeup/trash 时多半会落到提示分支。）
             $cid = (int)($item['i'] ?? 0);
             $k = null;
             foreach (($r['zones'][$seat]['field'] ?? []) as $idx => $c)
                 if ((int)($c['i'] ?? 0) === $cid) { $k = $idx; break; }
-            if ($k === null) { effectFallback($r, $seat, $ast); break; }
+            if ($k === null) { effectManual($r, $seat, [effectTextOf($ast, $card)]); return true; }
             if ($type === 'wakeup') {
                 $r['zones'][$seat]['field'][$k]['r'] = 0;
                 addLog($r, $seat, $tag . '卡 ' . $cid . ' 恢复未行动（r 1 → 0）');
@@ -166,12 +178,84 @@ function applyEffect(array &$r, string $seat, array $item): void
                 trashCard($r, $seat, $c);
                 addLog($r, $seat, $tag . '卡 ' . $cid . ' 破棄 → 墓地');
             }
-            break;
-        }
-        case 'unknown':
-        default: {
-            effectFallback($r, $seat, $ast);
-            break;
+            return true;
         }
     }
+    return false;
+}
+
+/**
+ * applyEffect(array &$r, string $seat, array $item) —— 按 docs/31 §2.5 消费一条已结算的链条目
+ *
+ * $seat 是**宣言者**的座位（抽自己的牌、弃自己的手牌），不是结算按钮的点击者：
+ * 对应宣言逆序结算时（规则 1092-1099），点结算的可能是链主，效果却必须落在各自宣言者的名下。
+ * $item 就是 chain.items 里那一条：['seq','seat','i','cards','card','layer','dst','needsCost','paid','ast']。
+ *
+ * 只动 `zones` 与 `log` 两处，**不碰 chain**（chain 的增删由 api.php 的 resolve 分支负责）。
+ */
+function applyEffect(array &$r, string $seat, array $item): void
+{
+    $ast   = (isset($item['ast']) && is_array($item['ast'])) ? $item['ast'] : ['type' => 'unknown', 'raw' => ''];
+    $type  = effectStr($ast['type'] ?? 'unknown');
+    $card  = effectStr($item['card'] ?? '');
+    $seq   = (int)($item['seq'] ?? 0);
+    $tag   = '结算 #' . $seq . '（' . ($card !== '' ? $card : '未知卡') . '）：';
+    $steps = (isset($ast['steps']) && is_array($ast['steps'])) ? array_values($ast['steps']) : [];
+
+    // ① 单步 auto：照做（一期就是这么做的，行为一个字不变）
+    if (in_array($type, EFFECT_AUTO_TYPES, true)) { effectStep($r, $seat, $ast, $item, $tag); return; }
+
+    // ② seq：ast.php 只在**每一句都认得**时才产出 seq（否则给 unknown）→ 逐句照做。
+    //    先整体验一遍再执行：跑到一半才发现第三句不认得，就等于「部分执行」——那是最危险的落点。
+    if ($type === 'seq') {
+        if ($steps) {
+            foreach ($steps as $st)
+                if (!is_array($st) || !in_array(effectStr($st['type'] ?? ''), EFFECT_AUTO_TYPES, true)) {
+                    effectManual($r, $seat, [effectTextOf($ast, $card)]);
+                    return;
+                }
+            foreach ($steps as $st) effectStep($r, $seat, $st, $item, $tag);
+            return;
+        }
+        effectManual($r, $seat, [effectTextOf($ast, $card)]);
+        return;
+    }
+
+    // ③ costed：代价分两类，处置完全不同（docs/29 §9.3）
+    if ($type === 'costed') {
+        $req = (isset($ast['requires']) && is_array($ast['requires'])) ? array_map('effectStr', $ast['requires']) : [];
+        $unp = (isset($ast['unparsed']) && is_array($ast['unparsed'])) ? array_map('effectStr', $ast['unparsed']) : [];
+        // 只放行「用法标记」；tap / 横に置く / 未来新增的标记一律按「要真付的代价」处理。
+        $onlyUsage = ($req !== []) && (array_diff($req, EFFECT_USAGE_COST) === []);
+        if (!$onlyUsage) {
+            // 整条提示原文，一步都不执行：[T] 这类代价系统无法验证，放行就是替玩家白抽一张
+            effectManual($r, $seat, [effectTextOf($ast, $card)]);
+            return;
+        }
+        foreach ($steps as $st)
+            if (!is_array($st) || !in_array(effectStr($st['type'] ?? ''), EFFECT_AUTO_TYPES, true)) {
+                effectManual($r, $seat, [effectTextOf($ast, $card)]);
+                return;
+            }
+        foreach ($steps as $st) effectStep($r, $seat, $st, $item, $tag);
+        // 没解析到的句子逐句提示：EV-0656 就靠这条把「条件装备」那句交回玩家
+        if ($unp) effectManual($r, $seat, $unp);
+        return;
+    }
+
+    // ④ 人工登记 partial（data/ast_rules.json 的 whole 表）：执行 steps，manual 逐句提示
+    if ($type === 'partial') {
+        $man = (isset($ast['manual']) && is_array($ast['manual'])) ? array_map('effectStr', $ast['manual']) : [];
+        foreach ($steps as $st)
+            if (!is_array($st) || !in_array(effectStr($st['type'] ?? ''), EFFECT_AUTO_TYPES, true)) {
+                effectManual($r, $seat, array_merge([effectTextOf($ast, $card)], $man));
+                return;
+            }
+        foreach ($steps as $st) effectStep($r, $seat, $st, $item, $tag);
+        if ($man) effectManual($r, $seat, $man);
+        return;
+    }
+
+    // ⑤ choice / unknown / 其它：一步都不执行，只把原文交回玩家
+    effectManual($r, $seat, [effectTextOf($ast, $card)]);
 }
