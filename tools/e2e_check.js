@@ -1284,7 +1284,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const O1 = ops => op(RS, rmS.token, '', ops);
     const V2 = () => state(RS, TS2, '');
     // 卡号前缀决定 layer：CH=角色 / AR=场地 / IT=道具
-    const CH = ['CH-0003', 'CH-0009', 'CH-0011', 'CH-0012', 'CH-0013', 'CH-0014', 'CH-0015'];
+    // ⚠️ P0-b（docs/32 §2.4）：服务端现在会对「手牌角色 → 自己场地格」判登场制限点阵。
+    // 本段把角色摆到 G / I / L（x/y 吸附）等格，所以必须选**该格是红点**的卡，否则会被正当拒绝。
+    // 原来这副牌组里 CH-0003 (wRw/RwR)、CH-0012 (RRw/RRw)、CH-0013 (Rww/Rww，x/y→L)、
+    // CH-0014 (wRw/wRw，S-14 用 I)、CH-0015 (www/RwR) 都有格位落在白点上 —— 全部换成 RRR/RRR 的卡。
+    // 断言一个字都没动：这些用例检的是 slot/layer/host/破棄/undo 语义，与具体卡号无关。
+    const CH = ['CH-0009', 'CH-0063', 'CH-0011', 'CH-0051', 'CH-0016', 'CH-0065', 'CH-0078'];
     const AR = ['AR-0007', 'AR-0008', 'AR-0009'];
     const IT = ['IT-0044', 'IT-0045', 'IT-0046'];
     const DECKS = [...CH, ...AR, ...IT];
@@ -1418,9 +1423,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       `破坏生效=${broke}；field ${backF === snapF ? '一致' : '不一致 ' + backF + ' ≠ ' + snapF}；trash 序列一致=${backT === snapT}`,
       broke && backF === snapF && backT === snapT);
 
-    /* S-13 6 格全满（独立房间，7 张角色） */
+    /* S-13 6 格全满（独立房间，7 张角色）
+       P0-b（docs/32 §2.4）：六张要分别落到 G/H/I/J/K/L，所以每张都得在**它那一格**是红点。
+       原来那副 CH-1001~CH-1007 里 CH-1001/CH-1004/CH-1007 是 www/RRR（G、H、I 全是白点）、
+       CH-1006 是 RRw/www（J/K/L 全白）—— 现在会被服务端正当拒绝，凑不满 6 格。
+       改用 7 张 RRR/RRR 的真实角色卡：前六张各占一格，第 7 张（不带 slot）继续验「6 格已满 → 破棄」。 */
     const rmF = await mkRoom('QA-六格全满房', '');
-    const FULL = ['CH-1001', 'CH-1002', 'CH-1003', 'CH-1004', 'CH-1005', 'CH-1006', 'CH-1007'];
+    const FULL = ['CH-0062', 'CH-0067', 'CH-0072', 'CH-0077', 'CH-0088', 'CH-0089', 'CH-0096'];
     await op(rmF.room, rmF.token, '', [{ op: 'init', open: 0, cards: FULL }]);
     let sf = await op(rmF.room, rmF.token, '', [{ op: 'draw', n: FULL.length }]);
     const FID = {};
@@ -1445,7 +1454,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const RT = rmT.room, TT2 = jT.json.token;
     const O1 = ops => op(RT, rmT.token, '', ops);
     const V2 = () => state(RT, TT2, '');
-    const TCH = ['CH-2001', 'CH-2002'], TAR = ['AR-2001'], TIT = ['IT-2001'];
+    // P0-b（docs/32 §2.4）：这两张角色都要落到自己的 G 格，而 CH-2001/CH-2002 的
+    // 点阵是 www/www（任何格都不能登场）—— 换成本段断言真正在测的那件事所需的中性角色卡。
+    // 断言检的是「横置 / 已行动 / 道具连动」，与具体卡号无关。
+    const TCH = ['CH-0253', 'CH-0254'], TAR = ['AR-2001'], TIT = ['IT-2001'];
     const DECKT = [...TCH, ...TAR, ...TIT];
     let t = await O1([{ op: 'init', open: 0, cards: DECKT }]);
     t = await O1([{ op: 'draw', n: DECKT.length }]);
@@ -1587,7 +1599,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const RV = rmV.room, TV2 = jV.json.token;
     const O1 = ops => op(RV, rmV.token, '', ops);
     const O2 = ops => op(RV, TV2, '', ops);
-    const VCH = 'CH-2001', VIT = 'IT-2001', VEV = 'EV-2001';
+    const VCH = 'CH-0292', VIT = 'IT-2001', VEV = 'EV-2001';
     const tp = (st, seat) => st.zones[seat || '1'].tapped || [];
     const fl = (st, seat) => st.zones[seat || '1'].field || [];
     const tr = (st, seat) => st.zones[seat || '1'].trash || [];
@@ -1635,8 +1647,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       '"解除横置" 与 "唤醒" 是两条路：前者是 move→field 的普通搬运，后者是 op wakeup 改动 r；'
       + '服务端若拿 fromSlot 当 move→field 的必填项，没有来源格的卡就会被破棄 —— 卡效横出去的卡将再也回不了场');
 
-    /* V-03 turnEnd 只清自己座位：P1 结束后，P2 的唤醒计数必须原封不动 */
-    const P2CH = 'CH-2002';
+    /* V-03 turnEnd 只清自己座位：P1 结束后，P2 的唤醒计数必须原封不动
+       P0-b（docs/32 §2.4）：P2 这张也要落到自己的 G 格，CH-2002 是 www/www（不能登场）—— 换成中性角色卡。 */
+    const P2CH = 'CH-0296';
     let v2 = await O2([{ op: 'init', open: 0, cards: [P2CH] }]);
     v2 = await O2([{ op: 'draw', n: 1 }]);
     const p2id = v2.zones['2'].hand[0].i;
@@ -2392,7 +2405,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const RD = rmD.room, TD2 = jD.json.token;
     const O1 = ops => op(RD, rmD.token, '', ops);
     const O2 = ops => op(RD, TD2, '', ops);
-    const DECK_D = ['CH-3001', 'CH-3002', 'CH-3003', 'CH-3004', 'CH-3005', 'CH-3006'];
+    // P0-b（docs/32 §2.4）：本段把 CH-3001 摆 G、CH-3004 摆 H、CH-3006 摆 I，三处都得在**该格**是红点。
+    // 原 DECK_D 里 CH-3004 = RwR/RRR（H 白点）、CH-3006 = www/RRR（I 白点），会被服务端正当拒绝。
+    // 换成的两张都是 RRR/RRR 的真实角色卡；断言检的是 declAdd/declCost/declPay/declClear 语义，与卡号无关。
+    const DECK_D = ['CH-3001', 'CH-3002', 'CH-3003', 'CH-0077', 'CH-3005', 'CH-0088'];
     const decl1 = st => ((st.zones || {})['1'] || {}).decl || [];
     const hand1 = st => ((st.zones || {})['1'] || {}).hand || [];
     const trash1 = st => ((st.zones || {})['1'] || {}).trash || [];
@@ -2430,7 +2446,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       '前端「落位后补发 declAdd」一定会重发（拖拽 + 双击两条路径都走它），去重必须落在服务端');
 
     /* DC-03 跨座位拒绝：不能替对手宣布宣言 */
-    let d2 = await O2([{ op: 'init', open: 0, cards: ['CH-3101', 'CH-3102'] }]);
+    let d2 = await O2([{ op: 'init', open: 0, cards: ['CH-3101', 'CH-0096'] }]);   // P0-b：CH-3102 wRR/wRR 在 G 是白点
     d2 = await O2([{ op: 'draw', n: 2 }]);
     const idOpp = d2.zones['2'].hand[0].i;
     d2 = await O2([{ op: 'move', ids: [idOpp], zone: 'field', slot: 'G' }]);
@@ -2477,7 +2493,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
     /* DC-06 declClear：幻影消失，未付的费用卡一并进墓地（1168：费用不退）
        另起一条连锁（seq 2）来测：seq 1 的钱在 DC-05 已经付掉了，用它测不出「剩余费用卡」这条语义。 */
-    const idD6 = DI['CH-3004'];
+    const idD6 = DI['CH-0077'];
     dd = await O1([{ op: 'move', ids: [idD6], zone: 'field', slot: 'H' }]);
     dd = await O1([{ op: 'declAdd', id: idD6 }]);
     const ph06 = decl1(dd).find(c => c.ref === idD6) || null;
@@ -2523,7 +2539,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       + '一拖就凭空复制一张，悄悄破坏卡数守恒（比静默失效更糟）');
 
     /* DC-09 从 decl 移出的卡字段干净：没有 dq / g / ref / pd */
-    const idF9 = DI['CH-3006'];
+    const idF9 = DI['CH-0088'];
     dd = await O1([{ op: 'move', ids: [idF9], zone: 'field', slot: 'I' }]);
     dd = await O1([{ op: 'declAdd', id: idF9 }]);
     const seq09 = (decl1(dd).find(c => c.ref === idF9) || {}).dq;
@@ -2543,7 +2559,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     /* ---------- CH. v4.0 自动结算链（docs/28 §3.1-3.2） ----------
        与 DC 段同一间房、同一对 O1/O2：省一次建房 + 一次 join，也顺带验证「chain 与 decl 互不干扰」。
        DC 段把 1P 的 decl 塞满了费用卡，链测试要干净的手牌 → 两个座位各自重新 init 一副新牌组。
-       CH-5001~CH-5008 都是真实卡号（validCardId 白名单要过），
+       CH-0009 / CH-0006 / CH-5002~CH-5008 都是真实卡号（validCardId 白名单要过），
        但它们的整段效果文本都不可能精确命中 effects.php 的白名单 → ast 一律是 unknown，
        这正好是 v0 最常走的那条路：结算只写「需手动处理」，卡照 dst 送、效果不执行。
        —— 第三期（docs/31 §2.2-§2.5）改契约后，这张牌组按三条新语义重排（断言意图一条没动）：
@@ -2558,7 +2574,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
        结算时再按 item.dst 送去该去的区 —— 所以断言里「卡在哪」必须查 decl / field / trash 三处。 */
     section('CH · v4.0 chain 状态机 declare/payCost/pass/respond/resolve（真实 HTTP 双座位）');
     {
-      const DECK_CH = ['CH-5001', 'CH-5002', 'CH-5003', 'CH-5004', 'CH-5005', 'CH-5006', 'CH-5007', 'CH-5008', 'CH-5009',
+      // ⚠️ P0-b（docs/32 §2.4）：服务端现在会对「手牌角色 → 自己场地格」判登场制限点阵。
+      // 本段要摆的格位是 CH-01 G / CH-03 H / CH-05 H / CH-11 I / CH-12 G，所以卡必须选**全格可用**的：
+      //   CH-0009 RRR/RRR（cost 2，任意格）—— 原先的 CH-5001 wRR/wRR 在 G 是白点，会被服务端正当拒绝。
+      //   CH-0006 RRR/RRR（cost 2，任意格）—— 原先的 CH-5004 RwR/RwR 在 H 是白点（CH-03/05 都摆 H）。
+      // ast 与费用点数与被替换的卡一致（都是 cost>0 的角色），所以 needsCost/paid 那几条判据一字未改。
+      // CH-5009 保留原样：它 RRR/RRR 之外其实是 RwR/RRR（G 与 J 都是红点），CH-12 摆 G 本来就合法。
+      const DECK_CH = ['CH-0009', 'CH-5002', 'CH-5003', 'CH-0006', 'CH-5005', 'CH-5006', 'CH-5007', 'CH-5008', 'CH-5009',
         'CH-1126', 'EV-0639', 'AR-0077', 'EV-9101', 'EV-9102'];
       const DECK_C2 = ['CH-5101', 'CH-5102', 'AR-0056', 'AR-0104'];
       let dc = await O1([{ op: 'init', open: 0, cards: DECK_CH }]);
@@ -2591,28 +2613,28 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
       /* CH-01 declare：卡已进宣言区（dq=1）、dst 按 op.slot 算好、窗口开到对手 */
       const rev01 = dc.rev;
-      dc = await O1([{ op: 'declare', ids: [CI['CH-5001']], slot: 'G' }]);
+      dc = await O1([{ op: 'declare', ids: [CI['CH-0009']], slot: 'G' }]);
       const ch01 = chOf(dc);
       const it01 = (ch01 && ch01.items[0]) || {};
       const dst01 = it01.dst || {};
-      const inDecl01 = declOf(dc, '1').find(c => c.i === CI['CH-5001']) || null;
+      const inDecl01 = declOf(dc, '1').find(c => c.i === CI['CH-0009']) || null;
       chk('CH-01', 'declare：卡进 zones.decl（dq=1、不在手牌）/ dst=op.slot / window=response / priority 交给对手',
         'chain.items 长度 1；window==="response"；priority==="2"（交给对手）；passes 双方都是 false；'
-        + '该条 seat="1"、card=CH-5001、ast 是对象、dst={zone:"field", slot:"G"}（原样取 op 的 slot）；'
+        + '该条 seat="1"、card=CH-0009、ast 是对象、dst={zone:"field", slot:"G"}（原样取 op 的 slot）；'
         + 'cards 长度 1 且 cards[0].i === i、cards[0].dq === 1（docs/31 §2.1）；'
-        + 'needsCost===true、paid===false（CH-5001 在卡库里有 cost，服务端自己算，不读前端）；'
+        + 'needsCost===true、paid===false（CH-0009 在卡库里有 cost，服务端自己算，不读前端）；'
         + '那张卡**已不在手牌、出现在 1P 的 decl 且 dq===1、f 为真**；rev 前进',
         `chain=${JSON.stringify(ch01)}；decl=${JSON.stringify(inDecl01)}；`
-        + `仍在手牌=${handOf(dc, '1').some(c => c.i === CI['CH-5001'])}；rev ${rev01}→${dc.rev}`,
+        + `仍在手牌=${handOf(dc, '1').some(c => c.i === CI['CH-0009'])}；rev ${rev01}→${dc.rev}`,
         !!ch01 && ch01.items.length === 1 && ch01.window === 'response' && ch01.priority === '2'
         && ch01.passes['1'] === false && ch01.passes['2'] === false
-        && it01.seat === '1' && it01.card === 'CH-5001' && !!it01.ast && typeof it01.ast === 'object'
+        && it01.seat === '1' && it01.card === 'CH-0009' && !!it01.ast && typeof it01.ast === 'object'
         && Array.isArray(it01.cards) && it01.cards.length === 1
-        && it01.cards[0].i === it01.i && it01.cards[0].c === 'CH-5001' && Number(it01.cards[0].dq) === 1
+        && it01.cards[0].i === it01.i && it01.cards[0].c === 'CH-0009' && Number(it01.cards[0].dq) === 1
         && it01.needsCost === true && it01.paid === false
         && dst01.zone === 'field' && dst01.slot === 'G'
         && !!inDecl01 && Number(inDecl01.dq) === 1 && !!inDecl01.f
-        && !handOf(dc, '1').some(c => c.i === CI['CH-5001']) && dc.rev > rev01,
+        && !handOf(dc, '1').some(c => c.i === CI['CH-0009']) && dc.rev > rev01,
         '宣言 = 「宣言进入宣言处理区域」：卡当场离开手牌进 decl（dq=seq，decl.js 直接按 dq 画），'
         + 'chain.items 只做索引不存卡本体 —— 存两份迟早对不上，还多一份要 undo 的东西；'
         + 'dst 取 op 的 slot 并原样落库：结算那一刻不再重算，玩家看到的就是他选的那一格；'
@@ -2644,7 +2666,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       /* CH-03 非 priority 座位：declare / pass 一律被拒，rev 不动、链不变 */
       const rev03 = dc.rev;
       const n03 = (chOf(dc) || { items: [] }).items.length;
-      const rejDecl = await O1([{ op: 'declare', ids: [CI['CH-5004']], slot: 'H' }]);   // 此刻 priority 在 P2
+      const rejDecl = await O1([{ op: 'declare', ids: [CI['CH-0006']], slot: 'H' }]);   // 此刻 priority 在 P2
       const rejPass = await O1([{ op: 'pass' }]);
       const wd03 = warnsOf(rejDecl), wp03 = warnsOf(rejPass);
       chk('CH-03', '非 priority 座位 declare / pass → 被拒（warn 有记录、rev 不变、链不变）',
@@ -2676,11 +2698,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
       /* CH-05 respond：追加到 items 末尾、seq 续接、priority 交给对手、passes 重置
          先要把 CH-04 留下的结算窗口走完（resolve 掉那条唯一宣言 = 链清空），再开一条新链。
-         第三期：① 新宣言 CH-5004 有费用 → 必须先 payCost，否则 resolve 会被 §2.4 挡下（本条不测那个，
+         第三期：① 新宣言 CH-0006 有费用 → 必须先 payCost，否则 resolve 会被 §2.4 挡下（本条不测那个，
          那个由 Y-03 专测）；② 对应只能用 EV/IT/AR（§2.3）→ 用零费用场地卡 AR-0056，dst 仍是 op.slot。 */
       dc = await O1([{ op: 'resolve' }]);
       const clearedFor05 = chOf(dc) === null;
-      dc = await O1([{ op: 'declare', ids: [CI['CH-5004']], slot: 'H' }]);
+      dc = await O1([{ op: 'declare', ids: [CI['CH-0006']], slot: 'H' }]);
       dc = await O1([{ op: 'payCost', seq: 1, ids: [CI['CH-5005']] }]);
       const rev05 = dc.rev;
       dc = await O2([{ op: 'respond', ids: [C2['AR-0056']], slot: 'G' }]);
@@ -2715,19 +2737,19 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       const ch06c = chOf(r2_06);
       // 结算后卡必须出现在 dst 指定的区：char → 自己 field 的那个 slot（对应那张是 area，同样落格）
       const f2_06 = fieldOf(r1_06, '2').find(c => c.c === 'AR-0056') || null;
-      const f1_06 = fieldOf(r2_06, '1').find(c => c.c === 'CH-5004') || null;
+      const f1_06 = fieldOf(r2_06, '1').find(c => c.c === 'CH-0006') || null;
       const d2slot = ((dst06[1] || {}).dst || {}).slot;
       const d1slot = ((dst06[0] || {}).dst || {}).slot;
       chk('CH-06', 'resolve：先结算 seq 最大（逆序），按 dst 送卡；全部清空后 chain===null',
         '双方 pass 后 window==="resolve"、priority==="1"；第一次 resolve 移除的是 seq 2（P2 那张 AR-0056），'
-        + '且该卡**已落到 2P 的 field 的 dst.slot**；剩下 1 条且 card===CH-5004、window 仍是 resolve；'
-        + '第二次 resolve 后 CH-5004 落到 1P 的 field 的 dst.slot、chain===null',
+        + '且该卡**已落到 2P 的 field 的 dst.slot**；剩下 1 条且 card===CH-0006、window 仍是 resolve；'
+        + '第二次 resolve 后 CH-0006 落到 1P 的 field 的 dst.slot、chain===null',
         `dst=${JSON.stringify(dst06)}；结算窗口=${JSON.stringify(ch06a && { w: ch06a.window, p: ch06a.priority })}；`
         + `第一次 resolve 后=${JSON.stringify(ch06b && ch06b.items.map(i => ({ seq: i.seq, card: i.card })))}；`
-        + `AR-0056@${f2_06 && f2_06.slot}（dst ${d2slot}）；CH-5004@${f1_06 && f1_06.slot}（dst ${d1slot}）；`
+        + `AR-0056@${f2_06 && f2_06.slot}（dst ${d2slot}）；CH-0006@${f1_06 && f1_06.slot}（dst ${d1slot}）；`
         + `第二次 resolve 后 chain=${JSON.stringify(ch06c)}`,
         !!ch06a && ch06a.window === 'resolve' && ch06a.priority === '1'
-        && !!ch06b && ch06b.items.length === 1 && ch06b.items[0].card === 'CH-5004' && ch06b.window === 'resolve'
+        && !!ch06b && ch06b.items.length === 1 && ch06b.items[0].card === 'CH-0006' && ch06b.window === 'resolve'
         && !!f2_06 && f2_06.slot === d2slot && f2_06.dq === undefined
         && !!f1_06 && f1_06.slot === d1slot
         && ch06c === null,
@@ -2870,10 +2892,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       const gAfter12 = fieldOf(r12, '1').filter(c => c.slot === 'G');
       chk('CH-12', 'char 落进已有角色的格位 → 新卡进墓地（与 move 共用 fieldPlacement）',
         'declare 时显式 slot:"G" 被原样写进 dst；结算后新卡在 trash、不在 field；'
-        + 'G 上仍然只有原来那张角色（1 张、仍是 CH-5001），没有任何一张被顶掉',
+        + 'G 上仍然只有原来那张角色（1 张、仍是 CH-0009），没有任何一张被顶掉',
         `dst=${JSON.stringify(it12.dst)}；结算后 trash 含新卡=${inTrash12}；G 上的卡=${JSON.stringify(gAfter12.map(c => c.c))}；rev 起点=${rev12}`,
         (it12.dst || {}).slot === 'G' && (it12.dst || {}).zone === 'field'
-        && inTrash12 && gAfter12.length === 1 && gAfter12[0].c === 'CH-5001'
+        && inTrash12 && gAfter12.length === 1 && gAfter12[0].c === 'CH-0009'
         && chOf(r12) === null,
         '「一格两张角色」的破弃规则在 move 与 chain 结算里必须是**同一份实现**（fieldPlacement）：'
         + '结算时另写一套「随便塞进去」就会凭空多出第二张角色，而且日志看起来完全正常');
@@ -2893,13 +2915,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const O2 = ops => op(RY, TY2, '', ops);
     // 牌组为什么长这样（全部是**真实卡号**，validCardId 白名单要过）：
     //   CH-1126 / CH-5335B / CH-5436B  零费用角色（cards.json 里 cost=[]）→ 「免费卡当场 paid=true」
-    //   CH-5004                        有费用角色 → 「未付清时 resolve 被拒」
+    //   CH-0006                        有费用角色 → 「未付清时 resolve 被拒」
     //   IT-0001                        道具 → 与角色**同批**宣言（一条 item、同一 dq）
     //   EV-0656                        本期 ast 白名单：costed + requires=[cost-declare] + steps=[draw 1]
     //   CH-0004                        costed + requires 含 tap → 一步都不许执行（[T] 无法被验证）
     //   EV-0136                        choice → 一步都不许执行
     //   EV-9101~EV-9105                不在 cards.json 的占位号（cost 查不到 = 0 费），只当**付费用手牌**
-    const DECK_Y1 = ['CH-1126', 'CH-5335B', 'CH-5436B', 'CH-5004', 'IT-0001', 'EV-0656', 'CH-0004', 'EV-0136',
+    const DECK_Y1 = ['CH-1126', 'CH-5335B', 'CH-5436B', 'CH-0006', 'IT-0001', 'EV-0656', 'CH-0004', 'EV-0136',
       'EV-9101', 'EV-9102', 'EV-9103', 'EV-9104', 'EV-9105'];
     const DECK_Y2 = ['CH-5101', 'AR-0056'];
     let dy = await O1([{ op: 'init', open: 0, cards: DECK_Y1 }]);
@@ -2964,7 +2986,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
     /* Y-03 有费用卡未付清 → resolve 被拒（docs/31 §2.4 的「堵白嫖」）
        同一条断言的后半段：付清之后立刻能结算 —— 只证明「被拒」不够，如果 resolve 永远拒绝，本条会假绿。 */
-    dy = await O1([{ op: 'declare', ids: [YI['CH-5004']], slot: 'H' }]);
+    dy = await O1([{ op: 'declare', ids: [YI['CH-0006']], slot: 'H' }]);
     const itY3 = ((dy.chain || { items: [{}] }).items[0] || {});
     dy = await O2([{ op: 'pass' }]);                       // 非链主 pass → 结算窗口
     const winY3 = (dy.chain || {}).window;
@@ -2978,20 +3000,20 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     chk('Y-03', '有费用卡未付清时 resolve 被拒：warn 含「还有宣言没付清费用」，rev 不变、链不变',
       'declare 后 needsCost===true、paid===false；对手 pass 后已进入结算窗口；此时 resolve → 被拒：'
       + 'warn 含「还有宣言没付清费用」、rev 不变、chain.items 与 window 一字未变（仍停在 resolve 窗口等付费）；'
-      + '随后 payCost → paid===true，再 resolve → 成功：chain===null、CH-5004 落在 1P field 的 dst.slot H'
+      + '随后 payCost → paid===true，再 resolve → 成功：chain===null、CH-0006 落在 1P field 的 dst.slot H'
       + '（证明拒绝的唯一理由就是「没付」，不是「这条链坏了」）',
       `needsCost=${JSON.stringify(itY3.needsCost)} paid=${JSON.stringify(itY3.paid)}；结算窗口=${JSON.stringify(winY3)}；`
       + `warn=${JSON.stringify(wY3.map(x => x.msg))}；rev ${revY3}→${rejY3.rev}；`
       + `items 未变=${JSON.stringify((rejY3.chain || {}).items) === itemsY3}；window=${(rejY3.chain || {}).window}；`
       + `付后 paid=${JSON.stringify(paidY3)}；再 resolve 后 chain=${JSON.stringify(dy.chain)}、`
-      + `H 上是本卡=${fieldY(dy).some(c => c.i === YI['CH-5004'] && c.slot === 'H')}`,
+      + `H 上是本卡=${fieldY(dy).some(c => c.i === YI['CH-0006'] && c.slot === 'H')}`,
       itY3.needsCost === true && itY3.paid === false && winY3 === 'resolve'
       && rejY3.rev === revY3
       && wY3.some(x => /还有宣言没付清费用/.test(x.msg || ''))
       && JSON.stringify((rejY3.chain || {}).items) === itemsY3
       && (rejY3.chain || {}).window === 'resolve'
       && paidY3 === true && dy.chain === null
-      && fieldY(dy).some(c => c.i === YI['CH-5004'] && c.slot === 'H'),
+      && fieldY(dy).some(c => c.i === YI['CH-0006'] && c.slot === 'H'),
       '这是本期最重要的一条：resolve 不校验 paid 就等于把「付费」变成一句建议 —— 玩家宣言完直接结算，'
       + '费用白嫖。被拒还必须**不改状态**（rev 不变、链不动），否则撤销栈里多一帧空快照，'
       + '玩家按 undo 只看到画面不动；而后半段保证这条拒绝是「可恢复」的，不是死锁');
@@ -3695,6 +3717,112 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       + `本轮之外新增=${foreign.length ? JSON.stringify(foreign.slice(0, 5)) : '无'}`,
       leftover.length === 0 && collateral.length === 0,
       'store_data/ 是真实资产目录：清理必须按 id 白名单删，rm -rf 或 *.json 通配会把别人的账号一起带走');
+  }
+
+  /* ---------- Z. P0-b 服务端权威站位校验（docs/32 §2.4 的尾巴） ----------
+     第四期 P0 只做了「前端软辅助」，§2.4 明确写着「绕过前端直发 move/declare 仍能落到非法格」。
+     本段就是那条尾巴的验收：**不走前端**，直接用真实 HTTP 发 op，证明服务端自己会拦。
+     为什么必须另起一间房：本条要的牌组内容很窄（一张只在 DF 可登场的卡 + 一张无点阵记录的卡），
+     掺进 S/T/CH 那些已经摆满的桌面，每条断言的证据都会退化成「先减掉前面用掉的」。
+     编号用 Z- 而不是接着 S-：S 段是 v1.6 格位语义，Z 段是 P0-b 的权威校验，分开编号才能一眼看出是哪一轮在红。
+     判据来源：`data/card_poslimit.json` 的 `"CH-0071":"www/RRR"` = AF 三格全白（G/H/I 不能登场）、
+     DF 三格全红（J/K/L 可以）—— 正是「前端只拦前卫、后卫放行」那条用例服务端化所需的样本。 */
+  section('Z · P0-b 服务端权威站位校验（绕过前端直发 move/declare）');
+  {
+    const rmZ = await mkRoom('QA-站位权威', '');
+    const jZ = await srvPost('join', { player: 'P2z', room: rmZ.room, pass: '' });
+    const RZ = rmZ.room, TZ2 = jZ.json.token;
+    const O1 = ops => op(RZ, rmZ.token, '', ops);
+    const O2 = ops => op(RZ, TZ2, '', ops);
+    const fl1 = st => (((st.zones || {})['1'] || {}).field) || [];
+    const hd1 = st => (((st.zones || {})['1'] || {}).hand) || [];
+    const tr1 = st => (((st.zones || {})['1'] || {}).trash) || [];
+    const decl1 = st => (((st.zones || {})['1'] || {}).decl) || [];
+    const warnZ = st => (((st.secret || {}).warn) || []);
+    const tailZ = (st, n) => ((st.log || []).slice(-n).map(l => l.m || ''));
+    const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+    // CH-0071 = www/RRR（AF G/H/I 全白、DF J/K/L 全红）；CH-6666 不在点阵表里（缺记录 → 一律放行）
+    const ZCH = 'CH-0071', ZFREE = 'CH-6666';
+    let z = await O1([{ op: 'init', open: 0, cards: [ZCH, ZFREE] }]);
+    z = await O1([{ op: 'draw', n: 2 }]);
+    const ZI = {};
+    for (const c of hd1(z)) ZI[c.c] = c.i;
+
+    /* Z-01 绕过前端直发 move：手牌角色 → 自己的 AF 格 G（该卡点阵上是白点）→ 拒绝且零副作用
+       这是 §2.4 那条尾巴的正面复现：前端 deployBlocked() 根本不在场，全靠服务端拦。 */
+    const z01rev = z.rev;
+    const z01 = await O1([{ op: 'move', ids: [ZI[ZCH]], zone: 'field', slot: 'G' }]);
+    const z01w = warnZ(z01);
+    chk('Z-01', '服务端权威校验：手牌角色 CH-0071（www/RRR，AF 三格白点）move 到自己的 AF 格 G → 被拒',
+      'secret.warn 有一条 op==="move" 且 msg 含「不能登场」；rev **不变**（拒绝不改状态）；'
+      + '该卡**仍在手牌**、不在 field、G 格上没有任何卡；也不进墓地（登场制限不是破棄）',
+      `warn=${JSON.stringify(z01w.map(x => x.msg))}；rev ${z01rev}→${z01.rev}；`
+      + `仍在手牌=${hd1(z01).some(c => c.i === ZI[ZCH])}；在 field=${fl1(z01).some(c => c.i === ZI[ZCH])}；`
+      + `G 格的卡=${JSON.stringify(fl1(z01).filter(c => c.slot === 'G').map(c => c.c))}；在 trash=${tr1(z01).some(c => c.i === ZI[ZCH])}；`
+      + `日志尾=${JSON.stringify(tailZ(z01, 1))}`,
+      z01w.some(x => x.op === 'move' && /不能登场/.test(x.msg || ''))
+      && z01.rev === z01rev
+      && hd1(z01).some(c => c.i === ZI[ZCH])
+      && !fl1(z01).some(c => c.i === ZI[ZCH])
+      && !fl1(z01).some(c => c.slot === 'G')
+      && !tr1(z01).some(c => c.i === ZI[ZCH]),
+      '绕过前端直发 move 曾经真的能落到非法格（§2.4 的原始风险）：服务端不校验的话，'
+      + '脚本 / 改包 / 老前端三条路都能把角色摆到点阵禁止的格上，而界面看起来毫无异常。'
+      + '处置必须是「拒绝」而不是「破棄」：fieldPlacement 的 trash 语义是给摆放冲突用的，'
+      + '把玩家因为点错一格而出的一张卡直接烧掉是过度惩罚');
+
+    /* Z-02 同一张卡 → DF 格 J（该卡的红点）→ 正常成功（防「装了个全拒的阀」假绿） */
+    const z02 = await O1([{ op: 'move', ids: [ZI[ZCH]], zone: 'field', slot: 'J' }]);
+    const z02c = fl1(z02).find(c => c.i === ZI[ZCH]) || null;
+    chk('Z-02', '同一张卡 move 到自己的 DF 格 J（红点）→ 正常落格（新校验不是「一律拒绝」）',
+      'warn 里没有任何一条 move 的拒绝；该卡在 field 且 slot==="J"、layer==="char"；已离开手牌',
+      `warn=${JSON.stringify(warnZ(z02).map(x => x.msg))}；该卡=${JSON.stringify(z02c && { slot: z02c.slot, layer: z02c.layer })}；`
+      + `仍在手牌=${hd1(z02).some(c => c.i === ZI[ZCH])}`,
+      !warnZ(z02).some(x => x.op === 'move')
+      && !!z02c && z02c.slot === 'J' && z02c.layer === 'char'
+      && !hd1(z02).some(c => c.i === ZI[ZCH]),
+      '只证明「被拒」是不够的：一个把所有人都拒掉的阀会让 Z-01 假绿，而玩家的正常操作全部变成死键 ——'
+      + '「缺记录 / 未命中一律放行」这条软辅助纪律必须在正向对照里同时被证明');
+
+    /* Z-03 场内换位：已在 J 的这张卡搬到 G（点阵上的白点格）→ 不受点阵影响（src 不是 hand）
+       与同名拦截同一条纪律：登场制限是「登场」的合法性条件，搬运不是登场。 */
+    const z03 = await O1([{ op: 'move', ids: [ZI[ZCH]], zone: 'field', slot: 'G' }]);
+    const z03c = fl1(z03).find(c => c.i === ZI[ZCH]) || null;
+    chk('Z-03', '场内换位（src 是 field 不是 hand）：J → G（白点格）→ 正常搬运，不受点阵影响',
+      'warn 为空；该卡仍在 field 且 slot==="G"（搬运成功）；不在 trash',
+      `warn=${JSON.stringify(warnZ(z03).map(x => x.msg))}；该卡 slot=${z03c && z03c.slot}；在 trash=${tr1(z03).some(c => c.i === ZI[ZCH])}`,
+      warnZ(z03).length === 0 && !!z03c && z03c.slot === 'G'
+      && !tr1(z03).some(c => c.i === ZI[ZCH]),
+      '搬一张已经在场上的卡不是「登场」：点阵约束的是登场那一刻。'
+      + '若按格位无条件判，玩家把自己的角色从前卫挪到后卫都会被拒 —— 而这条路径前端根本不会拦（它只拦手牌→场地）');
+
+    /* Z-04 无点阵记录的卡 → 放行（缺记录不代表不能登场，这是软辅助纪律的硬要求） */
+    const z04 = await O1([{ op: 'move', ids: [ZI[ZFREE]], zone: 'field', slot: 'H' }]);
+    const z04c = fl1(z04).find(c => c.i === ZI[ZFREE]) || null;
+    chk('Z-04', '无点阵记录的卡号（CH-6666 不在 card_poslimit.json 里）→ 放行，正常落格',
+      'warn 为空；该卡在 field 且 slot==="H"（即使 H 对别的卡是白点，对本卡没有约束）',
+      `warn=${JSON.stringify(warnZ(z04).map(x => x.msg))}；该卡 slot=${z04c && z04c.slot}；layer=${z04c && z04c.layer}`,
+      !warnZ(z04).some(x => x.op === 'move') && !!z04c && z04c.slot === 'H',
+      '数据文件是**辅助**而不是白名单：缺一条记录就把那张卡封死，会让每个新卡包上线当天变成「一张都下不了场」。'
+      + 'docs/19 §3.4 与 docs/32 §2.2 都写死这一条 —— 宁可漏拦，不可误杀');
+
+    /* Z-05 act=poslimit 仍是纯公开数据（服务端加了校验，别顺手把接口口径改了） */
+    const zpl = await srvGetText('poslimit', {});
+    const zplj = zpl.json || {};
+    const zkeys = Object.keys(zplj);
+    chk('Z-05', 'act=poslimit 仍返回 9827 条点阵，且顶层只有公开字段（无房间 / token / 账号）',
+      'HTTP 200；count===9827；poslimit 是对象且 CH-0071==="www/RRR"、CH-0003==="wRw/RwR"；'
+      + '顶层键只有 ok/count/poslimit（不含 room/token/pass/uid/seats 等）；响应无 PHP Notice/Fatal',
+      `status=${zpl.status} count=${zplj.count} 顶层键=${JSON.stringify(zkeys)}；`
+      + `CH-0071=${JSON.stringify((zplj.poslimit || {})['CH-0071'])} CH-0003=${JSON.stringify((zplj.poslimit || {})['CH-0003'])}；`
+      + `干净 JSON=${cleanOK(zpl)}`,
+      zpl.status === 200 && zplj.count === 9827 && isObj(zplj.poslimit)
+      && (zplj.poslimit || {})['CH-0071'] === 'www/RRR' && (zplj.poslimit || {})['CH-0003'] === 'wRw/RwR'
+      && zkeys.every(k => ['ok', 'count', 'poslimit'].includes(k))
+      && cleanOK(zpl),
+      '点阵是公开数据（不含任何对局/账号信息），所以它才允许匿名取；这条同时钉住「服务端校验上线后接口口径没变」——'
+      + '前端 POSLIMIT 与 AI allowedSlots() 都读它，字段名一改两边同时静默降级成「全部放行」');
   }
 
   /* ---------- 汇总 ---------- */

@@ -488,36 +488,112 @@ function firstEmptySlot(array $zones, string $layer): ?string {
     }
     return $layer === 'item' ? ($tail ?? 'G') : null;
 }
+// 登场制限点阵（docs/32 §2.2，P0-b 权威校验）：卡号 → 允许登场的格位集合。
+// ⚠️ 判据必须与 web/app.js 的 posAllowedSlots() 和 tools/ai_opponent.js 的 allowedSlots() **逐字对齐**：
+//   格式 "aaa/bbb"，a 段三位 = AF 的 G/H/I，b 段三位 = DF 的 J/K/L；R = 红点 = 可登场，w = 白点 = 不可。
+//   全库只有 R / w 两种字符（9827 条实测）；"www/www" = 有记录但任何格都不能登场。
+// 返回 null = **无有效记录**（缺条目 / 格式非法 / 数据文件读不到）→ 调用方一律放行。
+// 这是软辅助纪律（docs/19 §3.4）：数据缺失绝不能把正常操作变成死键，只有「有记录且格位不在允许集」才算非法。
+function posLimitSlots(string $cardNo): ?array {
+    static $map = null;
+    if ($map === null) {
+        $map = [];
+        $file = dirname(__DIR__) . '/data/card_poslimit.json';
+        if (is_file($file)) {
+            $j = json_decode((string)@file_get_contents($file), true);
+            if (is_array($j)) $map = $j;
+        }
+    }
+    $v = $map[$cardNo] ?? null;
+    if (!is_string($v) || !preg_match('/^[Rw]{3}\/[Rw]{3}$/', $v)) return null;   // 与本文件外两处同一判据
+    $out = [];
+    for ($i = 0; $i < 6; $i++) if ($v[$i < 3 ? $i : $i + 1] === 'R') $out[] = SLOTS[$i];
+    return $out;
+}
 // 场地落点判定 —— **唯一实现**。move（手动搬运）与 chain 的 resolve（按 dst 送卡）都必须走这里：
 // 两边各写一套的话，「一格两张角色」会在一处破棄、在另一处硬塞进去，而界面上两种操作看起来完全一样。
 // 规则出处与 move 原实现逐字一致：0310 716/719（一格两张角色 → 后放的破棄）、
 // 0310 725/728（一格两张场地 → 后放的破棄）、0240 522/525（一个角色只装备 1 张道具）、
 // 「6 格已满 → 破棄」（不是拒绝，沿用本文件「规则不满足 → 破棄」的既有约定）。
-// 返回 ['slot'=>最终格位, 'trash'=>破弃原因（'' = 允许落地）, 'host'=>道具宿主实例 id（0 = 无）]
-function fieldPlacement(array $r, string $seat, string $layer, string $slot, int $cidI, int $hostId = 0): array {
+// 返回 ['slot'=>最终格位, 'trash'=>破弃原因（'' = 允许落地）, 'host'=>道具宿主实例 id（0 = 无）,
+//       'deny'=>拒绝原因（'' = 不拒绝，见下）]
+//
+// P0-b（docs/32 §2.4 的尾巴）：登场制限也在这里判，**不另写一套**。
+//   · 只判「同时满足」的窄范围：$fromHand 为真（卡来自自己手牌）+ layer==='char' +
+//     玩家明确指了 SLOTS 六格之一（$slot 不是自动补位的）。横置区 / 场内换位（src≠hand）/
+//     道具・场地・其他 layer / 对方场地 / 卡组顶底 peek 一律不判 —— 与前端「只拦手牌→场地」同一条纪律。
+//   · 非法时返回 deny 而不是 trash：fieldPlacement 现有的 trash 语义是「摆放冲突 → 破弃」
+//     （格被占 / 道具上限 / 6 格已满）。登场制限是**合法性条件**，把玩家的卡直接烧掉是过度惩罚，
+//     所以单独给一条通道，由调用方用 secret.warn 拒绝、卡留在原处。
+//   · 缺记录 / 格式非法 / 数据文件读不到 → posLimitSlots() 返回 null → 放行（软辅助纪律）。
+function fieldPlacement(array $r, string $seat, string $layer, string $slot, int $cidI, int $hostId = 0,
+                        string $cardNo = '', bool $fromHand = false): array {
+    // 登场制限必须在「自动补位」之前看玩家**实际要的**格：没指格位时是服务端自己在挑，
+    // 拿服务端挑的结果去拒绝玩家，等于因为一个玩家没做的决定把操作变成死键。
+    if ($fromHand && $layer === 'char' && in_array($slot, SLOTS, true)) {
+        $allow = posLimitSlots($cardNo);
+        if ($allow !== null && !in_array($slot, $allow, true))
+            return ['slot' => $slot, 'trash' => '', 'host' => 0, 'deny' => '这张卡不能登场到该格位'];
+    }
     if (!in_array($slot, SLOTS, true)) $slot = (string)(firstEmptySlot($r['zones'][$seat] ?? [], $layer) ?? '');
-    if (!in_array($slot, SLOTS, true)) return ['slot' => '', 'trash' => '6 格已满，卡被破坏', 'host' => 0];
+    if (!in_array($slot, SLOTS, true)) return ['slot' => '', 'trash' => '6 格已满，卡被破坏', 'host' => 0, 'deny' => ''];
     $zones = $r['zones'][$seat] ?? [];
     if ($layer === 'char') {
         $occ = slotCharAnywhere($zones, $slot);
-        if ($occ && (int)$occ['i'] !== $cidI) return ['slot' => $slot, 'trash' => "格 $slot 已有角色，新角色被破坏", 'host' => 0];
+        if ($occ && (int)$occ['i'] !== $cidI) return ['slot' => $slot, 'trash' => "格 $slot 已有角色，新角色被破坏", 'host' => 0, 'deny' => ''];
     } elseif ($layer === 'area') {
-        if (slotArea($zones['field'] ?? [], $slot)) return ['slot' => $slot, 'trash' => "格 $slot 已有场地卡，新场地卡被破坏", 'host' => 0];
+        if (slotArea($zones['field'] ?? [], $slot)) return ['slot' => $slot, 'trash' => "格 $slot 已有场地卡，新场地卡被破坏", 'host' => 0, 'deny' => ''];
     } elseif ($layer === 'item') {
         if ($hostId > 0) {
             // 宿主由 chain 按 seq 锁定（docs/28 §3.1 dst.host）：可能还在宣言区没上场，
             // 所以这里**不要求它此刻就在 field 上**，只校验装备上限（同一宿主不能塞第二张）。
-            if (count(slotItems($zones, $hostId)) >= ITEM_LIMIT) return ['slot' => $slot, 'trash' => '角色已装备道具，新道具被破坏', 'host' => 0];
-            return ['slot' => $slot, 'trash' => '', 'host' => $hostId];
+            if (count(slotItems($zones, $hostId)) >= ITEM_LIMIT) return ['slot' => $slot, 'trash' => '角色已装备道具，新道具被破坏', 'host' => 0, 'deny' => ''];
+            return ['slot' => $slot, 'trash' => '', 'host' => $hostId, 'deny' => ''];
         }
         // 手动搬运（move）没有 host 参数：一如既往按格反查宿主，前端给的 host 一律不认
         $hc = slotCharAnywhere($zones, $slot) ?? findCharInSlot($zones['field'] ?? [], $slot);   // 后者仅兜底没 layer 的老数据
-        if ($hc === null) return ['slot' => $slot, 'trash' => "格 $slot 无角色，道具被破坏", 'host' => 0];
-        if (count(slotItems($zones, (int)$hc['i'])) >= ITEM_LIMIT) return ['slot' => $slot, 'trash' => '角色已装备道具，新道具被破坏', 'host' => 0];
-        return ['slot' => $slot, 'trash' => '', 'host' => (int)$hc['i']];
+        if ($hc === null) return ['slot' => $slot, 'trash' => "格 $slot 无角色，道具被破坏", 'host' => 0, 'deny' => ''];
+        if (count(slotItems($zones, (int)$hc['i'])) >= ITEM_LIMIT) return ['slot' => $slot, 'trash' => '角色已装备道具，新道具被破坏', 'host' => 0, 'deny' => ''];
+        return ['slot' => $slot, 'trash' => '', 'host' => (int)$hc['i'], 'deny' => ''];
     }
     // other（EV 等）不占任何层：不校验，允许落在任意格（手动桌面不想拦玩家摆事件卡）
-    return ['slot' => $slot, 'trash' => '', 'host' => 0];
+    return ['slot' => $slot, 'trash' => '', 'host' => 0, 'deny' => ''];
+}
+// move 的登场制限前置检查（P0-b）：**只做摘取与分流，判据仍在 fieldPlacement() 里**。
+// 为什么必须在 applyOps 的压快照之前判：被拒的操作一旦走过 removeCard，卡已经离开手牌；
+// 而「拒绝」的契约是**不改任何状态、rev 不变**（与 rotate / wakeup / pay / chainPrecheck 同一口径），
+// 所以只能在动手之前问一次。fieldPlacement() 是纯函数（只读 $r），这里充当它的 dry-run 调用方。
+// 只问「手牌角色 → 自己的场地格、且玩家明确指了六格之一」这几种；其余一律返回 '' 放行：
+//   · src 不是 hand（场内换位 / 横置区拿回来 / 卡组顶底）——与同名拦截同一条纪律，绝不误伤搬运；
+//   · 目标是对方场地或别的区 —— AF/DF 是相对**自己**场地的登场制限，交给对手是搬运；
+//   · 没给 slot 也没给 x/y —— 那是服务端自动补位，替玩家挑的格不能反过来把玩家的操作卡死；
+//   · 非角色 layer —— 道具 / 场地 / 事件不套角色登场制限。
+// 老前端只发 x/y 时按 slotFromXY 反算格位：坐标就是玩家落点，同样算「玩家的选择」（S-11 的兼容路径）。
+function movePosDeny(array $r, string $seat, array $op): string {
+    if (sstr($op['zone'] ?? '') !== 'field') return '';
+    $dstSeat = sstr($op['dstSeat'] ?? '');
+    if ($dstSeat === '') $dstSeat = $seat;
+    if ($dstSeat !== $seat) return '';
+    $req = strtoupper(trim(sstr($op['slot'] ?? '')));
+    if (!in_array($req, SLOTS, true) && (isset($op['x']) || isset($op['y'])))
+        $req = slotFromXY($dstSeat, (int)($op['x'] ?? 0), (int)($op['y'] ?? 0));
+    if (!in_array($req, SLOTS, true)) return '';
+    $ids = $op['ids'] ?? [];
+    if (!is_array($ids)) return '';
+    foreach ($ids as $cid) {
+        if (!is_scalar($cid)) continue;
+        // 只认**自己手牌**里的卡：move 本来也只在自己座位里找卡（跨座位会被静默跳过）
+        $card = null;
+        foreach (($r['zones'][$seat]['hand'] ?? []) as $c)
+            if ((int)($c['i'] ?? 0) === (int)$cid) { $card = $c; break; }
+        if ($card === null) continue;
+        $lay = sstr($card['layer'] ?? '');
+        if (!in_array($lay, ['char', 'area', 'item', 'other'], true)) $lay = cardLayer(sstr($card['c'] ?? ''));
+        if ($lay !== 'char') continue;
+        $v = fieldPlacement($r, $seat, $lay, $req, (int)$cid, 0, sstr($card['c'] ?? ''), true);
+        if (($v['deny'] ?? '') !== '') return (string)$v['deny'];
+    }
+    return '';
 }
 // 破棄统一入口（0240/0310：越界一律「先进墓地 + 写日志」，不是拒绝操作）
 function trashCard(array &$r, string $seat, array $card): void {
@@ -883,11 +959,23 @@ function chainSendCard(array &$r, string $seat, array $item, array $items): stri
         }
         if ($hostId === 0) return '卡 ' . $cid . ' 留在宣言区（承载角色不在场，请手动装备）';
     }
-    array_splice($r['zones'][$seat]['decl'], $k, 1);
-    unset($card['dq'], $card['pd'], $card['g'], $card['ref']);
     $layer = sstr($item['layer'] ?? '');
     if (!in_array($layer, ['char', 'area', 'item', 'other'], true)) $layer = cardLayer(sstr($card['c'] ?? ''));
-    $v = fieldPlacement($r, $seat, $layer, $slot, $cid, $hostId);
+
+    // P0-b 登场制限（docs/32 §2.4 的尾巴）：resolve 这一拍就是「被宣言送出的角色真的登场」。
+    // 生效条件与 move 那条**同一份判据**（都走 fieldPlacement，不另写一套）：layer=char、
+    // 目标是自己的场地格（$seat 恒为宣言者自己的座位）、且 dst 明确指了六格之一。
+    // 缺记录 / 格式非法 / 数据读不到 → posLimitSlots 返回 null → 放行（软辅助纪律）。
+    // 非法时**不破棄**：卡留在宣言区 + 回一句给日志，玩家换一个合法格位再结算即可。
+    // 这与「一格两张角色 → 破弃」不冲突：那是摆放冲突，这是合法性条件，把玩家的卡烧掉是过度惩罚。
+    // 为什么判在 array_splice 之前：拒绝的契约是「不改任何状态」，卡一旦出了宣言区就得再塞回去。
+    $pre = fieldPlacement($r, $seat, $layer, $slot, $cid, $hostId, sstr($card['c'] ?? ''), true);
+    if (($pre['deny'] ?? '') !== '') {
+        return '卡 ' . $cid . ' 留在宣言区（' . $pre['deny'] . '，请换一个合法的格位）';
+    }
+    array_splice($r['zones'][$seat]['decl'], $k, 1);
+    unset($card['dq'], $card['pd'], $card['g'], $card['ref']);
+    $v = $pre;
     if ($v['trash'] !== '') {                            // 「已有角色 / 6 格已满 / 无宿主」一律破棄而非拒绝（沿用 move 的口径）
         trashCard($r, $seat, $card);
         return '卡 ' . $cid . ' 破弃（' . $v['trash'] . '）';
@@ -976,6 +1064,15 @@ function chainPrecheck(array $r, string $seat, array $op): string {
                 if (!in_array($lay, ['char', 'area', 'item', 'other'], true)) $lay = cardLayer(sstr($src['c'] ?? ''));
                 if (chainDst($r, $seat, $lay, $op) === null)
                     return '道具的 host 必须指向连锁里自己那条角色宣言（host = 那条宣言的 seq）';
+                // P0-b 登场制限（docs/32 §2.4 的尾巴）：宣言阶段就把非法格位挡下来。
+                // 判据仍是 fieldPlacement()（唯一实现），这里只把它当 dry-run 调用；
+                // 卡来自手牌、layer=char、且玩家**明确给了**六格之一才判 —— dst 留 null（未指定格位）
+                // 不算非法，那条走「结算时留在宣言区，请手动登场」，与 §2.4 的「不许猜」一致。
+                $wanted = sstr(chainDst($r, $seat, $lay, $op)['slot'] ?? '');
+                if ($lay === 'char' && in_array($wanted, SLOTS, true)) {
+                    $pv = fieldPlacement($r, $seat, 'char', $wanted, $cid, 0, sstr($src['c'] ?? ''), true);
+                    if (($pv['deny'] ?? '') !== '') return (string)$pv['deny'];
+                }
             }
             return '';
         }
@@ -1184,6 +1281,19 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 continue;                            // rev 不变、不压快照
             }
         }
+        // P0-b 登场制限（docs/32 §2.4 的尾巴）：手牌角色 → 自己场地格 的权威校验。
+        // 与 rotate / wakeup / pay / chainPrecheck 同构 —— 拒绝只进 secret.warn，rev 不变、不压快照：
+        // 否则撤销栈里多一帧「什么都没变」的空快照，玩家按 undo 只看到画面不动（这个坑本文件踩过多次）。
+        // 判据本身在 fieldPlacement()（唯一实现），这里只是它的 dry-run 调用点，绝不另写一套。
+        if ($t === 'move') {
+            $posMsg = movePosDeny($r, $seat, $op);
+            if ($posMsg !== '') {
+                $secret['warn'][] = ['op' => 'move',
+                                     'ids' => array_map('intval', array_slice((array)($op['ids'] ?? []), 0, 4)),
+                                     'msg' => $posMsg];
+                continue;                            // rev 不变、不压快照、卡留在原处
+            }
+        }
         // 每个非 undo op 执行前：操作序号 +1，并压入快照（深拷贝，≤20）
         if ($t !== 'undo') {
             if (!isset($r['hist'])) $r['hist'] = ['1' => [], '2' => []];
@@ -1291,6 +1401,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     // 只在**自己座位**的区域内查找：跨座位搜卡会让对手偷走我方手牌/卡组顶并直接读到卡号。
                     // ⚠️ 必须带上 TAPPED：漏了这一步，横置区的卡永远移不出来（解除横置静默失效）
                     $found = null;
+                    $srcZn = '';     // 这张卡是从哪个区搬出来的（'' = 没找到；P0-b 只对 'hand' 判登场制限）
                     // v2.4（docs/17 §3.5-③）：**幻影不可搬运**。
                     // 必须先「探测」再删：旧写法 removeCard 直接取出，随后那句 unset(g) 会把幻影洗成一张真卡 ——
                     // 而本体还躺在 field/trash 里，一拖就凭空复制一张（比静默失效更糟：它悄悄破坏卡数守恒）。
@@ -1302,6 +1413,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                         if ($probe === null) continue;
                         if (isset($probe['g'])) break;   // 命中幻影：放弃这张，不产生任何副作用
                         $found = removeCard($r, $seat, $zn, (int)$cid);
+                        $srcZn = $zn;                    // 来源区（P0-b 登场制限只对 hand 生效）
                         break;
                     }
                     if (!$found) continue; // 不存在/属对手/是幻影：静默跳过（与 stack/marker 语义一致）
@@ -1333,10 +1445,19 @@ function applyOps(array &$r, string $seat, array $ops): array {
                         //     横置区里没有来源格可归位，一切按本次落点重新计算。
                         // 🔗 判定本身在 fieldPlacement() —— 与 chain 的 resolve 共用同一份实现，
                         //    见那个函数的注释（一格两张角色/场地、道具上限 1、6 格已满 → 破棄）。
+                        //    P0-b：卡来自**自己手牌**时把卡号一起传进去，让它顺带判登场制限（点阵）。
+                        //    src 不是 hand（场内换位 / 横置区拿回 / 卡组顶底）→ $fromHand=false，一字不改旧行为。
                         $req = strtoupper(trim(sstr($op['slot'] ?? '')));
                         if (!in_array($req, SLOTS, true) && (isset($op['x']) || isset($op['y'])))
                             $req = slotFromXY($dstSeat, (int)($op['x'] ?? 0), (int)($op['y'] ?? 0));
-                        $v = fieldPlacement($r, $dstSeat, $layer, $req, $cidI);
+                        $fromHand = ($srcZn === 'hand' && $dstSeat === $seat);
+                        $v = fieldPlacement($r, $dstSeat, $layer, $req, $cidI, 0,
+                                            sstr($found['c'] ?? ''), $fromHand);
+                        if (($v['deny'] ?? '') !== '') {   // 登场制限：拒绝（不是破棄），卡回原区、不改状态
+                            insertCard($r, $seat, $srcZn, $found, $where);
+                            addLog($r, $seat, $v['deny'] . '（卡 ' . $cidI . '）');
+                            continue;
+                        }
                         $slot = $v['slot'];
                         if ($v['trash'] !== '') { $dstZn = 'trash'; addLog($r, $seat, $v['trash']); }
                         elseif ($v['host'] > 0) $found['host'] = (int)$v['host'];

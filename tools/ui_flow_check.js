@@ -53,6 +53,13 @@ function injectEngine(w) {
 /* ────────── 结果收集 ────────── */
 const R = [];
 let SEC = '';
+/* P0-b（docs/32 §2.4）专用替身卡：服务端现在会对「手牌角色 → 自己场地格」判登场制限点阵。
+ * 本文件里原本大量用 CH-0003（wRw/RwR）把角色摆到 **G** 格，而 G 对它是白点 —— 服务端会正当拒绝，
+ * 表现为「卡没上场 / chain 起不来」，一批断言会以看似无关的方式变红（U-E06 选中数 0、B-U01 chain=null…）。
+ * CH-1649 = RRR/RRR（六格皆可登场）、cost 2（仍是有费用角色）、效果文本为空（rels 三类全 false，
+ * 所以「不关心任何关系 → 旧行为三类全亮」这个被测前提一字不变）。放在模块作用域：
+ * N 段（引擎）与 O 段（落点手势）的块级作用域互相看不见，提到这里两边都能用一份。 */
+const RELCH = 'CH-1649';
 function section(n) { SEC = n; console.log('\n===== ' + n + ' ====='); }
 function chk(id, scene, expect, actual, ok, ev) {
   R.push({ id, sec: SEC, scene, expect, actual, ok: !!ok, ev: ev || '' });
@@ -2712,8 +2719,13 @@ function tapOps(w) {
     ew.window.close();
 
     /* ════ U-E06 / U-E07：共用一次 boot（同 state、同选中卡，两个断言的观测面必须一致）════
-       选 1P 的 G 格（非中列，镜像能看出来）：CH-0003 的 rels 三类全 false → 走「旧行为三类全亮」，
-       于是同列的其他 3 格（1J / 2I / 2L）与相邻、同序列都会亮，self 那格必须一个类都没有。 */
+       选 1P 的 G 格（非中列，镜像能看出来）：卡片的 rels 三类全 false → 走「旧行为三类全亮」，
+       于是同列的其他 3 格（1J / 2I / 2L）与相邻、同序列都会亮，self 那格必须一个类都没有。
+       ⚠️ P0-b（docs/32 §2.4）：服务端现在会对「手牌角色 → 自己场地格」判登场制限点阵。
+       原来这里用 CH-0003（wRw/RwR，G 是白点）—— 服务端会正当拒绝这条 move，卡根本不上场，
+       后面「选中 1P 的 G 格卡」就选不到任何东西（U-E06/E07/E09 一起红）。
+       换成 CH-1649：RRR/RRR（六格皆可登场）、cost 2、效果文本为空 ⇒ rels 三类全 false，
+       正好保持「走旧行为三类全亮」这个被测前提不变。断言一个字未改。 */
     const rmG = await (await fetch(API + '?act=create', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ player: 'UI引擎G', name: 'QA-引擎G', pass: '' }),
@@ -2723,7 +2735,7 @@ function tapOps(w) {
     stubTableRect(ug.w);
     ug.w.eval(`me = {seat:'1', token:'${rmG.token}', room:'${rmG.room}', pass:''}; $("#lobby").hidden=true; $("#tableScreen").hidden=false; startPolling();`);
     await sleep(1000);
-    await ug.w.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0003'] });
+    await ug.w.LyceeApp.op({ op: 'init', open: 0, cards: [RELCH] });
     await ug.w.LyceeApp.op({ op: 'draw', n: 1 });
     await sleep(250);
     const gHand = (((ug.w.LyceeApp.getState().zones || {})['1'] || {}).hand || [])[0];
@@ -2824,18 +2836,20 @@ function tapOps(w) {
     stubTableRect(um.w);
     um.w.eval(`me = {seat:'1', token:'${rmM.token}', room:'${rmM.room}', pass:''}; $("#lobby").hidden=true; $("#tableScreen").hidden=false; startPolling();`);
     await sleep(1000);
-    await um.w.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-1899', 'CH-0003'] });
+    // P0-b：B 那张同样要摆到自己的 G 格。CH-0003 的 G 是白点（服务端会拒），换成六格皆可的 CH-1649；
+    // 契约前提「B 不关心任何关系」由它空的效果文本保证（与原来 CH-0003 的 rels 三类全 false 等价）。
+    await um.w.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-1899', RELCH] });
     await um.w.LyceeApp.op({ op: 'draw', n: 2 });
     await sleep(250);
     const mHand = (((um.w.LyceeApp.getState().zones || {})['1'] || {}).hand || []);
     const pick = cid => mHand.find(x => x && x.c === cid);
-    const hA = pick('CH-1899'), hB = pick('CH-0003');       // A=关心同列，B=不关心任何关系
+    const hA = pick('CH-1899'), hB = pick(RELCH);            // A=关心同列，B=不关心任何关系
     await um.w.LyceeApp.op({ op: 'move', ids: [hA && hA.i], zone: 'field', slot: 'K' });
     await um.w.LyceeApp.op({ op: 'move', ids: [hB && hB.i], zone: 'field', slot: 'G' });
     await sleep(700);
     const mField = (((um.w.LyceeApp.getState().zones || {})['1'] || {}).field || []);
     const idA = (mField.find(x => x && x.c === 'CH-1899') || {}).i;
-    const idB = (mField.find(x => x && x.c === 'CH-0003') || {}).i;
+    const idB = (mField.find(x => x && x.c === RELCH) || {}).i;
     const imgOf = id => um.w.document.querySelector(`#table .zone[data-zone="field"][data-seat="1"] .cardimg[data-cardid="${id}"]`);
     const imA = imgOf(idA), imB = imgOf(idB);
     if (imA) imA.classList.add('sel');
@@ -3355,11 +3369,15 @@ function tapOps(w) {
     {
       const d1 = await mkDesk('UI三期槽位');
       const w1 = d1.w, sent1 = d1.sent;
-      await w1.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0002', 'CH-0003'] });   // 两张都是角色、都不含 IT
+      // ⚠️ P0-b（docs/32 §2.4）：服务端现在会对「手牌角色 → 自己场地格」判登场制限点阵。
+      // 本条把角色拖到自己的 **G** 格，CH-0003 = wRw/RwR（G 是白点）→ 服务端正当拒绝，chain 起不来。
+      // 换成 CH-1649（RRR/RRR 六格皆可、cost 2 ⇒ 仍是有费用角色）：本条测的是 declare 的 wire 形状
+      // 与 dst.slot，与卡号无关，断言一字未改。
+      await w1.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0002', RELCH] });   // 两张都是角色、都不含 IT
       await w1.LyceeApp.op({ op: 'draw', n: 2 });
       await sleep(240);
       const st1 = w1.LyceeApp.getState().zones['1'];
-      const id1 = (st1.hand.find(c => c.c === 'CH-0003') || {}).i;
+      const id1 = (st1.hand.find(c => c.c === RELCH) || {}).i;
       const [gx1, gy1] = slotCenter(w1, '1', 'G');
       sent1.length = 0;
       const el1 = handImgAt(w1, id1);
@@ -3391,11 +3409,12 @@ function tapOps(w) {
     {
       const d2 = await mkDesk('UI三期多张');
       const w2b = d2.w, sent2b = d2.sent;
-      await w2b.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0003', 'IT-0191'] });
+      // P0-b：本条也把角色拖到自己的 G 格 → 用六格皆可的 RELCH 替掉 CH-0003（同样的 cost>0 角色卡）。
+      await w2b.LyceeApp.op({ op: 'init', open: 0, cards: [RELCH, 'IT-0191'] });
       await w2b.LyceeApp.op({ op: 'draw', n: 2 });
       await sleep(240);
       const st2b = w2b.LyceeApp.getState().zones['1'];
-      const idC2 = (st2b.hand.find(c => c.c === 'CH-0003') || {}).i;
+      const idC2 = (st2b.hand.find(c => c.c === RELCH) || {}).i;
       const idI2 = (st2b.hand.find(c => c.c === 'IT-0191') || {}).i;
       const [gx2, gy2] = slotCenter(w2b, '1', 'G');
       sent2b.length = 0;
@@ -3493,11 +3512,12 @@ function tapOps(w) {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ room: rm4.room, pass: '', token, ops }),
       }).then(r => r.json());
-      await w4.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0003', 'CH-0002'] });
+      // P0-b：本条同样拖到自己的 G 格 → 用六格皆可的 RELCH（cost 2 ⇒ 未付清语义不变）。
+      await w4.LyceeApp.op({ op: 'init', open: 0, cards: [RELCH, 'CH-0002'] });
       await w4.LyceeApp.op({ op: 'draw', n: 2 });
       await sleep(240);
       const st4 = w4.LyceeApp.getState().zones['1'];
-      const id4 = (st4.hand.find(c => c.c === 'CH-0003') || {}).i;   // 要钱的角色（cost 2）
+      const id4 = (st4.hand.find(c => c.c === RELCH) || {}).i;   // 要钱的角色（cost 2）
       const [gx4, gy4] = slotCenter(w4, '1', 'G');
       sent4.length = 0;
       const el4 = handImgAt(w4, id4);
