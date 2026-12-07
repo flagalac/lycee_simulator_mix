@@ -993,6 +993,101 @@ function chainResolve() {
     toast(j.chain ? '已结算 1 条连锁，还有连锁等待结算' : '这条连锁已结算完毕（明细见日志）', 2600);
   });
 }
+/* ══════════ 能力对应（第四期 P2-b，docs/32 §9；规则 1105 的第一/第二类）══════════
+ * 与「从手牌选卡对应」的本质差异：能力对应是**场上已有角色 → 使用它的能力 → 卡不移动**
+ * （规则 1462 明写宣言的卡不进宣言区）。所以它是一条**不带卡的支路**：
+ *   wire 上发 {op:'respond', ability:{i:<角色实例 id>, n:<能力序号，从 0 起>}}，ids 为空。
+ *
+ * 🚨 能力条目的解析**只在服务端**（server/rules/abilities.php 的 lycee_card_abilities）。
+ * 前端绝不在 CARDS[cid].eff 上再写一遍：AGENTS §5 第 1 条 —— 凭印象写进契约的分支会整条变死代码、
+ * 而且不报错。这里只做一件事：把服务端给的条目画出来。
+ *
+ * 缓存：按卡号缓存整份条目表（卡面数据不随对局变化，一次拉过就不重拉）。
+ * 失败口径与 POSLIMIT 同一条软辅助纪律：拉不到 ⇒ 当作「这张卡没有可对应能力」，
+ * 绝不把正常操作变死键，也不弹假的能力条目。 */
+const ABILITY_CACHE = Object.create(null);   // cid -> 条目数组（拉过才有键）
+let ABILITY_PENDING = null;                  // 进行中的一次批量请求（同一帧内多个调用共用）
+let ABILITY_FAIL_AT = 0;                     // 上次失败的时刻：失败后 30s 内不再重试
+// 批量拉取（服务端上限 40 张）：只问**还没缓存过**的卡号，拉回来整批写缓存。
+// 失败不写缓存（之后还能重试），也不抛 —— 与 POSLIMIT 同一条软辅助纪律。
+// ⚠️ 失败必须有退避：renderTable 会随轮询反复进来，无退避的话一次接口故障就变成每 700ms 一次请求风暴。
+function fetchAbilities(cids) {
+  const need = [...new Set((cids || []).filter(c => c && !ABILITY_CACHE[c]))].slice(0, 40);
+  if (!need.length) return Promise.resolve();
+  if (ABILITY_PENDING) return ABILITY_PENDING;         // 同一时间只发一批
+  if (Date.now() - ABILITY_FAIL_AT < 30000) return Promise.resolve();
+  ABILITY_PENDING = api({ act: 'abilities', cids: need.join(',') }).then(j => {
+    const map = (j && j.abilities) || {};
+    // 服务端漏给的卡号也写空数组（= 确实没有能力），否则每一帧都会重拉同一张
+    for (const c of need) ABILITY_CACHE[c] = Array.isArray(map[c]) ? map[c] : [];
+    return j;
+  }).catch(() => {
+    ABILITY_FAIL_AT = Date.now();
+    console.warn('能力条目未加载，本帧不显示能力对应入口');
+    return null;
+  }).then(r => { ABILITY_PENDING = null; return r; });
+  return ABILITY_PENDING;
+}
+// 自己场上「有可宣言能力」的角色：返回 [{card, list:[条目…]}]。只读状态，不碰任何区。
+function myFieldAbilities() {
+  const zs = (S && S.zones) ? S.zones[mySeat()] : null;
+  const field = (zs && Array.isArray(zs.field)) ? zs.field : [];
+  const out = [];
+  for (const c of field) {
+    if (!c || !c.c) continue;
+    if ((c.layer || layerOf(c.c)) !== 'char') continue;   // 只有角色有「能力」这回事
+    const list = ABILITY_CACHE[c.c];
+    if (!Array.isArray(list) || !list.length) continue;
+    // declarable!==true 的条目**不上按钮**：服务端也会拒（两条口子口径一致，但前端不该先摆一个点了必被拒的键）
+    const ok = list.map((a, n) => ({ a, n })).filter(x => x.a && x.a.declarable === true);
+    if (!ok.length) continue;
+    out.push({ card: c, list: ok });
+  }
+  return out;
+}
+// 发一次能力对应。ids **不传**（服务端要求 ability 与 ids 二选一，同时给会被拒）。
+function chainRespondAbility(cardId, n) {
+  if (!autoResolveOn()) return;
+  if (!isSeatPlayer()) return toast('观战者不能操作');
+  if (!S || !S.chain) return toast('当前没有进行中的连锁');
+  return op({ op: 'respond', ability: { i: Number(cardId), n: Number(n) } }).then(j => {
+    if (!j) return;   // 被拒：secret.warn 的 msg 已由 op() 原样 toast，这里不另编中文
+    toast('已用这条能力对应（卡留在场上，等待对方应对）', 2600);
+  });
+}
+// 能力选择浮层：**复用现有 modal()**，不造第二套浮层（AGENTS §5 第 2 条的同一纪律）。
+// 一条能力都没有时返回 false（调用方据此不弹），有则弹并返回 true。
+function chainRespondAbilityMenu() {
+  if (!autoResolveOn()) return false;
+  const groups = myFieldAbilities();
+  if (!groups.length) return false;
+  modal(`<h3>用角色能力对应</h3>
+    <div class="hint">能力对应不改动场上的卡：选一条能力，它会作为一条无卡宣言进链。</div>
+    <div class="rowwrap" style="max-height:52vh;overflow:auto"></div>`, b => {
+    const wrap = b.querySelector('.rowwrap');
+    wrap.style.display = 'block';
+    for (const g of groups) {
+      // 角色抬头：卡名来自对局状态 -> 一律 esc()（SEC-1）
+      const head = document.createElement('div');
+      head.className = 'row';
+      head.style.cssText = 'margin:6px 0 2px;font-weight:700;font-size:12px;color:var(--tx2)';
+      head.textContent = `${cname(g.card.c)}（场上 · 卡 ${g.card.i}）`;
+      wrap.appendChild(head);
+      for (const one of g.list) {
+        const x = document.createElement('button');
+        x.className = 'mitem';
+        // 能力名可能为空（卡面以正文开头）：不编名字，直接写「能力 N」（AGENTS §4：只说是什么）
+        const nm = one.a && one.a.name ? one.a.name : `能力 ${one.n + 1}`;
+        x.textContent = nm + '（→ 对应）';
+        // title 只描述**是什么**，绝不写规则行号（AGENTS §4）
+        x.title = '这条能力作为一次对应进链：卡留在场上不动，效果与使用代偿都由你手动处理';
+        x.onclick = () => { closeModal(); chainRespondAbility(g.card.i, one.n); };
+        wrap.appendChild(x);
+      }
+    }
+  });
+  return true;
+}
 /* 支付费用（payCost）：从自己手牌挑费用卡挂到**自己那条未付清的宣言**上。
  * 没有这个入口，链上的宣言永远 paid=false，而 resolve 又不校验 paid —— 费用等于可以白嫖。
  * 选择界面沿用 stackMenu 那套 .rowwrap + .peekcard 多选 + 确认按钮，不另造控件。 */
@@ -1150,7 +1245,9 @@ function chainCardIds() {
   if (!autoResolveOn()) return set;                  // 手动桌面：整块旧逻辑原样
   const ch = S && S.chain;
   if (ch && Array.isArray(ch.items)) for (const it of ch.items) {
-    set.add(Number(it.i));
+    // 能力对应的条目 i===0（没有卡）—— 显式跳过：卡实例 id 从 1 起（服务端 nextId），
+    // 把 0 放进集合虽不会误命中任何卡，但会让「链上有几张卡」这类后续判断莫名多一条。
+    if (Number(it.i) > 0) set.add(Number(it.i));
     // 同批道具（docs/31 §2.1 cards[]）也是链上的真卡：漏掉它们的话，那张道具在宣言区里
     // 既能被拖走也能吃旧右键菜单（declPay / declClear），与角色卡同样危险。
     if (Array.isArray(it.cards)) for (const m of it.cards) set.add(Number(m && m.i));
@@ -1196,6 +1293,18 @@ function paintChainBar(dz, p) {
   // 「放弃对应」只在**对应窗口 + 轮到自己**时出现；进入结算窗口后必须消失（否则点了只会被后端拒）
   if (ch.window === 'response' && mine) {
     mkBtn('btnNoRespond', '无对应', '本步不宣言对应：放弃对应后这条连锁进入结算', chainPass);
+    // 能力对应入口（P2-b）：放在「无对应」**旁边**，只有自己场上真有可宣言能力时才出现。
+    // 能力条目是异步从服务端拿的（act=abilities）；还没拿到的那一帧先不画，拉到之后下一次渲染自然出现，
+    // 绝不在这里现编条目 —— 前端一旦自己解析 eff，就出现两份解析器（AGENTS §5 第 1 条）。
+    const field = (S.zones[mySeat()] || {}).field || [];
+    const want = field.filter(c => c && c.c && (c.layer || layerOf(c.c)) === 'char' && !ABILITY_CACHE[c.c]).map(c => c.c);
+    if (want.length) fetchAbilities(want).then(() => { if (S) renderTable(); });
+    // 链卡隔离：链进行中一律不弹旧 decl 菜单（第一期的隔离规则），能力入口也只在窗口对上时才挂
+    if (myFieldAbilities().length) {
+      mkBtn('btnUseAbility', '用能力对应', '选一条自己场上角色的能力作为对应进链：卡留在场上不动，'
+        + '结算时只提示能力原文，效果与使用代偿由你手动处理',
+        () => { if (chainRespondAbilityMenu() !== true) toast('自己场上没有可宣言的能力'); });
+    }
   }
   if (ch.window === 'resolve' && mine) {
     // 任一 entry 没付清 → 结算按钮**禁用**并写明原因（docs/31 §2.4：服务端同样会拒）。
