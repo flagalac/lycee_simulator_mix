@@ -304,6 +304,29 @@ if (c0292 && c0292.ast) {
     res.tiers.trigger);
 }
 
+// ── 6-c. AST v2：带数量的句式模式（整句词表装不下 N 的组合）──────────
+// 只钉两件不许放宽的事：
+//   ① 「する」收尾 = 确定执行，可以进 auto；
+//   ② 「することができる」= **可选**效果，绝不能当必须执行（docs/29 §9.3「できる 一律不当必须」）。
+{
+  const byTpl = id => (res.cases.find(c => c.id === id) || {}).ast;
+  const deckDisc = byTpl('tpl_num_deck');
+  ok('AST v2 数量句式：「相手のデッキを N 枚破棄する」→ discard{from:"deck", who:"opp"}',
+    !!deckDisc && deckDisc.type === 'discard' && deckDisc.from === 'deck' && deckDisc.who === 'opp' && deckDisc.n === 2,
+    deckDisc);
+
+  const mayDraw = byTpl('tpl_num_dekiru');
+  ok('AST v2 数量句式：「〜することができる」是可选，**不得**被判成自动执行的 discard/draw（docs/29 §9.3）',
+    !!mayDraw && mayDraw.type !== 'discard' && mayDraw.type !== 'draw',
+    mayDraw);
+
+  const randDisc = byTpl('tpl_num_hand');
+  ok('AST v2 数量句式：「相手の手札をランダムに N 枚破棄する」→ discard{from:"hand", who:"opp", random:true}',
+    !!randDisc && randDisc.type === 'discard' && randDisc.from === 'hand' && randDisc.who === 'opp'
+    && randDisc.random === true && randDisc.n === 2,
+    randDisc);
+}
+
 
 // ── 7. CLI 其它模式必须与 selftest 一致（否则「接口」和「自测」是两套东西） ──
 const tplClause1 = res.cases.find(c => c.id === 'rule_clause_1');
