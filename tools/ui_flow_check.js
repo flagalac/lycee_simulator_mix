@@ -3170,12 +3170,19 @@ function tapOps(w) {
     const w5 = n5.w, sent5 = tapOps(w5);
     w5.eval(`me = {seat:'1', token:'${rm5.token}', room:'${rm5.room}', pass:''}; $("#lobby").hidden=true; $("#tableScreen").hidden=false; startPolling();`);
     await sleep(1100);
-    await w5.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0003', 'CH-0001', 'CH-0002'] });
-    await w5.LyceeApp.op({ op: 'draw', n: 3 });
+    // ⚠️ P1 费用属性匹配（docs/32 §3.1）：payCost 现在校验 cost[] 的属性多重集。
+    //   原来这里用 CH-0003（cost=[Flower,Flower]）当宣言卡、CH-0001（a=[Star]）当付费卡 ——
+    //   A-U07/A-U08 的判据是「**选一张**手牌 → paid===true」，而 CH-0003 需要 2 点花，一张永远付不清，
+    //   而且 CH-0001 是无属性卡（规则 283 不能顶替花属性）。两条断言的前提本身与新规则冲突。
+    //   换成「cost 恰 1 点 + 同属性支付卡」：CH-4630（cost=[Sun]）配 CH-1424（a=[Sun]，免费卡），
+    //   「选 1 张即付清」这个被测语义一字未改。CH-0001/CH-0002 保留作 A-U05「第二次宣言」的第二张。
+    await w5.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-4630', 'CH-0001', 'CH-0002', 'CH-1424'] });
+    await w5.LyceeApp.op({ op: 'draw', n: 4 });
     await sleep(240);
     const st5 = w5.LyceeApp.getState().zones['1'];
-    const idA5 = (st5.hand.find(c => c.c === 'CH-0003') || {}).i;
+    const idA5 = (st5.hand.find(c => c.c === 'CH-4630') || {}).i;
     const idB5 = (st5.hand.find(c => c.c === 'CH-0001') || {}).i;
+    const idPay5 = (st5.hand.find(c => c.c === 'CH-1424') || {}).i;   // P1：a=[Sun] 的付费卡
     const slotX5 = () => 330 + 65;             // 第 1 条槽中心（宣言区恒有 5 条 130 宽槽）
     const slotY5 = 470 + 18 + (170 - 18) / 2;
     const handImg5 = id => w5.document.querySelector(`#table .zone[data-zone="hand"][data-seat="1"] .cardimg[data-cardid="${id}"]`);
@@ -3213,8 +3220,15 @@ function tapOps(w) {
       await sleep(120);
       payModal5 = w5.document.querySelector('#modal').hidden === false;
       const cards5 = Array.from(w5.document.querySelectorAll('#modalBox .peekcard'));
-      if (cards5.length) {
-        cards5[0].dispatchEvent(new w5.MouseEvent('click', { bubbles: true, cancelable: true, view: w5 }));
+      // P1：必须挑**属性对得上**的那张（Sun 需求 → a=[Sun] 的 CH-1424）。
+      // 弹窗按 hand 数组顺序渲染 .peekcard（app.js:1011 的 for (const c of hand)，无 data-cardid），
+      // 点第一张可能点到 CH-0001（a=[Star]，规则 283 不能顶替）→ 服务端会正当拒绝。
+      // 这里用「hand 里的下标」定位，断言本身一字未改。
+      const handNow5 = (((w5.LyceeApp.getState() || {}).zones || {})['1'] || {}).hand || [];
+      const idxPay5 = handNow5.findIndex(c => c && c.i === idPay5);
+      const payCard5 = cards5[idxPay5 >= 0 ? idxPay5 : 0] || cards5[0];
+      if (payCard5) {
+        payCard5.dispatchEvent(new w5.MouseEvent('click', { bubbles: true, cancelable: true, view: w5 }));
         picked5 = 1;
       }
       const go5 = w5.document.querySelector('#payCostGo');
@@ -3254,12 +3268,15 @@ function tapOps(w) {
     const w8 = n8.w, sent8 = tapOps(w8);
     w8.eval(`me = {seat:'1', token:'${rm8.token}', room:'${rm8.room}', pass:''}; $("#lobby").hidden=true; $("#tableScreen").hidden=false; startPolling();`);
     await sleep(1100);
-    await w8.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0003', 'CH-0001', 'CH-0002'] });
-    await w8.LyceeApp.op({ op: 'draw', n: 3 });
+    // P1 费用属性匹配（docs/32 §3.1）：同 A-U07 —— CH-0003 需 2 点花、一张付不清，
+    // 且 CH-0001 是无属性卡（规则 283 不能顶替花）。换成「cost 恰 1 点 + 同属性付费卡」：
+    // CH-4630（cost=[Sun]）作宣言卡、CH-1424（a=[Sun]，免费）作付费卡，「拖一张即付清」语义不变。
+    await w8.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-4630', 'CH-1424'] });
+    await w8.LyceeApp.op({ op: 'draw', n: 2 });
     await sleep(260);
     const st8 = w8.LyceeApp.getState().zones['1'];
-    const idA8 = (st8.hand.find(c => c.c === 'CH-0003') || {}).i;
-    const idB8 = (st8.hand.find(c => c.c === 'CH-0001') || {}).i;
+    const idA8 = (st8.hand.find(c => c.c === 'CH-4630') || {}).i;
+    const idB8 = (st8.hand.find(c => c.c === 'CH-1424') || {}).i;
     const handIds8 = (st8.hand || []).map(c => Number(c.i));
     const slotX8 = k => 330 + 130 * (k - 1) + 65;
     const slotY8 = 470 + 18 + (170 - 18) / 2;
@@ -3280,8 +3297,8 @@ function tapOps(w) {
     const payIds8 = (pay8[0] && Array.isArray(pay8[0].ids)) ? pay8[0].ids : [];
     const idsFromHand8 = payIds8.length > 0 && payIds8.every(x => handIds8.includes(Number(x)));
     chk('A-U08', '把手牌拖到「自己那条未付清的宣言槽」→ 只发**一条** {op:"payCost", seq, ids}（ids 全来自自己手牌），发完该条 paid===true',
-      '拖 CH-0003 到第 1 条槽 → declare 成功（生成本方未付清条目）；再把 CH-0001 拖到同一槽 → '
-      + 'wire 里恰有 1 条 payCost、seq=该条 seq、ids=[CH-0001 的实例]（不含任何非手牌 id）；'
+      '拖 CH-4630（cost=[Sun]）到第 1 条槽 → declare 成功（生成本方未付清条目）；再把 CH-1424（a=[Sun]）拖到同一槽 → '
+      + 'wire 里恰有 1 条 payCost、seq=该条 seq、ids=[CH-1424 的实例]（不含任何非手牌 id）；'
       + '不再出现第二个 declare；等 rev 回来 chain.items 里该条 paid===true',
       `第一次 declare 后 chain=${JSON.stringify(ch8a ? { window: ch8a.window, n: (ch8a.items || []).length } : null)}；`
       + `自己未付清条=${JSON.stringify(own8 && { seq: own8.seq, paid: own8.paid })}；`

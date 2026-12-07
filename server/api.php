@@ -82,6 +82,71 @@ function cardCostCount(string $cid): int {
     $cost = $c['cost'] ?? null;
     return is_array($cost) ? count($cost) : 0;
 }
+// 卡号 → cost[] / a[]（P1 费用属性匹配用）。返回 null = 卡不在库（调用方按「数据缺失」处理）。
+// 与 cardCostCount() 读同一份 cards.json、同一个 static 缓存 —— 两处各读一遍文件迟早有一处忘了刷新。
+function cardCostInfo(string $cid): ?array {
+    static $cards = null;
+    if ($cards === null) {
+        $cards = [];
+        $file  = dirname(__DIR__) . '/web/cards.json';
+        if (is_file($file)) {
+            $j = json_decode((string)file_get_contents($file), true);
+            if (is_array($j) && isset($j['cards']) && is_array($j['cards'])) $cards = $j['cards'];
+        }
+    }
+    $c = $cards[$cid] ?? null;
+    if (!is_array($c)) return null;
+    $cost = isset($c['cost']) && is_array($c['cost']) ? array_values($c['cost']) : [];
+    $a    = isset($c['a'])    && is_array($c['a'])    ? array_values($c['a'])    : [];
+    return ['cost' => $cost, 'a' => $a];
+}
+/**
+ * P1 费用属性匹配（docs/32 §3 / §3.1 定案口径）：要求的 cost[] 能否被 $aList（每张支付卡一条 a[]）满足。
+ *
+ * 判据是**多重集的「数量 + 属性」包含**，不是「颜色对得上就够」，也不是「点数够就行」：
+ *   规则 1216-1218 三步手顺 → 1240「要求された内容を満たしている」+ 1276「量と属性を満たす」。
+ * 一张支付卡被破弃后产生的是**它自己 a[] 的属性各 1 点**（1223-Ａ + 1271-1272 的「消失した情報の内容」）。
+ * 旁证：规则 2151（基本能力アシスト）把「手札破棄で支払われるコスト」**修改**为五种属性之一 ——
+ * 只有「默认来自卡自身属性」才谈得上修改。
+ *
+ * ⚠️ `Star`（無属性）**不是万能支付**：规则 283「無属性のカード１枚は…その他の属性のカードに該当しません」。
+ *    规则 282/285 说的是**需求侧**（無属性需求可被任意属性满足），方向相反，不能反推支付侧。
+ *    所以：支付侧的 Star 只能满足 Star 需求；需求侧的 Star 可被任意属性满足。
+ *
+ * 余剰不得挪用（NOTES 1230/1235/1279）⇒ 调用方必须**按每条宣言各自**结算，不能跨条池化。
+ * 返回 '' = 满足；非空 = 给玩家看的拒绝原因（**不含规则行号**，文案铁律 §4）。
+ */
+function costMatchError(array $need, array $aList): string {
+    $rem = [];
+    foreach ($need as $s) $rem[(string)$s] = ($rem[(string)$s] ?? 0) + 1;
+    if (!$rem) return '';                       // 零费用宣言：不需要支付
+    // 先扣「精确属性」，再把 Star 需求交给任意剩余属性（需求侧通配，规则 282/285）
+    $pool = [];
+    foreach ($aList as $a) foreach ($a as $s) $pool[(string)$s] = ($pool[(string)$s] ?? 0) + 1;
+    foreach (array_keys($rem) as $s) {
+        if ($s === 'Star') continue;
+        // ⚠️ 索引不一定存在（这类卡一张都没付）：必须先取 0 再减，
+        // 否则 `$pool[$s] -= $take` 会喷 Undefined index Notice —— 而 Notice 会直接打进响应体，
+        // 把 JSON 污染成非法格式，前端整屏白（本文件踩过多次，docs/16 §8）。
+        $take = min($rem[$s], $pool[$s] ?? 0);
+        if ($take > 0) {
+            $rem[$s] -= $take;
+            $pool[$s] -= $take;
+        }
+        if ($rem[$s] <= 0) unset($rem[$s]);
+    }
+    if (isset($rem['Star'])) {
+        // 無属性需求：任意剩余属性 1 点即可满足；无属性支付卡本身也算 1 点
+        $avail = 0; foreach ($pool as $n) $avail += $n;
+        $needStar = $rem['Star'];
+        $use = min($needStar, $avail);
+        $needStar -= $use;
+        if ($needStar <= 0) unset($rem['Star']); else $rem['Star'] = $needStar;
+    }
+    if (!$rem) return '';
+    $want = []; foreach ($rem as $s => $n) for ($i = 0; $i < $n; $i++) $want[] = $s;
+    return '支付的属性不足：还需要 ' . count($want) . ' 点（' . implode('、', $want) . '）';
+}
 
 function fail(string $msg, int $code = 400): void {
     http_response_code($code);
@@ -1098,6 +1163,24 @@ function chainPrecheck(array $r, string $seat, array $op): string {
                 if (!is_scalar($one)) return '费用卡必须是自己手牌里的卡';
                 if (chainInHand($r, $seat, (int)$one) === null)
                     return '卡 ' . (int)$one . ' 不在自己的手牌，不能作为费用支付';
+            }
+            // P1 费用属性匹配（docs/32 §3.1 定案口径）：以上只验「卡在手上」，这里再验「属性对得上」。
+            // 判据是多重集的「数量 + 属性」包含（costMatchError），不另写一套 —— 与 payCost 的 case 分支
+            // 共用同一个函数，避免「预检放过、执行时拒」或反过来的分叉。
+            // 卡不在 cards.json（占位号 / 老数据）→ 拿不到 a[] ⇒ **放行**：软辅助纪律（同 P0-b），
+            // 缺数据绝不把正常操作变成死键。这条只在「有数据且确实对不上」时拒。
+            $need = cardCostInfo(sstr($ch['items'][$ci]['card'] ?? ''));
+            if ($need !== null && $need['cost']) {
+                $aList = []; $dataOk = true;
+                foreach ($ids as $one) {
+                    $ci2 = cardCostInfo(sstr(chainInHand($r, $seat, (int)$one)['c'] ?? ''));
+                    if ($ci2 === null) { $dataOk = false; break; }   // 有一张查不到 ⇒ 整条按数据缺失放行
+                    $aList[] = $ci2['a'];
+                }
+                if ($dataOk) {
+                    $costErr = costMatchError($need['cost'], $aList);
+                    if ($costErr !== '') return $costErr;
+                }
             }
             return '';
         }
