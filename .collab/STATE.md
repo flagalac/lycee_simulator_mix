@@ -48,6 +48,21 @@ v3.1 / v3.2 续开发轮已交付并入库：`a7c678a` ~ `2368bc1` 共 9 笔 `[c
 - **实测**：卡池 `auto 36 / costed 950 / choice 2949 / unknown 5793`；`trigger` 从 0 → **84 张**；结构切分对 `CH-4426B`/`CH-2199`/`CH-4630` 等样本生效（标题与 `[0]` 行已剥离，正文干净）。
 - **未做**：结果侧动作词汇仍只有 5 个（draw/discard/rest/wakeup/trash），这是 4915 条条件句里大部分仍落 unknown 的原因；`docs/29 §9.2` 已写明「堆词汇的天花板是 996」，下一步该扩的是**句式结构**而不是继续堆词。
 
+**2026-12-07 P3 收口（主控裁决 · 权威数字，以上方第 41-49 段的 36/5793/84 为准已过时）**
+- ⚠️ **上表数字已过时**：那是第一步（`8d12170`）完成时的快照。第二步（`4334e52`）落地后实测为
+  **`auto 51` / `costed 950` / `choice 2949` / `unknown 5778`**，`trigger` 节点 **91 张**，`ast_check` **48 cases / 443 断言 / broken 0**。
+- **P3 就此收口**（Master 授权，`docs/32 §8`）。理由不是「做不动」，而是剩余 4238 张的 TOP 高频三类**都不适合自动结算**：
+  `この特殊能力は失われる`(312 句，状态管理) / `ゴミ箱から N 枚デッキ下へ`(194 句，需玩家选) / `〜することができる`(160 句，本就属 choice)。
+  继续硬扩只有一条路 = 放宽「不猜」，而那是 `AGENTS.md §0` 的边界。
+- **安全纪律已实测反证**：`CH-0314` 的 tier 是 `auto`、AST 是 `seq[trigger(draw 3), trigger(discard 3)]` —— 最危险组合。
+  真实结算后**卡组 1→1 张未变**，证明 `then` 里的「抽 3」一步都没执行（seq 路径先整体校验 `steps[].type`，`trigger` 不在 `EFFECT_AUTO_TYPES` 故整体降级）。
+- **口径提醒**：`trigger` 是 `steps` 内节点，**不是 `tier`**；按 `--csv` 的 `tier` 列筛会得 0 行，属正常。
+
+**2026-12-07 流程坑补记（已写进 `AGENTS.md §3`）**
+- 🚨 **`ui_flow` 与 `e2e` 不能并行跑**：共用 8642、并发互清房间 → 双双假红（实测 `ui_flow` 156/159，单跑 159/159）。
+- 🚨 **沙箱内 `collab verify` 必然假红**（`spawnSync` EPERM，报「20/20 语法错误」）；判据是逐个直跑四个脚本。
+- `ast_check` 的绕过法：`cmd /c "php server/rules/ast.php --selftest > out.json"` 再读文件（PowerShell 重定向会写成 UTF-16，别用）。
+
 ⚠️ **`collab verify` 的沙箱假红（务必记住）**：本机文件沙箱会拒绝子进程管道，`node tools/collab.js verify` 会报「20/20 个文件语法错误 + engine 失败」——那是 `spawnSync` EPERM，**不是代码缺陷**。复核请直接跑：`node --check`（逐个文件）、`node tools/engine_check.js`、`node tools/e2e_check.js`、`node tools/ui_flow_check.js`。同理 `e2e` 的 `A-00-*` / `X-01` / `X-02`（`spawnSync curl EPERM`）与 `X-09`（`spawnSync php EPERM`）也是环境假红；`tools/ast_check.js` 在本机同样跑不了（它 `execFileSync php`），改用 `php -r 'require "server/rules/ast.php"; ast_selftest()'` 直接验。
 
 **2026-12-07 P1「费用属性匹配」考古结论已定案（代码未动，按 `docs/32 §3.4` 等裁决）**
@@ -159,7 +174,7 @@ engine 54 → 57 是 P-01~P-12 之后的增量；`ui_flow` 138 → 152 = `A-U01~
 ---
 
 <!--COLLAB-AUTOGEN-START-->
-**最后同步**：2026-12-06 15:19
+**最后同步**：2026-12-07 13:41
 
 ### 域锁
 
@@ -167,11 +182,11 @@ engine 54 → 57 是 P-01~P-12 之后的增量；`ui_flow` 138 → 152 = `A-U01~
 
 ### 待收交接单
 
-- → WB：T-024 交接单 · chain 状态机 + 5 个 op + 效果 AST v0（A 域）（22 小时前）
-- → WB：T-023 交接单 · 事件卡拖进付费位要问「使用 / 支付费用」（B 域）（22 小时前）
-- → WB：T-021 交接单 · 真人 UI 补同名登场拦截（B 域）（23 小时前）
-- → CB：交接单 · 官方卡背素材已就位，请 CB 评估接入（B/C 域）（599 小时前）
-- → CB：位置记法契约 v4 落地 · 请更新 `web/rules.js` 注释（C 域）（705 小时前）
+- → WB：T-024 交接单 · chain 状态机 + 5 个 op + 效果 AST v0（A 域）（44 小时前）
+- → WB：T-023 交接单 · 事件卡拖进付费位要问「使用 / 支付费用」（B 域）（45 小时前）
+- → WB：T-021 交接单 · 真人 UI 补同名登场拦截（B 域）（45 小时前）
+- → CB：交接单 · 官方卡背素材已就位，请 CB 评估接入（B/C 域）（622 小时前）
+- → CB：位置记法契约 v4 落地 · 请更新 `web/rules.js` 注释（C 域）（727 小时前）
 
 ### 任务卡
 
