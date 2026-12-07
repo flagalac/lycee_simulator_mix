@@ -152,6 +152,22 @@ function ast_clause_step(string $clause, array $rules): ?array
         return $rules['clause'][$clause];
     }
 
+    // v2：带数量的句式模式（整句词表装不下「N 枚 / N 体」的组合，逐句硬编码会无限膨胀）。
+    // 只收**能一眼定死动作和数量**的三类（实测占未识别结果句的绝大多数）：
+    //   「（相手|自分）のデッキを N 枚破棄する」  → discard {n, from:'deck', who:'opp'|'self'}
+    //   「自分のデッキから N 枚ドローする」        → draw   {n}
+    //   「（そのキャラ|このキャラ）を N …」        → 暂不收（目标语义未定，收进来就是猜）
+    // ⚠️ 只认「する」收尾（确定执行）；「することができる」是**可选**效果，归入 choice，不在自动结算里执行。
+    $num = '[０-９0-9]+';
+    if (preg_match('/^(相手|自分)のデッキを(' . $num . ')枚破棄する$/u', $clause, $m)) {
+        $n = ast_num($m[2]);
+        if ($n > 0) return ['type' => 'discard', 'n' => $n, 'from' => 'deck', 'who' => $m[1] === '相手' ? 'opp' : 'self'];
+    }
+    if (preg_match('/^自分のデッキから(' . $num . ')枚ドローする$/u', $clause, $m)) {
+        $n = ast_num($m[1]);
+        if ($n > 0) return ['type' => 'draw', 'n' => $n];
+    }
+
     $tokens = preg_split('/ /u', $clause, -1, PREG_SPLIT_NO_EMPTY);
     if (!is_array($tokens)) return null;
     $n = count($tokens);
@@ -165,6 +181,17 @@ function ast_clause_step(string $clause, array $rules): ?array
         if ($ok) return $rules['clause'][$rest];
     }
     return null;
+}
+
+/** 全角/半角数字 → int（只认 0-9，认不出返回 0 = 调用方放弃这条） */
+function ast_num(string $s): int
+{
+    $s = str_replace(
+        ['０', '１', '２', '３', '４', '５', '６', '７', '８', '９'],
+        ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'],
+        $s
+    );
+    return ctype_digit($s) ? (int)$s : 0;
 }
 
 /**
@@ -192,6 +219,124 @@ function ast_requires(string $fold, array $rules): array
         if (strpos($fold, $t) === 0 && strlen($fold) > strlen($t) && !in_array($r, $req, true)) $req[] = $r;
     }
     return $req;
+}
+
+/**
+ * AST v2 · 条件触发切分（docs/32 §1 的 P3 / docs/29 §9.2 第 2 条）。
+ *
+ * 实测依据（docs/29 §9.2）：放宽阶梯 930 → 996 → **2561** 里，只拆格式噪声只 +66（几乎白干），
+ * **拆条件触发 +1565**（差「とき」/「場合」两类）。所以第三期方向是给 AST 长 trigger 节点，
+ * 而不是继续堆动作词汇（堆词汇的天花板就是 996）。
+ *
+ * ⚠️ 必须在**单句**上切，不能在整段上切：卡面原文长这样
+ *     `オーダーステップ\n[0]\n 闇の住人\n 相手ターン開始時、…する。未行動状態にしたとき、…ドローする。`
+ *   折叠后能力名 / 代价行 / 前一句效果全挤进同一串。在整段上找「とき」会把这一大坨都当成 `when`，
+ *   产出的 trigger 条件侧根本不是「条件」。所以这里先按「。」切句，再逐句判条件结构。
+ *
+ * 结构：单句形如「〈条件〉とき、〈结果〉」/「〈条件〉場合、〈结果〉」
+ *   → ['type'=>'trigger','when'=>条件句,'then'=>[结果步...]]
+ *
+ * ⚠️ 三条纪律（全部来自 AGENTS §0「不猜、不静默结算」）：
+ *   ① 条件句必须真的以 とき / 場合 结尾，且紧跟「、」；否则不算条件结构；
+ *   ② 结果侧必须解析得出来；认不出 → 不作 trigger（宁可退回 unknown，也不执行半截）；
+ *   ③ 条件本身**从不执行**：服务端没有「时机」状态机，产出 trigger 只是告诉玩家
+ *      「这是条件触发、要你自己判时机」，绝不在结算时凭空认定条件成立 —— 那正是「改错对局」的来源。
+ *
+ * 返回 null = 这一句不是可识别的条件触发；返回数组 = trigger 步。
+ */
+function ast_trigger_clause(string $clause, array $rules): ?array
+{
+    $clause = trim($clause);
+    if ($clause === '') return null;
+
+    // 条件收尾词只认「とき」「場合」（docs/29 §9.2 实测这两类占绝大多数）。
+    // 注意「時」汉字不在此列 —— 官方两种写法混用，但只认平假名这两个词表可控；
+    // 把「時、」也收进来会误伤「相手ターン開始時、」这种**时机词**（它后面接的是效果而非条件成立）。
+    foreach (['とき', '場合'] as $kw) {
+        $kwLen = mb_strlen($kw, 'UTF-8');
+        // 找到「とき、」/「場合、」这个边界：关键字后紧跟全角/半角逗号
+        $needle = $kw . '、';
+        $p = mb_strpos($clause, $needle, 0, 'UTF-8');
+        if ($p === false) {
+            $needle = $kw . '，';
+            $p = mb_strpos($clause, $needle, 0, 'UTF-8');
+        }
+        if ($p === false) continue;
+
+        $when = trim(mb_substr($clause, 0, $p + $kwLen, 'UTF-8'));
+        $thenRaw = trim(mb_substr($clause, $p + $kwLen + 1, null, 'UTF-8'));
+        if ($when === '' || $thenRaw === '') continue;
+
+        // ② 结果侧必须解析得出；认不出就放弃这一句
+        $then = [];
+        foreach (explode('。', $thenRaw) as $one) {
+            $one = trim($one);
+            if ($one === '') continue;
+            $step = ast_clause_step($one, $rules);
+            if ($step === null) return null;
+            $then[] = $step;
+        }
+        if (!$then) return null;
+
+        // 条件句本身也要「像条件」：至少 3 个字，避免「とき、」这种残句被当成条件
+        if (mb_strlen($when, 'UTF-8') < 3) return null;
+
+        return [
+            'type' => 'trigger',
+            'when' => $when,        // 条件句原文：**只展示，不执行**（服务端没有时机状态机）
+            'then' => $then,        // 结果步：等玩家确认条件成立后再手动处理
+        ];
+    }
+    return null;
+}
+
+/**
+ * AST v2 · 卡面结构切分（docs/29 §9.2 第 3 条）。
+ *
+ * 为什么必须先做这一步（实测数字）：**40.4%（3927 张）**的卡把「代价行 `[0]`」「属性行」
+ * 和效果正文混在同一段文本里。折叠成一行之后，能力名标题、代价标记、正文全挤成一串，
+ * 条件触发的 `when` 会把整个标题+代价行都吞进去（实测样本：
+ *   `オーダーステップ [0] 竜の因子 このキャラを相手が…の対象に指定したとき`），
+ * 产出的「条件」根本不是条件。所以条件切分之前，必须先把正文摘出来。
+ *
+ * 卡面真实形态（换行分隔，见 data 样本）：
+ *   `オーダーステップ\n[0]\nイチゴさん\n[0]\n相手のデッキを２枚破棄する。…`
+ *   ↑ 能力名（可多行）  ↑ 代价行   ↑ 能力名    ↑ 正文
+ *
+ * 切分规则（**只做行级过滤，不改一个字**）：
+ *   · 丢弃「纯代价行」：整行只由 `[0]` / `[宙宙]` / `[雪]` 这类属性标记构成（可带空格）；
+ *   · 丢弃「纯标题行」：不含句末「。」且不含动词性收尾的短行（能力名 / 属性名）；
+ *   · 其余按换行拼回正文。
+ * ⚠️ 只丢**整行**，绝不在行内删字符 —— 行内删除会把「[0]を支払う」这类真实语义咬掉。
+ * 返回：正文串（不含标题/代价行）。全被过滤掉时返回空串，调用方按「无正文」处理（不猜）。
+ */
+function ast_body_segments(string $raw): string
+{
+    $lines = preg_split('/\r\n|\r|\n/u', $raw);
+    if (!is_array($lines)) return $raw;
+    $keep = [];
+    foreach ($lines as $line) {
+        $t = trim((string)$line);
+        if ($t === '') continue;
+        // ① 纯代价行：整行只是 [..] / 属性标记的组合（允许空格与中点分隔）
+        if (preg_match('/^(?:\[[^\]]*\]\s*)+$/u', $t)) continue;
+        // ② 纯属性行（例：「[宙][宙]」「[雪]」已被 ① 覆盖；这里补「属性名并列」形态）
+        if (preg_match('/^(?:[雪月花宙日](?:\s*[・、,]\s*|\s*))+$/u', $t)) continue;
+        // ③ 标题行：**不含任何句末标点**且不含「する / した / できる」这类谓语收尾的短行。
+        //    能力名（「オーダーステップ」「イチゴさん」「ブースト」）都长这样；
+        //    而正文句子一定带「。」或至少一个谓语 —— 用这两个特征把它们分开。
+        //    ⚠️ 只丢**整行**、且只在「短 + 无句末标点 + 无谓语收尾」三条同时满足时丢，
+        //       避免把「相手キャラが４体以上の場合、[宙宙]を支払う」这种真实条件行误删（它含「支払う」）。
+        if (mb_strlen($t, 'UTF-8') <= 20
+            && !preg_match('/[。！？!?]/u', $t)
+            && !preg_match('/(する|した|できる|される|される|いる|ある|ない|なる|受ける|得る|置く|破棄|移動|登場)/u', $t)) {
+            // 进一步收紧：标题行通常不含逗号（有逗号的多半是句子片段）
+            if (!preg_match('/[、，,]/u', $t)) continue;
+        }
+        $keep[] = $t;
+    }
+    if (!$keep) return '';
+    return implode("\n", $keep);
 }
 
 /** unknown / choice 一律补 raw（原文，未折叠，交给玩家看） */
@@ -222,13 +367,28 @@ function lycee_ast_parse_text(string $raw): array
     // ② 前置代价 → costed（只标记，不执行）
     $requires = ast_requires($fold, $rules);
 
+    // ②-b AST v2 · 结构切分（docs/29 §9.2 第 3 条）：把「能力名标题行 / 代价行 [0]」从正文里剥掉。
+    //      40.4% 的卡把代价行与正文混在一起，不切分的话条件侧会把标题整段吞进去。
+    //      ⚠️ 切分只用于**解析**；整段定档表（①）与 raw 展示仍用原文，玩家看到的永远是卡面原文。
+    $segSource = $fold;
+    $bodyRaw = ast_body_segments($raw);
+    if ($bodyRaw !== '') {
+        $bodyFold = ast_fold($bodyRaw);
+        // 只有切出「有实质内容且确实变短」的正文时才采用，否则保持原样（切口不可靠时宁可不动）
+        if ($bodyFold !== '' && $bodyFold !== $fold) $segSource = $bodyFold;
+    }
+
     // ③ 逐句分解（「。」切句；任一子句解析不出来 → 记 unparsed，整张不许自动结算）
+    //    AST v2（P3）：每句先试**条件触发**（单句内「〈条件〉とき、〈结果〉」），再退v1 的整句词表。
+    //    必须在单句上判 —— 见 ast_trigger_clause() 的注释：整段上找「とき」会把能力名/代价行/前一句
+    //    全吞进 when，产出的条件侧根本不是条件。
     $steps    = [];
     $unparsed = [];
-    foreach (explode('。', $fold) as $clause) {
+    foreach (explode('。', $segSource) as $clause) {
         $clause = trim($clause);
         if ($clause === '') continue;
-        $step = ast_clause_step($clause, $rules);
+        $step = ast_trigger_clause($clause, $rules);   // v2：先试条件触发
+        if ($step === null) $step = ast_clause_step($clause, $rules);   // 退回 v1 整句词表
         if ($step === null) $unparsed[] = $clause;
         else $steps[] = $step;
     }
@@ -242,6 +402,13 @@ function lycee_ast_parse_text(string $raw): array
     if ($steps && !$unparsed) {
         if (count($steps) === 1) return $steps[0];
         return ['type' => 'seq', 'steps' => $steps];
+    }
+
+    // ③-b 整段就是一条条件触发（单句形态、无前置代价）：这时 $steps 里已经是 trigger 步。
+    // 单独判一次是为了让「整张卡只有一个条件触发」直接返回 trigger 而不是被包成 seq，
+    // 前端/AST 消费者只需认一种形状。有 unparsed 时**不**走这条（宁可 unknown，不执行半截）。
+    if (!$requires && !$unparsed && count($steps) === 1 && ($steps[0]['type'] ?? '') === 'trigger') {
+        return $steps[0];
     }
 
     // ④ 静态限制优先于选择词：否则「対象に指定できない」会被 choice 词「対象」误伤
@@ -423,6 +590,13 @@ function ast_selftest(): array
         ['tpl_tapdraw',  'このキャラを横に置く 自分のデッキから１枚ドローする'],
         ['tpl_choice_n', '好きな枚数ドローする'],
         ['tpl_dekiru',   '自分のデッキから１枚ドローすることができる'],
+        // ── AST v2（P3）：条件触发的正反例，三条硬约束 ──
+        // 正例：条件 + 可解析结果 → trigger，when 只含条件句（不能把前面的文本吞进来）
+        ['tpl_trigger_ok',     'このキャラが登場したとき、自分のデッキから１枚ドローする'],
+        // 反例一：结果侧认不出 → **不得**产出 trigger（宁可 unknown，也不执行半截）
+        ['tpl_trigger_bad',    'このキャラが登場したとき、よくわからない処理をする'],
+        // 反例二：没有「とき、/場合、」边界 → 不是条件结构，不得误判
+        ['tpl_trigger_nocomma', 'このキャラが登場したとき自分のデッキから１枚ドローする'],
     ];
     foreach ($templates as $pair) {
         $cases[] = [
@@ -438,7 +612,7 @@ function ast_selftest(): array
     // 汇总：缺口 = whole 规则找不到代表卡 / 任何 case 的 ast 不是数组
     $missing  = [];
     $broken   = [];
-    $tiers    = ['auto' => 0, 'costed' => 0, 'choice' => 0, 'unknown' => 0];
+    $tiers    = ['auto' => 0, 'trigger' => 0, 'costed' => 0, 'choice' => 0, 'unknown' => 0];
     $autoTypes = ['draw', 'discard', 'rest', 'wakeup', 'trash', 'seq'];
     foreach ($cases as $c) {
         if (!is_array($c['ast'])) { $broken[] = (string)$c['id']; continue; }

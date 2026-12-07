@@ -25,7 +25,10 @@ const PHP = process.env.PHP_BIN || 'php';
 const AST_PHP = path.join(__dirname, '..', 'server', 'rules', 'ast.php');
 
 const AUTO_TYPES = ['draw', 'discard', 'rest', 'wakeup', 'trash', 'seq'];
-const ALL_TYPES = AUTO_TYPES.concat(['costed', 'choice', 'unknown']);
+// AST v2（docs/32 §1 的 P3）：新增 trigger 节点（「〈条件〉とき、〈结果〉」）。
+// ⚠️ trigger **不是 auto**：它的结果步只在玩家确认「条件已成立」后才处理（服务端没有时机状态机）。
+//    所以它单独归一类，绝不并进 AUTO_TYPES —— 并进去就等于宣称「条件触发能自动结算」。
+const ALL_TYPES = AUTO_TYPES.concat(['trigger', 'costed', 'choice', 'unknown']);
 const REQ_KEYS = ['tap', 'self-rest', 'cost-declare'];
 
 let pass = 0;
@@ -261,6 +264,46 @@ if (c0292 && c0292.ast) {
     typeof c0292.ast.raw === 'string' && c0292.ast.raw.indexOf('コストとして宣言されている') >= 0,
     c0292.ast.raw);
 }
+
+// ── 6-b. AST v2：条件触发（trigger）的三条硬约束 ──────────────────
+// docs/32 §1 的 P3 / docs/29 §9.2 第 2 条：给 AST 长 if/trigger 节点（拆条件触发 +1565 张）。
+// 这里钉的不是「覆盖率」，而是**三条不许放宽的纪律**（AGENTS §0「不猜、不静默结算」）：
+//   ① 正例：条件 + 可解析结果 → trigger，且 when 只含条件句（不许把能力名/代价行/前一句吞进来）；
+//   ② 反例一：结果侧认不出 → 必须整条放弃（绝不执行半截），落回 unknown；
+//   ③ 反例二：没有「とき、/場合、」边界 → 不是条件结构，不得误判成 trigger。
+// ⚠️ trigger 不在 AUTO_TYPES 里：它的 then 只在玩家确认条件成立后手动处理，服务端不自动跑。
+{
+  const byTpl = id => (res.cases.find(c => c.id === id) || {}).ast;
+
+  const okTrg = byTpl('tpl_trigger_ok');
+  ok('AST v2 正例：条件 + 可解析结果 → type==="trigger"，when/then 都非空',
+    !!okTrg && okTrg.type === 'trigger'
+    && typeof okTrg.when === 'string' && okTrg.when.length > 0
+    && Array.isArray(okTrg.then) && okTrg.then.length > 0,
+    okTrg);
+  ok('AST v2 正例：when 只含条件句（不得把前面的标题/代价行吞进来）',
+    !!okTrg && okTrg.when === 'このキャラが登場したとき',
+    okTrg && okTrg.when);
+  ok('AST v2 正例：then 的第一步是 draw 1（结果侧确实被解析成动作，不是原文塞回去）',
+    !!okTrg && Array.isArray(okTrg.then) && okTrg.then[0] && okTrg.then[0].type === 'draw' && okTrg.then[0].n === 1,
+    okTrg && okTrg.then);
+
+  const badTrg = byTpl('tpl_trigger_bad');
+  ok('AST v2 反例：结果侧认不出 → 不得产出 trigger（宁可 unknown，不执行半截）',
+    !!badTrg && badTrg.type !== 'trigger',
+    badTrg);
+
+  const ncTrg = byTpl('tpl_trigger_nocomma');
+  ok('AST v2 反例：没有「とき、/場合、」边界 → 不是条件结构，不得误判 trigger',
+    !!ncTrg && ncTrg.type !== 'trigger',
+    ncTrg);
+
+  // 全卡池里 trigger 必须真的出现（否则上面三条只是在验证一个从没被触发的分支）
+  ok('AST v2：全卡池至少解析出 1 张 trigger（节点真的在跑，不是死代码）',
+    (res.tiers.trigger || 0) >= 1,
+    res.tiers.trigger);
+}
+
 
 // ── 7. CLI 其它模式必须与 selftest 一致（否则「接口」和「自测」是两套东西） ──
 const tplClause1 = res.cases.find(c => c.id === 'rule_clause_1');

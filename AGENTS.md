@@ -48,7 +48,7 @@ php -S 127.0.0.1:8642 server/router.php      # 入口 http://127.0.0.1:8642/web/
 node tools/engine_check.js      # 57 条（P-01~P-12 位置记法 · 契约 v4 / V-07a~c 同名与换装同名），纯 Node，零浏览器零服务器
 node tools/ui_flow_check.js     # 159 条，需要 8642 在跑（S-U07/U08 同名登场拦截；S-U09 墓地单击直达；L-U55 事件卡二选一=手动模式；A-U01~A-U09 自动结算开关/窗口/declare 拖拽/付费手势/链卡隔离旧菜单；B-U01~B-U04 格位 declare/多张 declare/needsCost 付费提示；C-U01~C-U03 站位限制公开接口/AF 拦截/DF 放行）
 node tools/e2e_check.js         # 254 条，需要 8642 在跑（自建自清测试房间；N-01 起始手牌 7 张；CH-01~CH-12 chain 五 op 全流程；X-08/X-09 响应序列化永不空 body；Y-01~Y-08 respond 类型限制/paid 校验/同批挂载/ast 接入；Z-01~Z-05 服务端权威站位校验；P-01~P-05 费用属性匹配）
-node tools/ast_check.js         # 434 条，纯 Node + php CLI，零服务器（AST v1 定档与守门断言，docs/29；暂不进 collab verify）
+node tools/ast_check.js         # 440 条，纯 Node + php CLI，零服务器（AST v1 定档与守门断言，docs/29；含 AST v2 的 trigger 三条硬约束；暂不进 collab verify）
 ```
 
 - 语法基线：`node --check` 全 **20** 个 js

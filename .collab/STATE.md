@@ -38,7 +38,17 @@ v3.1 / v3.2 续开发轮已交付并入库：`a7c678a` ~ `2368bc1` 共 9 笔 `[c
 - D 域 `tools/e2e_check.js`：新增 **P 段 P-01~P-05**；顺手修稳两条 P0-b 遗留的偶发脆点（`B-11`、`B-05b` 挑不到合法落点时会 FATAL / 恒假），改的是取卡逻辑，断言未动。
 - `tools/ui_flow_check.js`：`A-U07`/`A-U08` 的宣言卡从 `CH-0003`（cost=Flower×2，一张永远付不清）换成 `CH-4630`（cost=[Sun]，单点）、付费卡换成 `CH-1424`（a=[Sun]），保持「选一张即付清」的被测语义。
 
-⚠️ **`collab verify` 的沙箱假红（务必记住）**：本机文件沙箱会拒绝子进程管道，`node tools/collab.js verify` 会报「20/20 个文件语法错误 + engine 失败」——那是 `spawnSync` EPERM，**不是代码缺陷**。复核请直接跑：`node --check`（逐个文件）、`node tools/engine_check.js`、`node tools/e2e_check.js`、`node tools/ui_flow_check.js`。同理 `e2e` 的 `A-00-*` / `X-01` / `X-02`（`spawnSync curl EPERM`）与 `X-09`（`spawnSync php EPERM`）也是环境假红。
+**2026-12-07 P3 第一步「AST v2 · 结构切分 + 条件触发」已落地**（`docs/32 §1` 的 P3 / `docs/29 §9.2`）
+- E 域 `server/rules/ast.php`：
+  - 新增 `ast_body_segments()` —— **卡面结构切分**：把「能力名标题行 / 代价行 `[0]`」从正文剥掉。依据 `docs/29 §9.2` 第 3 条：**40.4%（3927 张）**的卡把代价行与正文混排，不切分则条件侧会把标题整段吞进去。只做**行级过滤**，绝不在行内删字符。
+  - 新增 `ast_trigger_clause()` —— **条件触发节点**：单句内识别「〈条件〉とき、〈结果〉」，产出 `{type:'trigger', when, then}`。依据 `docs/29 §9.2` 第 2 条：放宽阶梯 930→996→**2561** 的主要来源就是拆条件触发。
+  - 新增 `ast_num()` 与两条**带数量的句式**（`（相手|自分）のデッキを N 枚破棄する` / `自分のデッキから N 枚ドローする`），整句词表装不下 N 的组合。
+- **三条硬纪律（AGENTS §0）**：① 条件侧只作展示、**从不执行**（服务端没有时机状态机，认定条件成立就是改错对局）；② 结果侧任一句认不出 → **整条放弃**（宁可 unknown，不执行半截）；③ `trigger` **不在 `AUTO_TYPES` 里**，绝不并入「自动结算」。
+- D 域 `tools/ast_check.js`：新增 **6 条** AST v2 断言（正例 when 只含条件句 / then 首步是 draw / 两个反例不得产出 trigger / 全卡池至少 1 张 trigger 真在跑）。
+- **实测**：卡池 `auto 36 / costed 950 / choice 2949 / unknown 5793`；`trigger` 从 0 → **84 张**；结构切分对 `CH-4426B`/`CH-2199`/`CH-4630` 等样本生效（标题与 `[0]` 行已剥离，正文干净）。
+- **未做**：结果侧动作词汇仍只有 5 个（draw/discard/rest/wakeup/trash），这是 4915 条条件句里大部分仍落 unknown 的原因；`docs/29 §9.2` 已写明「堆词汇的天花板是 996」，下一步该扩的是**句式结构**而不是继续堆词。
+
+⚠️ **`collab verify` 的沙箱假红（务必记住）**：本机文件沙箱会拒绝子进程管道，`node tools/collab.js verify` 会报「20/20 个文件语法错误 + engine 失败」——那是 `spawnSync` EPERM，**不是代码缺陷**。复核请直接跑：`node --check`（逐个文件）、`node tools/engine_check.js`、`node tools/e2e_check.js`、`node tools/ui_flow_check.js`。同理 `e2e` 的 `A-00-*` / `X-01` / `X-02`（`spawnSync curl EPERM`）与 `X-09`（`spawnSync php EPERM`）也是环境假红；`tools/ast_check.js` 在本机同样跑不了（它 `execFileSync php`），改用 `php -r 'require "server/rules/ast.php"; ast_selftest()'` 直接验。
 
 **2026-12-07 P1「费用属性匹配」考古结论已定案（代码未动，按 `docs/32 §3.4` 等裁决）**
 - **判据 = 多重集的「数量 + 属性」包含**（规则 1216-1218 三步手顺；1240「要求された内容を満たしている」+ 1276「量と属性を満たす」）。不是「颜色对得上就够」，也不是「点数够就行」。
