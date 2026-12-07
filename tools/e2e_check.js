@@ -3981,6 +3981,293 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       + '会让每个新卡包上线当天变成「一张都付不了」。宁可漏拦，不可误杀 —— 与 P0-b 的缺记录放行同一条');
   }
 
+  /* ---------- K. P2-b 能力对应（无卡支路，docs/32 §9 / 规则 1105 第一・第二类） ----------
+     与「从手牌选卡对应」的本质差异：能力对应是**场上已有角色 → 使用它的能力 → 卡不移动**
+     （规则 1462：宣言状態カード置き場には置かれません）。所以 wire 上是一条**不带卡**的支路：
+         {op:'respond', ability:{i:<自己场上角色实例 id>, n:<能力序号，0 起>}}
+     本段与 Z / P 同一纪律：直接发真实 HTTP op，绕开前端 —— 服务端自己说了算。
+
+     牌组里的能力口径（`php server/rules/abilities.php --cid <卡号>` 实测，非印象）：
+       · CH-1400  能力 0 = チェス盤思考術，cost=[Moon,Moon,Moon]，declarable=**true**  → K-01 的正样本
+       · CH-0314  能力 0 = 夏やすみ，cost=[]，declarable=**false**（没有代偿行）      → K-02 的反样本
+       · CH-5335B 能力 1 = カウンター，declarable=true（零费能力，[0] 使用型标记）    → 能力宣言 resolve 的样本
+     卡号自带的 cost[] 与本段的「能力代偿」是两件事：能力对应**不进 payCost 流程**（见 api.php
+     chainAbilityItem 的 needsCost=false），所以这里无需为它单独付一次费。 */
+  section('K · P2-b 能力对应（场上角色的能力作为对应进链，卡不移动）');
+  {
+    const rmK = await mkRoom('QA-能力对应', '');
+    const jK = await srvPost('join', { player: 'P2k', room: rmK.room, pass: '' });
+    const RK = rmK.room, TK1 = rmK.token, TK2 = jK.json.token;
+    const O1 = ops => op(RK, TK1, '', ops);
+    const O2 = ops => op(RK, TK2, '', ops);
+    const warnK = st => (((st.secret || {}).warn) || []);
+    const handK = (st, p) => ((((st.zones || {})[p] || {}).hand) || []);
+    const fieldK = (st, p) => ((((st.zones || {})[p] || {}).field) || []);
+    const declK = (st, p) => ((((st.zones || {})[p] || {}).decl) || []);
+    const trashK = (st, p) => ((((st.zones || {})[p] || {}).trash) || []);
+    const itemsK = st => ((st.chain || {}).items) || [];
+    const newLogK = (st, n0) => ((st.log || []).slice(n0).map(l => l.m || ''));
+    const countMapK = st => {
+      const o = {};
+      for (const p of ['1', '2']) for (const z of ['deck', 'hand', 'trash', 'exile', 'field', 'decl', 'tapped'])
+        o[p + z] = (((st.zones || {})[p] || {})[z] || []).length;
+      return o;
+    };
+
+    // 1P 牌组：CH-1400 / CH-0314（两张要**摆到场上**的角色）+ CH-5335B（零费可宣言能力，K-05 用）
+    //        + CH-1126（零费角色，当「再加一张场上角色」的备位）
+    // 2P 牌组：AR-0056 / AR-0104 用来开链（respond 只收 EV/IT/AR 那条老路径），CH-0009 用来摆到**对方场上**
+    // （K-03 要证明「不是自己场上的角色」一律拒 —— 对方场上那张正是这一判据最容易被写漏的形态）。
+    const DECK_K1 = ['CH-1400', 'CH-0314', 'CH-5335B', 'CH-1126'];
+    const DECK_K2 = ['AR-0056', 'AR-0104', 'CH-0009'];
+    let k = await O1([{ op: 'init', open: 0, cards: DECK_K1 }]);
+    await O2([{ op: 'init', open: 0, cards: DECK_K2 }]);
+    k = await O1([{ op: 'draw', n: DECK_K1.length }]);
+    const k2 = await O2([{ op: 'draw', n: DECK_K2.length }]);
+    const KI = {}, K2I = {};
+    for (const c of handK(k, '1')) KI[c.c] = c.i;
+    for (const c of handK(k2, '2')) K2I[c.c] = c.i;
+    // 摆场：CH-1400 → J（点阵 wRw/RRR，J 是红点）；CH-0314 → K（RRR/RRR，任意格）
+    //       CH-5335B → I（点阵 RwR/RRR，G/I 是红点）—— K-04b/K-05 要它**在场上**才有能力可用
+    k = await O1([{ op: 'move', ids: [KI['CH-1400']], zone: 'field', slot: 'J' }]);
+    k = await O1([{ op: 'move', ids: [KI['CH-0314']], zone: 'field', slot: 'K' }]);
+    k = await O1([{ op: 'move', ids: [KI['CH-5335B']], zone: 'field', slot: 'I' }]);
+    // 2P 把 CH-0009 摆到自己的场上（K-03 的反样本：P1 拿它的实例 id 去发能力对应）
+    await O2([{ op: 'move', ids: [K2I['CH-0009']], zone: 'field', slot: 'G' }]);
+    const F1400 = KI['CH-1400'], F0314 = KI['CH-0314'], F2P = K2I['CH-0009'];
+    const F5335 = KI['CH-5335B'];
+    const field1Ready = fieldK(k, '1').some(c => c.i === F1400) && fieldK(k, '1').some(c => c.i === F0314);
+    const field2Ready = fieldK(k, '2').some(c => c.i === F2P);
+
+    /* 顺序说明（⚠️ 判据依赖它，改的时候别乱动）：
+       2P 开链后**优先权在 P1**，而一次**成功的**对应会把优先权交给对方（chainSeat）。
+       所以「拒绝类」断言（K-02/K-03/K-04）必须全部在**成功那次之前**发 —— 它们被拒、rev 不变、
+       优先权也不动，P1 可以连着发好几条。K-01（成功）放在最后，一次成功的对应把链握到 P2。
+       若把 K-01 放前面，后面三条都会先撞上「不是自己的对应时机」，测的就不是本条的判据了
+       （那是 CH-03 / K 段之外的既有覆盖）。 */
+    let kd = await O2([{ op: 'declare', ids: [K2I['AR-0056']], slot: 'G' }]);
+    const kdWarn = warnK(kd);
+    const openRev = kd.rev;
+    const openPri = (kd.chain || {}).priority, openWin = (kd.chain || {}).window;
+
+    /* K-02 非 declarable 的能力 → 拒绝 + warn，rev 不变、链不变 */
+    const bad02 = await O1([{ op: 'respond', ability: { i: F0314, n: 0 } }]);
+    const w02 = warnK(bad02);
+    chk('K-02', '非 declarable 的能力（CH-0314 能力 0，卡面没有使用代偿）→ 拒绝 + warn',
+      '2P 开链后 window==="response"、priority==="1"（前置为真，否则本条测不到目标判据）；'
+      + 'secret.warn 有一条 op==="respond"、msg 含「无法宣言」；rev **不变**；chain.items 仍是 1 条；'
+      + 'CH-0314 仍在 1P 的 field（拒绝必须零副作用）',
+      `开链 warn=${JSON.stringify(kdWarn.map(x => x.msg))}、window=${JSON.stringify(openWin)}、priority=${JSON.stringify(openPri)}；`
+      + `warn=${JSON.stringify(w02.map(x => x.msg))}；rev ${openRev}→${bad02.rev}；items=${itemsK(bad02).length}；`
+      + `CH-0314 仍在 field=${fieldK(bad02, '1').some(c => c.i === F0314)}`,
+      openWin === 'response' && openPri === '1'
+      && w02.some(x => x.op === 'respond' && /无法宣言/.test(x.msg || ''))
+      && bad02.rev === openRev && itemsK(bad02).length === 1
+      && fieldK(bad02, '1').some(c => c.i === F0314),
+      'declarable 是 P2-a 的间接判据（有代偿行 = 使用型，docs/32 §9.2）：没有代偿行就无法确认它的使用条件，'
+      + '放行等于替玩家白用一条连代偿都不知道的能力。拒绝还必须不改状态（rev 不变），'
+      + '否则撤销栈里多一帧空快照，玩家按 undo 只看到画面不动');
+
+    /* K-03 对方场上的角色 → 拒绝（最容易被写漏的形态：只判了「在某个 field 上」，没判「在**自己的** field 上」） */
+    const bad03 = await O1([{ op: 'respond', ability: { i: F2P, n: 0 } }]);
+    const w03 = warnK(bad03);
+    chk('K-03', '对方场上的角色 → 拒绝（能力只能用**自己**场上的角色）',
+      'P2 的 CH-0009 确实摆在 2P 的 field 上（前置为真）；P1 拿它的实例 id 发能力对应 → '
+      + 'secret.warn 有一条 msg 含「自己场上」；rev 不变；chain.items 仍是 1 条；那张卡仍在 2P 的 field',
+      `P2 场上确有该卡=${fieldK(bad03, '2').some(c => c.i === F2P)}；warn=${JSON.stringify(w03.map(x => x.msg))}；`
+      + `rev ${openRev}→${bad03.rev}；items=${itemsK(bad03).length}`,
+      fieldK(bad03, '2').some(c => c.i === F2P)
+      && w03.some(x => x.op === 'respond' && /自己场上/.test(x.msg || ''))
+      && bad03.rev === openRev && itemsK(bad03).length === 1
+      && fieldK(bad03, '2').some(c => c.i === F2P),
+      '卡实例 id 是**房间内全局唯一**的（nextId 单调），所以「按 id 找卡」若不在自己座位里找，'
+      + '对方场上任何一条角色都能被拿来对应 —— 跨座位改状态的入口，比静默失效严重得多');
+
+    /* K-04 能力序号越界 → 拒绝（绝不夹到 0 或最后一条） */
+    const bad04 = await O1([{ op: 'respond', ability: { i: F1400, n: 99 } }]);
+    const w04 = warnK(bad04);
+    // 负数序号单独再验一次：它不是「越界」而是形状坏，走的是另一条拒绝文案
+    const bad04b = await O1([{ op: 'respond', ability: { i: F1400, n: -1 } }]);
+    const w04b = warnK(bad04b);
+    chk('K-04', '能力序号越界（n=99）与非法序号（n=-1）→ 都拒绝，rev 不变',
+      'n=99 → warn 含「没有这条能力」；n=-1 → warn 含「能力序号」；两次 rev 都不变（= 开链那一拍的 rev）；'
+      + 'chain.items 仍是 1 条（拒绝不留半截条目）',
+      `n=99 warn=${JSON.stringify(w04.map(x => x.msg))}；n=-1 warn=${JSON.stringify(w04b.map(x => x.msg))}；`
+      + `rev ${openRev}→${bad04.rev}→${bad04b.rev}；items=${itemsK(bad04b).length}`,
+      w04.some(x => x.op === 'respond' && /没有这条能力/.test(x.msg || ''))
+      && w04b.some(x => x.op === 'respond' && /能力序号/.test(x.msg || ''))
+      && bad04.rev === openRev && bad04b.rev === openRev
+      && itemsK(bad04b).length === 1,
+      '序号越界若被夹到合法区间（PHP 里 `$list[$n] ?? $list[0]` 这种写法很顺手），'
+      + '玩家点「第 99 条能力」会静默地用了第 0 条 —— 日志里看起来完全正常，事后无从发现');
+
+    /* K-01 合法能力对应：自己场上的角色 + declarable 能力 → 进链、dst 为 null、卡仍在场上
+       （放在三条拒绝之后：它成功之后优先权会交给 P2，后面再也发不出 P1 的对应） */
+    const fieldBefore01 = JSON.stringify(fieldK(bad04b, '1').map(c => ({ i: c.i, c: c.c, slot: c.slot, layer: c.layer, r: c.r })));
+    const handBefore01 = handK(bad04b, '1').length;
+    const declBefore01 = declK(bad04b, '1').length;
+    const rev01 = bad04b.rev;
+    kd = await O1([{ op: 'respond', ability: { i: F1400, n: 0 } }]);
+    const w01 = warnK(kd);
+    const it01 = itemsK(kd)[1] || {};
+    const ab01 = it01.ability || {};
+    const fieldAfter01 = fieldK(kd, '1');
+    chk('K-01', '能力对应（合法）：自己场上的角色用 declarable 能力对应 → 进链、dst===null、卡仍在场上',
+      'P1 发 {op:"respond", ability:{i:CH-1400 的实例, n:0}} → 无拒绝、rev 前进；'
+      + 'chain.items 长度 2，items[1] 的 seat==="1"、i===0、card===""、cards 是空数组、dst===null、'
+      + 'layer==="other"、needsCost===false、paid===true（能力不进 payCost 流程）；'
+      + 'ability.i/n/cid/name 记录正确且 ability.text 非空（resolve 阶段要照它提示原文）；'
+      + '**卡没被移走**：CH-1400 仍在 1P 的 field、slot 仍是 J，整份场上快照前后一字不变、'
+      + '手牌张数不变、decl 条数不变（规则 1462）',
+      `warn=${JSON.stringify(w01.map(x => x.msg))}；rev ${rev01}→${kd.rev}；`
+      + `items=${JSON.stringify(itemsK(kd).map(i => ({ seq: i.seq, seat: i.seat, i: i.i, card: i.card, dst: i.dst })))}；`
+      + `items[1]=${JSON.stringify({ layer: it01.layer, needsCost: it01.needsCost, paid: it01.paid, cards: it01.cards })}；`
+      + `ability=${JSON.stringify({ i: ab01.i, n: ab01.n, cid: ab01.cid, name: ab01.name, hasText: !!ab01.text })}；`
+      + `CH-1400 仍在 field=${fieldAfter01.some(c => c.i === F1400 && c.slot === 'J')}；`
+      + `手牌 ${handBefore01}→${handK(kd, '1').length}；decl ${declBefore01}→${declK(kd, '1').length}；`
+      + `场上快照前后一致=${fieldBefore01 === JSON.stringify(fieldAfter01.map(c => ({ i: c.i, c: c.c, slot: c.slot, layer: c.layer, r: c.r })))}`,
+      w01.length === 0 && kd.rev > rev01
+      && itemsK(kd).length === 2
+      && it01.seat === '1' && Number(it01.i) === 0 && it01.card === ''
+      && Array.isArray(it01.cards) && it01.cards.length === 0 && it01.dst === null
+      && it01.layer === 'other' && it01.needsCost === false && it01.paid === true
+      && Number(ab01.i) === F1400 && Number(ab01.n) === 0 && !!ab01.text
+      && fieldAfter01.some(c => c.i === F1400 && c.slot === 'J')
+      && handK(kd, '1').length === handBefore01
+      && declK(kd, '1').length === declBefore01
+      && fieldBefore01 === JSON.stringify(fieldAfter01.map(c => ({ i: c.i, c: c.c, slot: c.slot, layer: c.layer, r: c.r }))),
+      '规则 1462 明写能力宣言的卡不进宣言处理区域：能力对应是「用场上这条角色的能力」，'
+      + '卡本体一步都不许动。若抄了「从手牌选卡」那条路的实现（把卡搬进 decl），'
+      + '玩家会看到自己的角色从场上消失 —— 而链上那条 item 的 i 还指向它，结算时按 dst 找卡就会找空');
+
+    /* K-04b 零代偿能力（CH-5335B 能力 1，cost=[] 但 declarable=true）→ 允许对应
+       ⚠️ 为什么必须**清链重开**：`不能对应自己的宣言` 判的是 items **末尾**（不是 items[0]）。
+       K-01 成功之后末尾那条就是 P1 自己的能力宣言，P1 再怎么 pass 也轮不到「对应」——
+       测出来的会是那条既有判据，而不是本条的「零代偿能力没被误杀」。所以先把链走完再开新的。 */
+    await O2([{ op: 'pass' }]);                       // 链主 P2 pass → 优先权交给 P1
+    await O1([{ op: 'pass' }]);                       // 非链主 P1 pass → 结算窗口
+    await O2([{ op: 'resolve' }]);                    // 结算 seq2（能力宣言）
+    const kClear = await O2([{ op: 'resolve' }]);     // 结算 seq1（AR-0056 落格）
+    const clearedK = kClear.chain === null;
+    // 新链：2P 用 AR-0104 开链 → 优先权 P1 → P1 用 CH-5335B 的能力 1 对应
+    const kNew = await O2([{ op: 'declare', ids: [K2I['AR-0104']], slot: 'H' }]);
+    const kNewPri = (kNew.chain || {}).priority;
+    const k5rev = kNew.rev;
+    const k5 = await O1([{ op: 'respond', ability: { i: F5335, n: 1 } }]);
+    const it5 = itemsK(k5)[1] || {};
+    const zeroCostOK = it5.ability && Number(it5.ability.n) === 1 && it5.layer === 'other' && it5.dst === null;
+    chk('K-04b', '零代偿能力（CH-5335B 能力 1，cost=[] 但 declarable=true）→ 允许对应（不因 cost 为空被误杀）',
+      '旧链先走完清空（chain===null）；2P 用 AR-0104 开新链后 priority==="1"；'
+      + 'P1 用 CH-5335B 的能力 1 对应 → 无拒绝、rev 前进；'
+      + 'chain.items 长度 2，items[1].ability.n===1、dst===null、layer==="other"；'
+      + '那张 CH-5335B 仍在 1P 的 field（能力对应不搬卡）',
+      `旧链已清=${clearedK}；新链 priority=${JSON.stringify(kNewPri)}；rev（新链后）=${k5rev}→${k5.rev}；`
+      + `warn=${JSON.stringify(warnK(k5).map(x => x.msg))}；items=${JSON.stringify(itemsK(k5).map(i => ({ seq: i.seq, seat: i.seat, i: i.i, n: (i.ability || {}).n, dst: i.dst })))}；`
+      + `CH-5335B 仍在 field=${fieldK(k5, '1').some(c => c.i === F5335)}；在 decl=${declK(k5, '1').some(c => c.i === F5335)}`,
+      clearedK && kNewPri === '1' && warnK(k5).length === 0 && itemsK(k5).length === 2
+      && !!zeroCostOK
+      && fieldK(k5, '1').some(c => c.i === F5335)
+      && !declK(k5, '1').some(c => c.i === F5335),
+      'P2-a 把 [0] 记成「使用型标记、不产出 cost 元素但确实是代偿行」（规则 0712）。'
+      + '零代偿能力若被当成「没有代偿 → 不可宣言」，会把 4381 条使用型能力整批封死 —— '
+      + '而它们恰恰是卡面上最常见的形态');
+
+    /* K-05 能力宣言 resolve：只写日志、**任何 zone 数量都不变**（「不静默结算」的反证）
+       此刻链上 seq1 = P2 的 AR-0104、seq2 = P1 的能力(CH-5335B)；优先权在 P2（K-04b 的成功对应交出去的）。
+       要开结算窗口：P2 pass（链主让位）→ P1 pass（非链主 → 直接开结算窗口、优先权归链主 P2）
+       → P2 resolve（结算 seq 最大 = 能力宣言）。 */
+    await O2([{ op: 'pass' }]);                       // 链主 P2 pass → 优先权交给 P1
+    const p5 = await O1([{ op: 'pass' }]);            // 非链主 P1 pass → 结算窗口
+    const winK5 = (p5.chain || {}).window;
+    const priK5 = (p5.chain || {}).priority;
+    const topSeq5 = Math.max(0, ...itemsK(p5).map(i => Number(i.seq) || 0));
+    const cntBefore5 = countMapK(p5);
+    const nLog5 = (p5.log || []).length;
+    const r5 = await O2([{ op: 'resolve' }]);         // 结算 seq 最大的那条 = 能力宣言
+    const cntAfter5 = countMapK(r5);
+    const log5 = newLogK(r5, nLog5);
+    const changed5 = Object.keys(cntBefore5).filter(z => cntBefore5[z] !== cntAfter5[z]);
+    chk('K-05', '能力宣言 resolve：只写「请手动处理能力效果」+ 能力原文，**任何区张数都不变**',
+      '进入结算窗口（window==="resolve"、priority==="2"）后第一次 resolve 结算的是 seq 最大的那条 = 能力宣言；'
+      + '本次结算新增的日志里有一条含「请手动处理能力效果」、一条含「能力原文」；'
+      + '双方 deck/hand/trash/exile/field/decl/tapped 七区张数**一个都没变**（不静默结算的反证）；'
+      + '链上还剩 1 条（P2 的 AR-0104 等下一跳）',
+      `结算窗口=${JSON.stringify(winK5)} priority=${JSON.stringify(priK5)} 最大 seq=${topSeq5}；`
+      + `本次结算日志=${JSON.stringify(log5)}；`
+      + `区张数变化=${JSON.stringify(changed5.map(z => z + ':' + cntBefore5[z] + '->' + cntAfter5[z]))}；`
+      + `剩余 items=${JSON.stringify(itemsK(r5).map(i => ({ seq: i.seq, card: i.card })))}`,
+      winK5 === 'resolve' && priK5 === '2'
+      && log5.some(m => m.indexOf('请手动处理能力效果') >= 0)
+      && log5.some(m => m.indexOf('能力原文') >= 0)
+      && changed5.length === 0
+      && itemsK(r5).length === 1
+      && !itemsK(r5).some(i => Object.prototype.hasOwnProperty.call(i, 'ability')),
+      'AGENTS §0 的边界：能力效果几乎都涉及目标选择（「同列の相手キャラ」「好きな順番に」）或延后时点，'
+      + '能一眼定死的一个都没有 —— 所以一步都不执行，只把原文交回玩家。'
+      + '「任何区张数都不变」是这条边界的**机器可验证形态**：只要有一个区变了，就说明有人偷偷结算了');
+
+    /* K-06 现有 EV/IT/AR 对应路径逐条不变（回归）—— **另开一间房**：
+       K-01~K-05 那条链已经堆了 seq1/seq2，再往里塞会牵扯「逆序结算拆半」的判据，
+       而本条的判据只有一件事：**有卡的那条路一个字都没变**。新房间能让判据保持单变量。 */
+    const rmK6 = await mkRoom('QA-能力回归', '');
+    const jK6 = await srvPost('join', { player: 'P2k6', room: rmK6.room, pass: '' });
+    const RK6 = rmK6.room, TK61 = rmK6.token, TK62 = jK6.json.token;
+    const Q1 = ops => op(RK6, TK61, '', ops);
+    const Q2 = ops => op(RK6, TK62, '', ops);
+    // P1 手牌：EV-9101（占位 EV，cost 查不到 = 0 费）+ IT-0191（真道具，零费）
+    // P2 手牌：AR-0056 / AR-0104（两张场地卡：一张开链、一张当第二次对应）
+    let q = await Q1([{ op: 'init', open: 0, cards: ['EV-9101', 'IT-0191'] }]);
+    await Q2([{ op: 'init', open: 0, cards: ['AR-0056', 'AR-0104'] }]);
+    q = await Q1([{ op: 'draw', n: 2 }]);
+    const q2 = await Q2([{ op: 'draw', n: 2 }]);
+    const QI = {}, Q2I = {};
+    for (const c of handK(q, '1')) QI[c.c] = c.i;
+    for (const c of handK(q2, '2')) Q2I[c.c] = c.i;
+    // 2P 用 AR-0056 开链 → 优先权给 P1
+    let qd = await Q2([{ op: 'declare', ids: [Q2I['AR-0056']], slot: 'G' }]);
+    const qOpen = itemsK(qd).length === 1 && (qd.chain || {}).priority === '1';
+    // ① EV 对应（老路径：ids 非空、没有 ability 字段）
+    const revQ = qd.rev;
+    qd = await Q1([{ op: 'respond', ids: [QI['EV-9101']] }]);
+    const wq = warnK(qd);
+    const itQ = itemsK(qd)[1] || {};
+    // ⚠️ 一次成功的对应会把优先权交给对方（chainSeat），而「不能对应自己的宣言」判的是 items **末尾**。
+    //    P1 的 EV 对应之后末尾是 P1 自己的 → P1 不能再对应（那正是 Y/CH 段覆盖的既有判据）。
+    //    所以这里让 **P2 追一次对应**（AR-0104）把末尾变成 P2 的，P1 才又能发一次 —— 这样两次对应都是
+    //    「老的有卡路径」，判据单一变量：能力支路没有把它们挤掉。
+    const qe = await Q2([{ op: 'respond', ids: [Q2I['AR-0104']], slot: 'H' }]);
+    const wqe = warnK(qe);
+    const itQE = itemsK(qe)[2] || {};
+    // ② IT 对应：道具没有 host 时 dst 是「未指定」而不是非法（chainDst 的既有口径），
+    //    所以这里**不能**断言被拒 —— 判据是「被当成道具处理」（layer==='item' 且没有 ability 键）。
+    //    真正该被拒的形态是「host 指了一条不存在的宣言」，那由 Y/CH 段覆盖，本条不重复。
+    qd = await Q1([{ op: 'respond', ids: [QI['IT-0191']] }]);
+    const wq2 = warnK(qd);
+    const itQ2 = itemsK(qd)[3] || {};
+    chk('K-06', '现有 EV/IT/AR 对应路径逐条不变（回归）：EV / IT 仍走「有卡」那条路，没被能力支路挤掉',
+      '2P 开链后 priority==="1"；P1 用 EV-9101（无 ability 字段）对应 → 无拒绝、items 长度 2、'
+      + 'items[1].card==="EV-9101"、items[1].dst.zone==="trash"（EV 落点没变）、items[1] **没有** ability 键；'
+      + 'P2 再用 AR-0104 对应 → 无拒绝、items 长度 3、items[2].card==="AR-0104"（AR 路径也还在）；'
+      + 'P1 再用 IT-0191 对应 → 无拒绝、items 长度 4、items[3].layer==="item"、'
+      + '三次对应全都没有 ability 键（两种对应方式绝不混写：只有显式带 ability 才走无卡支路）',
+      `2P 开链=${qOpen}；EV 对应 warn=${JSON.stringify(wq.map(x => x.msg))}；`
+      + `items[1]=${JSON.stringify({ card: itQ.card, layer: itQ.layer, dst: itQ.dst, hasAbility: Object.prototype.hasOwnProperty.call(itQ, 'ability') })}；`
+      + `AR 对应 warn=${JSON.stringify(wqe.map(x => x.msg))}；items[2]=${JSON.stringify({ card: itQE.card, layer: itQE.layer })}；`
+      + `IT 对应 warn=${JSON.stringify(wq2.map(x => x.msg))}；`
+      + `items 长度=${itemsK(qd).length}；items[3]=${JSON.stringify({ card: itQ2.card, layer: itQ2.layer, hasAbility: Object.prototype.hasOwnProperty.call(itQ2, 'ability') })}；`
+      + `rev ${revQ}→${qd.rev}`,
+      qOpen && wq.length === 0 && wqe.length === 0
+      && itemsK(qd).length === 4
+      && itQ.card === 'EV-9101' && (itQ.dst || {}).zone === 'trash'
+      && !Object.prototype.hasOwnProperty.call(itQ, 'ability')
+      && itQE.card === 'AR-0104' && wq2.length === 0
+      && itQ2.layer === 'item' && !Object.prototype.hasOwnProperty.call(itQ2, 'ability')
+      && qd.rev > revQ,
+      '这是整条改造的安全带：能力支路加进来以后，EV/IT/AR 那条**有卡的**路必须一个字都没变。'
+      + '两条路一旦互相污染（例如 ability 支路把空 ids 判成「合法」后，从手牌选卡那条也跟着放宽），'
+      + '「随便丢个角色就算应了」的老漏洞就会从另一道门重新开张');
+  }
+
   /* ---------- 汇总 ---------- */
   console.log('\n══════════ 汇总 ══════════');
   const pass = R.filter(x => x.ok).length, fail = R.filter(x => !x.ok);

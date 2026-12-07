@@ -19,6 +19,11 @@ require_once __DIR__ . '/store.php';
 // v4.0 自动结算（docs/28 §3.3）：效果 AST v0 —— parseEffect() 解析白名单、applyEffect() 执行。
 // 放在独立文件里而不是塞进本文件：它只依赖 zones/log，不依赖房间锁与 auth，是唯一能被单测的一块。
 require_once __DIR__ . '/rules/effects.php';
+// 第四期 P2-a（docs/32 §9）：卡面「能力条目」结构化（lycee_card_abilities）。
+// 能力对应（规则 1105 的第一类）必须判「这条能力能不能宣言」，判据只有这一份实现 ——
+// api.php 绝不再从 eff 里解析一遍：两份解析器必然漂移，而漂移的表现是「UI 里能点、服务端拒」这种无从排查的死键。
+// 该文件是纯函数库（require 不产生任何副作用），与 effects.php 刻意各读一份 cards.json（docs/32 §9 的理由）。
+require_once __DIR__ . '/rules/abilities.php';
 // T-029：JSON 序列化兜底。`json_encode()` 返回 false 时 `echo` 出去的是**空串** ——
 // 前端 JSON.parse('') 直接抛，表现为「桌面不刷新」。出口一律走 lycee_json()（永不空串）。
 require_once __DIR__ . '/json.php';
@@ -863,6 +868,66 @@ function chainHasCard(array $ch, int $cid): bool {
     }
     return false;
 }
+/* ---------- 能力对应（第四期 P2-b，规则 1105 的第一/第二类）----------
+   与「从手牌选卡对应」的关键差异：能力对应是「场上已有角色 → 使用它的能力 → **卡不移动**」
+   （规则 1462：宣言状態カード置き場には置かれません）。所以它必须是一条并不带卡的支路：
+   op 里带 `ability:{i:<自己场上角色实例 id>, n:<能力序号，从 0 起>}`，**不带 ids**。
+
+   判据只认 P2-a 的 lycee_card_abilities()（server/rules/abilities.php）—— 本文件绝不自己再解析 eff：
+   两份解析器必然漂移，而漂移的表现是「UI 里能点、服务端拒」这种无从排查的死键。
+   能力条目的 `declarable` 语义见 docs/32 §9.1：true 才允许走这条支路；
+   false 的语义是「未解析到图标代偿行」，消费方按 unknown 处理 —— 这里按「无法确认 → 拒绝」收口（少放行、不猜）。 */
+// 解析请求里的 ability 字段。返回 null = 这个 op 没带能力字段（老路径，一字不动）。
+// 返回 ['err'=>...] = 带了但形状不合法：**直接拒绝**，绝不静默退回「从手牌选卡」那条路 ——
+// 那样玩家点的是一次能力宣言，服务端却当成别的东西处理，比拒绝更难查。
+function chainAbilityArg(array $op): ?array {
+    if (!array_key_exists('ability', $op)) return null;
+    $a = $op['ability'];
+    if (!is_array($a)) return ['err' => '能力对应要指定「自己场上哪条角色的第几条能力」'];
+    $i = $a['i'] ?? null;
+    $n = $a['n'] ?? null;
+    if (!is_scalar($i) || (int)$i <= 0) return ['err' => '能力对应要指定自己场上的角色'];
+    if (!is_scalar($n) || (int)$n < 0) return ['err' => '能力对应要指定能力序号'];
+    return ['i' => (int)$i, 'n' => (int)$n];
+}
+// 把一个 (角色实例 id, 能力序号) 落到能力条目上。**只读**，不做任何状态变更（预检与执行两处共用）。
+// 返回 ['ok'=>true, 'i','n','cid','name','text'] 或 ['ok'=>false,'msg'=>拒绝原因]。
+// 四条判据，一条都不能省：
+//   ① 角色必须在自己座位的 field 上（不是手牌 / 墓地 / 对方场地）；
+//   ② 它必须是角色层（道具 / 场地没有「能力」这回事）；
+//   ③ 能力序号必须在条目范围内（越界 = 拒绝，绝不夹到 0 或最后一条）；
+//   ④ 该条能力必须 declarable===true（没有使用代偿的能力不是「使用型」，不能宣言）。
+function chainAbilityEntry(array $r, string $seat, int $i, int $n): array {
+    $card = null;
+    foreach (($r['zones'][$seat]['field'] ?? []) as $c)
+        if ((int)($c['i'] ?? 0) === $i) { $card = $c; break; }
+    if ($card === null) return ['ok' => false, 'msg' => '能力只能由自己场上的角色使用'];
+    $lay = sstr($card['layer'] ?? '');
+    if (!in_array($lay, ['char', 'area', 'item', 'other'], true)) $lay = cardLayer(sstr($card['c'] ?? ''));
+    if ($lay !== 'char') return ['ok' => false, 'msg' => '只有场上的角色可以使用能力'];
+    $cid  = sstr($card['c'] ?? '');
+    $list = lycee_card_abilities($cid);
+    if ($n < 0 || $n >= count($list)) return ['ok' => false, 'msg' => '这张角色没有这条能力（能力序号越界）'];
+    $e = $list[$n];
+    if (!is_array($e) || ($e['declarable'] ?? false) !== true)
+        return ['ok' => false, 'msg' => '这条能力无法宣言：卡面没有解析到使用代偿，不能确认它的使用条件'];
+    return ['ok' => true, 'i' => $i, 'n' => $n, 'cid' => $cid,
+            'name' => sstr($e['name'] ?? ''), 'text' => sstr($e['text'] ?? '')];
+}
+// 能力对应的 chain item。形状与「有卡的宣言」保持一致，只是**卡字段全部为空**：
+//   i=0 / card='' / cards=[] / dst=null（卡不移动，所以没有落点）
+//   layer='other'：与 declare 的能力宣言同一取值，避免「无卡条目」被当成角色条目（道具挂载会按 layer='char' 找宿主）
+//   needsCost=false / paid=true：能力的**使用代偿**无法自动验证（[T]/属性代偿要真付），
+//   所以不接 payCost 这条路；结算阶段一步都不执行，代偿与效果一起交给玩家手动处理（见 resolve 分支）
+//   ability={i,n,name,text,cid}：resolve 阶段照它把能力原文提示给玩家（没有卡号可回读）
+function chainAbilityItem(string $seat, int $seq, array $hit): array {
+    return ['seq' => $seq, 'seat' => $seat, 'i' => 0, 'cards' => [], 'card' => '',
+            'layer' => 'other', 'dst' => null, 'needsCost' => false, 'paid' => true,
+            'ability' => ['i' => (int)$hit['i'], 'n' => (int)$hit['n'],
+                          'cid' => sstr($hit['cid'] ?? ''), 'name' => sstr($hit['name'] ?? ''),
+                          'text' => sstr($hit['text'] ?? '')],
+            'ast' => ['type' => 'unknown', 'raw' => '能力宣言（没有卡：效果与使用代偿都请手动处理）']];
+}
 // 一次宣言要处理的所有卡（docs/31 §2.2）：ids[0] 本体 + ids[1..] 同批道具。
 // 返回 null = 有任何一张不在自己手牌（调用方按双保险直接放弃），否则 [['card'=>手牌原文,'layer'=>层], ...]。
 // 空 ids → []（能力宣言：没有卡要送）。
@@ -1094,15 +1159,24 @@ function chainPrecheck(array $r, string $seat, array $op): string {
     $seq = (int)($op['seq'] ?? 0);
     $src = null;      // 待处理的卡（declare / respond 用）
     $cid = 0;
+    // 能力对应（P2-b）：只有 respond 支持「无卡支路」；declare 的空 ids 能力宣言是另一条既有语义，一字不动。
+    // 形状不合法（ability 不是对象 / i,n 非标量）→ 直接拒绝，绝不静默退回「从手牌选卡」那条路。
+    $abil = null;
+    if ($t === 'respond' && array_key_exists('ability', $op)) {
+        $abil = chainAbilityArg($op);
+        if (isset($abil['err'])) return (string)$abil['err'];
+    }
 
     if ($t === 'declare' || $t === 'respond') {
         $ids = $op['ids'] ?? [];
         if (!is_array($ids)) return '只能指定手牌里的卡';
         $ids = array_values($ids);
-        // declare 允许空 ids = 能力宣言（没有卡要送，dst=null）；respond 至少 1 张
+        // declare 允许空 ids = 能力宣言（没有卡要送，dst=null）；respond 只有带 ability 时才允许空 ids。
         if (!$ids) {
-            if ($t === 'respond') return '对应必须从手牌指定 1 张卡';
+            if ($t === 'respond' && $abil === null) return '对应必须从手牌指定 1 张卡';
         } else {
+            // 同时给 ids 与 ability 是自相矛盾的两种对应方式：玩家以为卡被用掉了，服务端却按能力走。
+            if ($abil !== null) return '一次对应只能选一种方式：指定手牌卡，或使用场上角色的能力';
             if (!is_scalar($ids[0]) || (int)$ids[0] <= 0) return '只能指定手牌里的卡';
             $cid = (int)$ids[0];
             // ids 从 1 张变 1~N 张（docs/31 §2.2）：ids[1..] 只能是道具，且 ids[0] 必须是角色。
@@ -1197,15 +1271,24 @@ function chainPrecheck(array $r, string $seat, array $op): string {
             // 对应只能针对**对手**的宣言 —— 判据是**最近一条**（items 末尾），不是 items[0]：
             // 对应逆序结算（1092-1099）本身就允许 A→B→A 嵌套，拿第一条当判据的话，
             // 只要链主的宣言在开头，链主就永远对不上「对手的对应」（那条错误判据已被 Master 驳回）。
+            // 能力对应也必须过这一关：能力是对应，不是宣言，判据一条都不许少。
             $last = end($ch['items']);
             if (sstr($last['seat'] ?? '') === $seat) return '不能对应自己的宣言';
+            // ── 能力对应支路（P2-b，规则 1105 的第一/第二类）──
+            // 与下面那条「从手牌选卡」互斥：$abil !== null 时走这里，卡一动不动（规则 1462）。
+            // 窗口与优先权已在上方判过（复用的是同一套判据，没有另写一份）。
+            if ($abil !== null) {
+                $hit = chainAbilityEntry($r, $seat, (int)$abil['i'], (int)$abil['n']);
+                if (($hit['ok'] ?? false) !== true) return (string)($hit['msg'] ?? '这条能力现在不能用于对应');
+                return '';
+            }
             $src = chainInHand($r, $seat, $cid);
             if ($src === null) return '卡 ' . $cid . ' 不在自己的手牌，不能用于对应';
             if (chainHasCard($ch, $cid)) return '卡 ' . $cid . ' 已经在连锁里了';
             $lay = sstr($src['layer'] ?? '');
             if (!in_array($lay, ['char', 'area', 'item', 'other'], true)) $lay = cardLayer(sstr($src['c'] ?? ''));
-            // 规则 1105：对应的只能是「事件 / 支持（场地・道具）」，普通角色卡不能拿来对应。
-            // 「具对应能力的角色」属于能力宣言（dst:null + 能力选择 UI），本期不开放（docs/31 §5），
+            // 规则 1105：对应的只能是「事件 / 支持（场地・道具）/ 具对应能力的角色」，
+            // 手里那张普通角色卡不能拿来对应 —— 角色要看能力就走上面的 ability 支路（卡不动、判的是能力条目）。
             // 所以这里只放行 EV(other) / IT(item) / AR(area) —— 放行 CH 等于默许「随便丢个角色就算应了」。
             if (!in_array($lay, ['other', 'item', 'area'], true))
                 return '这类卡不能用于对应（只允许事件/支持/具对应能力的角色）';
@@ -2128,14 +2211,35 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 break;
             }
             case 'respond': {
-                $idsIn = is_array($op['ids'] ?? null) ? array_values($op['ids']) : [];
                 $ch = chainOf($r);
-                $got = chainCollect($r, $seat, $idsIn);      // ids[0]=本体，ids[1..]=同批道具（docs/31 §2.2）
-                if ($got === null || !$got || $ch === null) break;
-                $card = $got[0]['card'];
+                if ($ch === null) break;
                 $items = $ch['items'];
                 $seqNext = 1;
                 foreach ($items as $it) $seqNext = max($seqNext, (int)($it['seq'] ?? 0) + 1);
+                // ── 能力对应（P2-b）：卡不动，链上只加一条「无卡条目」 ──
+                // 预检已把窗口/优先权/「不能对应自己的宣言」/场地/序号/declarable 全判过；
+                // 这里再验一次只是为了避开同一请求内的竞态（前面几条 op 可能刚把那条角色搬走）。
+                // 规则 1462：宣言状態カード置き場には置かれません → 不进 decl、不碰 zones 任何一格。
+                if (array_key_exists('ability', $op)) {
+                    $abil = chainAbilityArg($op);
+                    if (isset($abil['err'])) break;
+                    $hit = chainAbilityEntry($r, $seat, (int)$abil['i'], (int)$abil['n']);
+                    if (($hit['ok'] ?? false) !== true) break;
+                    $r['chain']['items'][] = chainAbilityItem($seat, $seqNext, $hit);
+                    $r['chain']['priority'] = chainSeat($seat);
+                    // passes 重置：新的对应宣言出现 = 所有人都要重新表态一次（与有卡的对应同一口径）
+                    $r['chain']['passes'] = ['1' => false, '2' => false];
+                    // 文案只写「是什么」：能力名缺省时说「能力」，绝不编一个名字出来（AGENTS §4：不写规则行号）
+                    $aname = sstr($hit['name'] ?? '');
+                    addLog($r, $seat, '对应 #' . $seqNext . '：角色 ' . (int)$hit['i'] . ' 使用能力'
+                        . ($aname !== '' ? '「' . $aname . '」' : '')
+                        . '（卡不动，等待 P' . chainSeat($seat) . ' 应对）');
+                    break;
+                }
+                $idsIn = is_array($op['ids'] ?? null) ? array_values($op['ids']) : [];
+                $got = chainCollect($r, $seat, $idsIn);      // ids[0]=本体，ids[1..]=同批道具（docs/31 §2.2）
+                if ($got === null || !$got) break;
+                $card = $got[0]['card'];
                 $cardId = sstr($card['c'] ?? '');
                 $layer  = $got[0]['layer'];
                 $dst = chainDst($r, $seat, $layer, $op);
@@ -2180,9 +2284,26 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 // ① 先按 dst 把宣言区的卡送出去（Master：「把宣言处理区域的卡各自送去所应到达的区域」）
                 // ② 再把同批道具挂到刚落到场上的那个角色（角色必须先落格，否则不知道挂谁）
                 // ③ 最后执行 ast —— **顺序不能反**：否则「登场后触发」这类效果会对着还没上场的目标算。
-                $w = chainSendCard($r, $ownSeat, $item, $items);
-                $w .= chainMountItems($r, $ownSeat, $item);
-                applyEffect($r, $ownSeat, $item);
+                // ⚠️ 能力对应（P2-b）走**完全独立**的一跳：没有卡要送（i=0 → chainSendCard 返回 ''），
+                // 效果也一步都不执行 —— 能力效果几乎都涉及目标选择/延后时点，按 AGENTS §0 必须
+                // 「降级为提示原文、不执行」。直接把 ast 交给 applyEffect 是不行的：它的 unknown 分支
+                // 会把 raw 当效果原文提示（那句是「能力宣言（没有卡…）」的内部说明），既不是能力原文，
+                // 也会让「一步都不执行」这件事看起来像是走了常规降级通道。所以单独写一条日志，然后跳过。
+                $isAbility = !empty($item['ability']) && is_array($item['ability']);
+                if ($isAbility) {
+                    $w  = '';                                     // 没有卡要送，也就没有落点描述
+                    $ab = $item['ability'];
+                    $an = sstr($ab['name'] ?? '');
+                    $at = sstr($ab['text'] ?? '');
+                    addLog($r, $ownSeat, '请手动处理能力效果'
+                        . ($an !== '' ? '「' . $an . '」' : '（角色 ' . (int)($ab['i'] ?? 0) . '）')
+                        . '：系统不自动执行能力效果，使用代偿与目标选择都由你手动完成');
+                    if ($at !== '') addLog($r, $ownSeat, '能力原文：' . $at);   // 原文照抄，不删行、不猜
+                } else {
+                    $w = chainSendCard($r, $ownSeat, $item, $items);
+                    $w .= chainMountItems($r, $ownSeat, $item);
+                    applyEffect($r, $ownSeat, $item);
+                }
                 // 同一条连锁的费用卡在结算后进墓地（费用不退，但卡必须离场，见 chainFlushCost）。
                 // 传 cards[]：这条宣言自己的卡若因「落点未指定」留在宣言区，不能被当成费用卡清掉。
                 $keepIds = [];
@@ -2525,6 +2646,34 @@ if ($act === 'poslimit') {
     }
     header('Cache-Control: public, max-age=3600');
     echo lycee_json(['ok' => true, 'count' => count($pj), 'poslimit' => $pj]); exit;
+}
+
+/* 第四期 P2-b：卡面能力条目（docs/32 §9.1）。前端**不许**自己解析 eff（AGENTS §5 第 1 条：
+   凭印象写进契约 → 整条分支变死代码），所以能力列表必须由服务端给。两种取法：
+     · 批量：?act=abilities&cids=CH-1400,CH-1899 → {ok,count,abilities:{CH-1400:[…],…}}
+     · 单张：?act=abilities&cid=CH-1400           → 同上（abilities 里只有这一条）
+   纯公开数据（与 poslimit 同一纪律）：只读卡库，不含房间 / token / 账号，因此不需要入座。
+   输出走 lycee_json()：eff 里可能有非法 UTF-8（OCR 产物），裸 echo 会给出空 body（X-08/X-09）。
+   `cid` 一律过 validCardId 白名单：卡号最终会被前端拼进 DOM，脏卡号是存储型 XSS 的老入口。
+   数据读不到（cards.json 缺失）→ 503 + JSON，绝不返回空 body。 */
+if ($act === 'abilities') {
+    $raw = sstr($_GET['cids'] ?? '');
+    if ($raw === '') $raw = sstr($_GET['cid'] ?? '');
+    $want = [];
+    foreach (preg_split('/[,;\s]+/', $raw) ?: [] as $one) {
+        $one = trim($one);
+        if ($one === '' || !validCardId($one)) continue;   // 非法卡号静默跳过（不打断其它卡）
+        if (!in_array($one, $want, true)) $want[] = $one;  // 去重：同一张卡问两次没有意义
+        if (count($want) >= 40) break;                     // 上限：一次批量最多 40 张（前端只问场上的角色）
+    }
+    if (!$want) {
+        http_response_code(400);
+        echo lycee_json(['err' => '请指定要查询的卡号（cid 或 cids）']); exit;
+    }
+    $out = [];
+    foreach ($want as $one) $out[$one] = lycee_card_abilities($one);
+    header('Cache-Control: public, max-age=3600');   // 卡面数据不随对局变化
+    echo lycee_json(['ok' => true, 'count' => count($out), 'abilities' => $out]); exit;
 }
 
 if ($act === 'gc') {
