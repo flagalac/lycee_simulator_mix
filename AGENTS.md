@@ -57,6 +57,10 @@ node tools/ast_check.js         # 443 条，纯 Node + php CLI，零服务器（
 - `store_conformance.php` 94 条需本机 MySQL（`127.0.0.1:3306` / root / 空密码 / 库 `lycee_test`），**只有动 `server/store*` 才跑**
 - 断言数有变动 = 必须同步更新本节 + `.collab/STATE.md`
 - jsdom 30 需 **Node ≥20.19**：本机 PATH 的 v16 会报「找不到 jsdom」。全量验收须用 Node ≥20 的可执行文件直接跑 `tools/collab.js verify --full`（子进程继承 `process.execPath`）；`npm i` 后 `require('jsdom')` 从项目根解析，`LYCEE_JSDOM` 仍可覆盖。
+- 🚨 **`ui_flow` 与 `e2e` 绝不能并行跑**：两者共用 8642，并发会互相清房间 → 双双假红（实测 `ui_flow` 156/159 而单跑 159/159）。串行跑，别据此判断产品坏了。
+- 🚨 **沙箱内 `collab verify` 必然假红**：它用 `spawnSync` 跑 `node --check`/php，被文件沙箱拦成 EPERM，会报「20/20 语法错误 + engine 失败」。判据不是用 verify，而是逐个直跑：`node --check`、`node tools/engine_check.js`、`node tools/{ui_flow,e2e}_check.js`。
+- `ast_check` 同样依赖 `spawnSync php`，沙箱内整批 EPERM。可绕过：`cmd /c "php server/rules/ast.php --selftest > out.json"` 再读文件（**注意别用 PowerShell 重定向，它会写成 UTF-16**）；或 `php server/rules/ast.php --cid <卡号>` 逐张查。
+- **`trigger` 是 `steps` 内节点，不是 `tier`**：`--csv` 按 `tier` 列筛 `trigger` 得 0 行属正常，查它必须看单卡 AST。
 
 ## 4. 文案铁律（v3.0.1 起，写给玩家的字符串）
 
