@@ -239,28 +239,90 @@ function ability_is_name(string $line): bool
 /** 新建一条能力草稿 */
 function ability_new(string $name): array
 {
-    return ['name' => $name, 'cost' => [], 'has_cost' => false, 'texts' => []];
+    return ['name' => $name, 'cost' => [], 'has_cost' => false, 'has_blue' => false, 'texts' => []];
+}
+
+/**
+ * 效果型基本能力名单 —— 它们的「[0] / 青文字」是**触发条件或维持费**，不是使用代偿。
+ *
+ * 依据：规则 2187「■基本能力：ペナルティ[効果] ○効果型 誘発型」、2164「ターンリカバリー」、
+ * 2205「ボーナス[効果]」等，逐条把下列能力标为 誘発型 / 常時型 / 特殊型。
+ * 非宣言型 → 不参与「对应」（规则 1457-1458「宣言型の特殊能力」、1491「宣言型・コスト型の基本能力」）。
+ *
+ * ⚠️ 这是**白名单式剔除**，不是语义判定。它只能覆盖规则书逐条列出名字的基本能力；
+ *    特殊能力（名字各不相同）无法用名单处理，只能靠位置/形态判据 —— 见 ability_blue_cost()。
+ *    名单增长会随卡池漂移，改这里必须同时核对规则 2057+ / 2155+ 的 ○効果型 小节。
+ */
+function ability_effect_only_names(): array
+{
+    return [
+        'ペナルティ', 'リカバリー', 'ターンリカバリー', 'ボーナス', 'デッキ・ボーナス',
+        'ガッツ', 'プリンシパル', 'アグレッシブ', 'アシスト', 'サプライズ', 'コンバート',
+        'エンゲージ', 'タックス・トラッシュ', 'タックス・ウェイクアップ',
+    ];
+}
+
+/**
+ * 青文字代偿（规则 0223「アイコンもしくは**青文字**もしくは「：」」/ 1342「特殊能力名の横もしくは下に青文字」）。
+ *
+ * 卡面上青文字与能力名同行；但 ETL 把 `eff` 拆成多行，同行内容可能落到下一行。
+ * 因此**不能用「同一行」判定**（实测卡图 CH-0404B 同行、而 eff 里独占一行）。
+ *
+ * 采用的判据是**位置 + 形态**两条同时满足：
+ *   ① 位置：该行紧跟在「能力名」之后（上一行是短名字、不以句号/顿号结尾）；
+ *   ② 形态：整行是规则 0714 逐条列出的**单一裸代偿动作**，且以「。」收尾、无选项词/条件词。
+ *
+ * 取规则 0714（1344-1379）明列的三类：○カードを破棄する（デッキ）/○自分の手札を破棄する（手札）/
+ * ○キャラを行動済み状態にする（横置）。
+ *
+ * ⚠️ 三条**故意往保守方向收**的理由（别照着「覆盖更多」去放宽）：
+ *   · 只认「。」结尾的肯定句：`〜することができる` 是可选效果，归 choice；
+ *   · 只认整行裸动作：`〜した場合、〜する` 是条件效果，不是代偿；
+ *   · 只认上述三类：其余青文字形态（如「〜を失う」）未在 0714 明列，收进来就是猜。
+ *
+ * 返回 null = 不是青文字代偿行；返回数组 = ['text'=>该行动作原文]。
+ */
+function ability_blue_cost(string $line): ?array
+{
+    $pure = [
+        '/^自分のデッキを[０-９0-9]+枚破棄する。\z/u',
+        '/^自分の手札を[０-９0-9]+枚破棄する。\z/u',
+        '/^未行動状態の味方(ＡＦ|ＤＦ|)キャラ[０-９0-9]+体を行動済み状態にする。\z/u',
+    ];
+    foreach ($pure as $p) {
+        if (preg_match($p, $line)) return ['text' => $line];
+    }
+    return null;
 }
 
 /** 草稿 → 对外条目 */
 function ability_finish(array $draft): array
 {
     $text  = $draft['texts'] ? implode("\n", $draft['texts']) : '';
+    // 效果型基本能力（規則 2187+ 的 誘発型/常時型）即便印了代偿也不是「使用代偿」，
+    // 不参与对应 —— 白名单剔除，见 ability_effect_only_names()。
+    $effectOnly = in_array((string)$draft['name'], ability_effect_only_names(), true);
     $entry = [
         'name'  => (string)$draft['name'],
         'cost'  => array_values(array_map('strval', $draft['cost'])),
-        'declarable' => (bool)$draft['has_cost'],
+        'declarable' => ((bool)$draft['has_cost'] || (bool)$draft['has_blue']) && !$effectOnly,
         'text'  => $text,
     ];
+    if ($entry['declarable'] && !$draft['has_cost']) {
+        // 只有青文字代偿、没有图标代偿：cost 数组为空但确实可宣言（规则 0712 同型）
+        $entry['cost_from'] = 'blue-text';
+    }
     if (!$entry['declarable']) {
-        // 解析不出**图标**代偿行就只能是 false，并如实说明原因（不许猜成 true）。
-        // ⚠️ false 的语义是「未解析到图标代偿行」，**不是**「该能力不可宣言」：
-        //    规则 0223 允许代偿写成青文字日语（「自分のデッキを１枚破棄する。」），
-        //    本层不解析那种写法（判「代价还是效果」要语义，不是形态，猜错就是替玩家改对局），
-        //    所以 378 条本该可宣言的能力落在这里。消费方必须把 false 当 unknown，不能当 false。
-        //    实测：ステップ/サイドステップ/オーダーステップ/サポーター 四家族 3159 条目里
-        //    418 条 false（13.2%），其中 378 条的正文首句就是青文字代偿。见 docs/32 §9.2-b。
-        $entry['why'] = 'no-cost-line';
+        if ($effectOnly && ($draft['has_cost'] || $draft['has_blue'])) {
+            $entry['why'] = 'effect-type';
+        } else {
+            // 解析不出**图标或青文字**代偿行就只能是 false，并如实说明原因（不许猜成 true）。
+            // ⚠️ false 的语义是「未解析到代偿行」，**不是**「该能力不可宣言」：
+            //    规则 0223/1342 允许代偿以多种形态出现，本层只收 0714 明列的三类裸动作；
+            //    其余形态（如「〜を失う」、带条件的支付句）仍落在这里。
+            //    消费方必须把 false 当 unknown，不能当 false。
+            $entry['why'] = 'no-cost-line';
+        }
     }
     return $entry;
 }
@@ -317,6 +379,16 @@ function lycee_card_abilities_from_text(string $raw): array
             $flush();
             $cur = ability_new($line);
             continue;
+        }
+
+        // 青文字代偿：必须紧跟在能力名之后（$cur 有名字、还没有任何正文、也没有图标代偿）。
+        // 位置判据与形态判据是**与**关系 —— 单看形态会把「効果就是破棄一张」的卡判成代偿。
+        if ($cur !== null && $cur['name'] !== '' && !$cur['has_cost'] && !$cur['has_blue'] && !$cur['texts']) {
+            $blue = ability_blue_cost($line);
+            if ($blue !== null) {
+                $cur['has_blue'] = true;
+                continue;   // 代偿行不进 text（它是代价，不是效果原文）
+            }
         }
 
         if ($cur === null) $cur = ability_new('');
@@ -593,6 +665,55 @@ function ability_selftest(): array
     // ── ⑦ 构造文本的形状守卫（卡池里没有这些形状，防回归）──
     $t = lycee_card_abilities_from_text("[花]属性の味方キャラが４体以上の場合、[花][花]を支払う");
     ability_assert($A, 'tpl_cost_ref', '「[花]属性…」不是代偿行 → 不产出 declarable=true', count($t) === 1 && $t[0]['declarable'] === false && $t[0]['cost'] === [], ability_brief($t));
+
+    // ── ⑦-b 青文字代偿（规则 0223/1342 + 0714 三类裸动作）──
+    // 实测卡图 CH-0404B：サポーター 右侧青字「自分のデッキを１枚破棄する。」= 真代偿，与名字同行；
+    // 但 eff 把同行内容拆到下一行，所以判据用「紧跟在名字之后」而不是「同一行」。
+    $t = lycee_card_abilities_from_text("サポーター\n自分のデッキを１枚破棄する。\n母性本能\nサポートしたとき、ＡＰ＋１する。");
+    ability_assert(
+        $A,
+        'blue_deck_cost',
+        '青文字「自分のデッキをN枚破棄する。」紧跟名字 → declarable=true、cost=[]、cost_from=blue-text、该行不进 text',
+        count($t) === 2
+            && $t[0]['name'] === 'サポーター' && $t[0]['declarable'] === true
+            && $t[0]['cost'] === [] && ($t[0]['cost_from'] ?? '') === 'blue-text'
+            && $t[0]['text'] === ''
+            && $t[1]['name'] === '母性本能' && $t[1]['declarable'] === false,
+        ability_brief($t)
+    );
+    $t = lycee_card_abilities_from_text("能力Ａ\n自分の手札を２枚破棄する。\n本文。");
+    ability_assert($A, 'blue_hand_cost', '青文字「自分の手札をN枚破棄する。」也认', count($t) === 1 && $t[0]['declarable'] === true && $t[0]['text'] === '本文。', ability_brief($t));
+    $t = lycee_card_abilities_from_text("能力Ａ\n未行動状態の味方キャラ１体を行動済み状態にする。\n本文。");
+    ability_assert($A, 'blue_rest_cost', '青文字「〜を行動済み状態にする。」也认', count($t) === 1 && $t[0]['declarable'] === true && $t[0]['text'] === '本文。', ability_brief($t));
+
+    // 保守方向的三个反例：这两类**不能**被认成青文字代偿（认了就是凭空多出可宣言项）
+    $t = lycee_card_abilities_from_text("能力Ａ\nこのキャラが場を離れたとき、自分のデッキを１枚破棄する。");
+    ability_assert($A, 'blue_not_conditional', '带条件词「〜したとき」的整句不当代偿（条件效果，不是代价）', count($t) === 1 && $t[0]['declarable'] === false, ability_brief($t));
+    $t = lycee_card_abilities_from_text("能力Ａ\n自分のデッキを１枚破棄することができる。");
+    ability_assert($A, 'blue_not_optional', '「〜することができる」是可选效果 → 不当代偿', count($t) === 1 && $t[0]['declarable'] === false, ability_brief($t));
+    $t = lycee_card_abilities_from_text("能力Ａ\n本文一。\n自分のデッキを１枚破棄する。");
+    ability_assert($A, 'blue_not_after_body', '代偿若出现在正文之后则不当（位置判据：必须在名字紧后）', count($t) === 1 && $t[0]['declarable'] === false, ability_brief($t));
+
+    // 效果型基本能力白名单：ペナルティ 印了明明是「破棄一张」的代偿，仍必须 false（规则 2187 = 誘発型）
+    $t = lycee_card_abilities_from_text("ペナルティ\n自分のデッキを１枚破棄する。\n本文。");
+    ability_assert(
+        $A,
+        'blue_effect_type_excluded',
+        'ペナルティ（規則 2187 誘発型）印了青文字代偿也必须 declarable=false，why=effect-type',
+        count($t) === 1 && $t[0]['declarable'] === false && ($t[0]['why'] ?? '') === 'effect-type',
+        ability_brief($t)
+    );
+    $t = lycee_card_abilities_from_text("ボーナス\n[0]\n本文。");
+    ability_assert($A, 'icon_effect_type_excluded', 'ボーナス（規則 2205 誘発型）印了 [0] 也必须 false', count($t) === 1 && $t[0]['declarable'] === false, ability_brief($t));
+
+    // 真卡复现（实测锚点，防止改坏）
+    $r = lycee_card_abilities('CH-0404B');   // サポーター 青文字代偿 / 母性本能 效果
+    ability_assert($A, 'real_ch0404b', 'CH-0404B サポーター declarable=true(blue-text)、母性本能 false', count($r) === 2 && $r[0]['declarable'] === true && ($r[0]['cost_from'] ?? '') === 'blue-text' && $r[1]['declarable'] === false, ability_brief($r));
+    $r = lycee_card_abilities('CH-1800');    // ペナルティ 青文字 / コーダイン
+    ability_assert($A, 'real_ch1800', 'CH-1800 ペナルティ declarable=false(effect-type)、コーダイン false', count($r) === 2 && $r[0]['declarable'] === false && ($r[0]['why'] ?? '') === 'effect-type', ability_brief($r));
+    $r = lycee_card_abilities('CH-1372');    // 陸上部 青文字代偿 / ダッシュを得る
+    ability_assert($A, 'real_ch1372', 'CH-1372 陸上部 declarable=true(blue-text) 且效果正文保留', count($r) === 1 && $r[0]['declarable'] === true && $r[0]['text'] !== '', ability_brief($r));
+
     $t = lycee_card_abilities_from_text("味方「X」が登場している場合[雪][雪]を支払う");
     ability_assert($A, 'tpl_pay_line', '条件支付句整行归正文，不产出代偿', count($t) === 1 && $t[0]['cost'] === [] && $t[0]['declarable'] === false);
     $t = lycee_card_abilities_from_text("テスト能力\n[0]\n 何もしない。");
