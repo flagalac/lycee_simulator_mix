@@ -47,7 +47,7 @@ php -S 127.0.0.1:8642 server/router.php      # 入口 http://127.0.0.1:8642/web/
 ```bash
 node tools/engine_check.js      # 57 条（P-01~P-12 位置记法 · 契约 v4 / V-07a~c 同名与换装同名），纯 Node，零浏览器零服务器
 node tools/ui_flow_check.js     # 160 条，需要 8642 在跑（S-U07/U08 同名登场拦截；S-U09 墓地单击直达；L-U55 事件卡二选一=手动模式；A-U01~A-U09 自动结算开关/窗口/declare 拖拽/付费手势/链卡隔离旧菜单；B-U01~B-U04 格位 declare/多张 declare/needsCost 付费提示；C-U01~C-U03 站位限制公开接口/AF 拦截/DF 放行；BE-01 战斗 UI 状态条与防御者入口）
-node tools/e2e_check.js         # 281 条，需要 8642 在跑（自建自清测试房间；N-01 起始手牌 7 张；CH-01~CH-12 chain 五 op 全流程；X-08/X-09 响应序列化永不空 body；Y-01~Y-08 respond 类型限制/paid 校验/同批挂载/ast 接入；Z-01~Z-05 服务端权威站位校验；P-01~P-05 费用属性匹配；K-01~K-09 能力对应无卡支路 + 对局状态条件；W2-01~W2-04 胜负判定 + 除外区不可回收；W3-01~W3-03 dmg 字段 + 卡实例不携带数值/盖伏不泄露 + 可对战角色卡 AP/DP/SP 完备；S2-01~S2-02 シールド区 + 战斗伤害代受 + ダウン标记；S3-01~S3-03 战斗状态机（攻击/防御/表态/结算）；S4-01~S4-03 战斗中宣言与 chain 嵌套；AB-01 基本能力按 ○効果型 分类分发；RV-01 予約六类判定）
+node tools/e2e_check.js         # 287 条，需要 8642 在跑（自建自清测试房间；N-01 起始手牌 7 张；CH-01~CH-12 chain 五 op 全流程；X-08/X-09 响应序列化永不空 body；Y-01~Y-08 respond 类型限制/paid 校验/同批挂载/ast 接入；Z-01~Z-05 服务端权威站位校验；P-01~P-05 费用属性匹配；K-01~K-09 能力对应无卡支路 + 对局状态条件；W2-01~W2-04 胜负判定 + 除外区不可回收；W3-01~W3-03 dmg 字段 + 卡实例不携带数值/盖伏不泄露 + 可对战角色卡 AP/DP/SP 完备；S2-01~S2-02 シールド区 + 战斗伤害代受 + ダウン标记；S3-01~S3-03 战斗状态机（攻击/防御/表态/结算）；S4-01~S4-03 战斗中宣言与 chain 嵌套；AB-01 基本能力按 ○効果型 分类分发；RV-01 予約六类判定；TR-01~TR-06 诱発引擎 8 种能力/5 类时机/两阶段/undo/隐藏/降级）
 node tools/ast_check.js         # 480 条，纯 Node + php CLI，零服务器（AST v1 定档与守门断言，docs/29；含 AST v2 结构切分/trigger/数量句式；暂不进 collab verify）
 ```
 
@@ -63,7 +63,7 @@ node tools/ast_check.js         # 480 条，纯 Node + php CLI，零服务器（
 - 🚨 **`ui_flow` 与 `e2e` 绝不能并行跑**：两者共用 8642，并发会互相清房间 → 双双假红（实测 `ui_flow` 156/159 而单跑 159/159）。串行跑，别据此判断产品坏了。
 - ✅ **全量验收现在可以直接跑 `node tools/collab.js verify --full`**：2026-12-08 权限放开为 `danger-full-access` 之后，
   `spawnSync` 不再被拦，`collab verify`、`ast_check`（`spawnSync php`）、e2e 的 `A-00-*`/`X-01`/`X-02`/`X-09`（`spawnSync curl/php`）
-  **全部真实执行、全绿**（e2e 281/281、ast_check 480/480）。
+  **全部真实执行、全绿**（e2e 287/287、ast_check 480/480）。
   > 📌 历史说明（**已失效，别再照做**）：此前在 `workspace-write` 沙箱下这些都会 EPERM 假红，
   > 曾用「逐个直跑 + `cmd /c "php ... > file"` 绕过」的办法。若以后又回到受限沙箱，那套绕过法仍然可用。
 - **`trigger` 是 `steps` 内节点，不是 `tier`**：`--csv` 按 `tier` 列筛 `trigger` 得 0 行属正常，查它必须看单卡 AST。
@@ -178,7 +178,12 @@ node tools/collab.js verify --full                # 再加 ui_flow + e2e（需 8
 - **CB**：前端 B/C 域的视觉迭代。优势是 Master 能实时看 diff、能开浏览器肉眼验收。
 - **没人该做的事**：两端同时改同一文件。真需要就串行：一个 `done` 之后另一个才 `claim`。
 
-**git 闸门**：commit message 前缀 `[wb]` / `[cb]`，便于 `git log --grep "^\[cb\]"` 审计。
+**git 闸门**：commit message 前缀规则（Master 2026-12-09 裁决）：
+- **DSH / WB 会话提交：不加任何前缀**，直接写实质内容（例：`诱発引擎：两阶段注册+解决 + TR-01~06`）。
+- `[agy]` = **agy（Antigravity/Gemini CLI）产出**的改动 —— 必须标，因为来源不同 = 审计与追责路径不同；
+  且外部 agent 改动**必须经主控独立验证**（语法 + 全量回归 + 规则核对）后才能提交。
+- `[cb]` = CodeBuddy（历史前缀，保留可查）。
+- ⚠️ 历史遗留：2026-12-09 之前的提交带 `[wb]`，**不追改历史**，从本裁决起 DSH 侧不再带前缀。
 提交前必须 `collab verify` 通过。两端提交到同一分支，**不各开分支**（这个项目没有 PR 流程，分支只会增加合并成本）。
 ⚠️ **多代理并行时共享同一个 git index**：`git add` 不是隔离的，谁先 `commit` 就会把别人已 staged 的文件一起带走
 （2026-12-06 实测：T-027 的三个新文件被 T-024 的提交带进 `08d2a5a`）。所以**每次 commit 前先 `git status --porcelain` 核对暂存清单**，

@@ -340,6 +340,31 @@ v3.1 / v3.2 续开发轮已交付并入库：`a7c678a` ~ `2368bc1` 共 9 笔 `[c
   下次先看那三个值再动手，别在没证据时改。
 - **基线**：`e2e 281/281`（3 次连跑）、`ui_flow 160/160`、`ast_check 480/480`、`engine 57/57`、`node --check` 20/20。
 
+**2026-12-09 第 9 批：诱発引擎（由 agy 实现，主控独立验证）**
+- **执行方式**：任务书派给 **agy（Antigravity/Gemini CLI）**，模型 `gemini-4-hydrogen-high`。
+  agy **直接改了工作区**，产出 989 行新增；中途因**配额耗尽（429，167h 后恢复）**中断，
+  但它已写完实现 + 断言，主控接手完成验证。
+- **A 域 `server/api.php` 新增 18 个函数**（两阶段结构，符合规则 `1909`/`2201`）：
+  - 注册层：`triggerRegister` + 五类时机钩子
+    `triggerOnEnter` / `triggerOnLeave` / `triggerOnDown`（**默认 `resolveAt='battle_end'`**，符合 1909）/
+    `triggerOnBattleEnd` / `triggerOnDeclFail`。
+  - 解决层：`triggerResolveAll($fallbackSeat, $resolveAt)`、`triggerResolveOne`。
+  - 降级层：`triggerCanAutoStep`（只跑能一眼定死的步骤）、`triggerExecStep`。
+  - **自触发保护**：队列上限 **32**，防「诱発引发诱発」无限递归。
+  - `sanitize()` 里 `unset($out['triggers'], $out['triggerState'])` —— 未解决的诱発**不泄露给对手**。
+  - 进 undo 快照，与 reserve/battle 同一帧原子回滚。
+- **A 域 `server/rules/effects.php`**：`trash` 步骤后加一行 `if (function_exists('triggerOnLeave')) triggerOnLeave(...)`（离场时机入口）。
+- **D 域 `tools/e2e_check.js`**：新增 **`TR-01~TR-06`**（6 条）：
+  TR-01 离场 ペナルティ 三种卡面自动结算 / TR-02 诱発守门（需选卡降级、盖伏离场不触发、同回合 1 次、拒绝主动调用）/
+  TR-03 战斗结束 ボーナス・デッキ・ボーナス / TR-04 sanitize 不泄露 + undo 原子回滚 /
+  TR-05 登场时机（リカバリー 严格少于才触发、ターンリカバリー 后攻首回合、チャージ 降级）/
+  TR-06 ガッツ 两阶段 + プリンシパル + 队列上限 32。
+- **主控独立验证结论（不盲信外部 agent）**：`php -l` 双文件通过、`node --check` 通过、
+  **串行全量回归全绿** `engine 57/57 · e2e 287/287 · ui_flow 160/160 · ast_check 480/480`。
+  抽查 `triggerOnDown` 默认 `resolveAt='battle_end'`、`sanitize` 确已 unset，与规则一致。
+- **git 前缀规则变更（Master 2026-12-09 裁决）**：DSH 侧**不再加 `[wb]`**；agy 产出标 `[agy]`。
+- **基线**：`e2e 281 → 287`（新增 TR-01~06）、其余不变。
+
 **2026-12-07 P1「费用属性匹配」已落地**（`docs/32 §3` 的考古结论，实现口径见上一段）
 - A 域 `server/api.php`：新增 `cardCostInfo()`（cost[]/a[]，与 `cardCostCount()` 读同一份 cards.json、同一个 static 缓存）与 `costMatchError()`（多重集「数量 + 属性」包含判定）；`chainPrecheck` 的 `payCost` 分支在「卡在自己手牌」之后追加属性校验。
 - **拒绝通道沿用既有约定**：只进 `secret.warn`、`rev` 不变、卡留原处（预检在压快照之前），文案「支付的属性不足：还需要 N 点（…）」，**不含规则行号**。
@@ -484,7 +509,7 @@ engine 54 → 57 是 P-01~P-12 之后的增量；`ui_flow` 138 → 152 = `A-U01~
 ---
 
 <!--COLLAB-AUTOGEN-START-->
-**最后同步**：2026-12-08 16:56
+**最后同步**：2026-12-08 18:47
 
 ### 域锁
 
@@ -492,11 +517,11 @@ engine 54 → 57 是 P-01~P-12 之后的增量；`ui_flow` 138 → 152 = `A-U01~
 
 ### 待收交接单
 
-- → WB：T-024 交接单 · chain 状态机 + 5 个 op + 效果 AST v0（A 域）（71 小时前）
-- → WB：T-023 交接单 · 事件卡拖进付费位要问「使用 / 支付费用」（B 域）（72 小时前）
-- → WB：T-021 交接单 · 真人 UI 补同名登场拦截（B 域）（72 小时前）
-- → CB：交接单 · 官方卡背素材已就位，请 CB 评估接入（B/C 域）（649 小时前）
-- → CB：位置记法契约 v4 落地 · 请更新 `web/rules.js` 注释（C 域）（755 小时前）
+- → WB：T-024 交接单 · chain 状态机 + 5 个 op + 效果 AST v0（A 域）（73 小时前）
+- → WB：T-023 交接单 · 事件卡拖进付费位要问「使用 / 支付费用」（B 域）（74 小时前）
+- → WB：T-021 交接单 · 真人 UI 补同名登场拦截（B 域）（74 小时前）
+- → CB：交接单 · 官方卡背素材已就位，请 CB 评估接入（B/C 域）（651 小时前）
+- → CB：位置记法契约 v4 落地 · 请更新 `web/rules.js` 注释（C 域）（756 小时前）
 
 ### 任务卡
 
