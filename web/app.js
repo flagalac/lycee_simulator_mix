@@ -1,4 +1,4 @@
-﻿// Lycee Simulator Mix — front-end (vanilla ES module, polling sync)
+// Lycee Simulator Mix — front-end (vanilla ES module, polling sync)
 const $ = s => document.querySelector(s);
 const API = '../server/api.php';
 const TW = 1600, TH = 900;           // table logical size
@@ -1029,6 +1029,28 @@ function fetchAbilities(cids) {
   return ABILITY_PENDING;
 }
 // 自己场上「有可宣言能力」的角色：返回 [{card, list:[条目…]}]。只读状态，不碰任何区。
+// 这条能力现在能不能用（前端软辅助，与服务端 chainAbilityEntry 的五条判据对齐）。
+// 返回 '' = 可用；非空 = 给玩家看的原因（**不带规则行号**，AGENTS §4）。
+// ⚠️ 这是**提示**不是门禁：服务端仍会独立判一次（《铁律》说「前端置灰只是提示，越过它直接发包太容易」）。
+//    所以这里宁可少拦 —— 拿不准就返回 '' 放行，让服务端做权威判定，别把合法操作变成死键。
+function abilityBlockedReason(card, a) {
+  // ① [T] 要求角色未行动（规则 1289-1290 / 1293）：r=1 = 已行动
+  const cost = Array.isArray(a && a.cost) ? a.cost : [];
+  if (cost.indexOf('T') >= 0 && Number(card && card.r) === 1) return '已行动，[T] 付不出：先唤醒';
+  // ② 次数上限（规则 1143-1144 / 1949）：只认「１ターンに N 回まで使用可能」
+  const txt = String((a && a.text) || '');
+  const m = txt.match(/１ターンに([０-９0-9]+)回まで使用可能/);
+  if (m) {
+    const n = Number(String(m[1]).replace(/[０-９]/g, ch => String(ch.charCodeAt(0) - 0xFF10)));
+    if (n > 0) {
+      // 使用记录按「回合|座位|角色实例|序号」存，键与服务端一致（换回合自然归零）
+      const used = Number(((S && S.abilityUse) || {})[[S && S.turn ? S.turn.no : 1, mySeat(), card.i, a.__n].join('|')] || 0);
+      if (used >= n) return '本回合已用 ' + used + ' 次（上限 ' + n + ' 次）';
+    }
+  }
+  return '';
+}
+
 function myFieldAbilities() {
   const zs = (S && S.zones) ? S.zones[mySeat()] : null;
   const field = (zs && Array.isArray(zs.field)) ? zs.field : [];
@@ -1041,6 +1063,9 @@ function myFieldAbilities() {
     // declarable!==true 的条目**不上按钮**：服务端也会拒（两条口子口径一致，但前端不该先摆一个点了必被拒的键）
     const ok = list.map((a, n) => ({ a, n })).filter(x => x.a && x.a.declarable === true);
     if (!ok.length) continue;
+    // 带上「现在能不能用」的原因：能用的照常可点，不能用的**仍列出来但置灰并说明**
+    // —— 直接藏掉会让玩家以为「这张卡没有这条能力」，比置灰更难理解。
+    for (const it of ok) it.blocked = abilityBlockedReason(c, Object.assign({ __n: it.n }, it.a));
     out.push({ card: c, list: ok });
   }
   return out;
@@ -1078,10 +1103,18 @@ function chainRespondAbilityMenu() {
         x.className = 'mitem';
         // 能力名可能为空（卡面以正文开头）：不编名字，直接写「能力 N」（AGENTS §4：只说是什么）
         const nm = one.a && one.a.name ? one.a.name : `能力 ${one.n + 1}`;
-        x.textContent = nm + '（→ 对应）';
+        // 用不了的能力**照样列出来但置灰**：直接藏掉会让玩家以为「这张角色没有这条能力」，比置灰更难理解。
+        const blocked = String(one.blocked || '');
+        x.textContent = nm + (blocked ? `（不可用：${blocked}）` : '（→ 对应）');
         // title 只描述**是什么**，绝不写规则行号（AGENTS §4）
-        x.title = '这条能力作为一次对应进链：卡留在场上不动，效果与使用代偿都由你手动处理';
-        x.onclick = () => { closeModal(); chainRespondAbility(g.card.i, one.n); };
+        x.title = blocked || '这条能力作为一次对应进链：卡留在场上不动，效果与使用代偿都由你手动处理';
+        if (blocked) {
+          x.disabled = true;
+          x.style.opacity = '0.55';
+          x.style.cursor = 'not-allowed';
+        } else {
+          x.onclick = () => { closeModal(); chainRespondAbility(g.card.i, one.n); };
+        }
         wrap.appendChild(x);
       }
     }
