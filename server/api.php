@@ -326,8 +326,29 @@ function hideCard(array $card, bool $mine, bool $revealed = false, string $zone 
     if ($mine || $revealed || (!$priv && !empty($card['f']))) return $card; // 自己/被公开/公开区已翻开 均可见
     $o = $card;
     $o['c'] = null;            // 信息隐藏：只露张数与牌背，绝不回传卡号
-    unset($o['m'], $o['stack']); // 隐藏卡不泄露计数标记与叠放内容
+    // 隐藏卡不泄露计数标记与叠放内容。
+    // ⚠️ 数值字段（ap/dp/sp/dmg）也一并清掉：**当前**卡实例只存 {i,c,f,r,slot,layer} 不带数值，
+    //    数值走 cards.json 按 c 回查；但只要有一天有人把数值缓存进卡实例（战斗系统很可能这么做），
+    //    这里不写就会把盖伏角色的攻防与 DMG 白送给对手 —— 而卡号已经被置 null 了，玩家根本不知道自己漏了。
+    //    这是「防将来」的一行，不是当前有 bug。
+    unset($o['m'], $o['stack'], $o['ap'], $o['dp'], $o['sp'], $o['dmg']);
     return $o;
+}
+/* ---------- 卡数值读取约定 ----------
+   卡实例**不存数值**（见 mkcard 只写 {i,c,f,r}）：数值永远按卡号回查 cards.json。
+   这条约定必须守住 —— 一旦有人在卡实例上缓存 ap/dp/dmg，就会出现
+   「盖伏卡的数值泄露」与「同一张卡两处数值不一致」两个经典问题。
+   读数值统一走 cardDmg() / cardStat()，其它地方不要自己去读 cards.json。 */
+// 卡号 → AP / DP / SP（战斗判定要用）。缺失一律 null，绝不默认 0。
+// 注意：取的是**卡面原值**（元の情報）。将来做 AP/DP 修正时，
+// 修正值应存在卡实例的独立字段（如 m:{ap:+1}），由战斗层叠加 —— 不要改写这几个原值。
+function cardStat(string $cid, string $key): ?int {
+    if (!in_array($key, ['ap', 'dp', 'sp'], true)) return null;
+    $c = cardRecord($cid);
+    if ($c === null) return null;
+    $v = $c[$key] ?? null;
+    if ($v === null || !is_numeric($v)) return null;
+    return (int)$v;
 }
 function sanitize(array $r, string $seat): array {
     $out = $r;

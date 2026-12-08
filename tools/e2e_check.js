@@ -4529,6 +4529,37 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       + '若写成派生值，LO 卡会静默算错伤害且无任何报错');
   }
 
+  /* ---------- W3-02：卡实例不携带数值 + 盖伏卡数值不泄露 ---------- */
+  {
+    // 约定：卡实例只存 {i,c,f,r,slot,layer,...}，**数值永远按 c 回查 cards.json**。
+    // 这条约定是「盖伏卡不泄露」与「两处数值不一致」两个问题的共同防线。
+    const rm = await mkRoom('w3-noval');
+    const jn = await srvPost('join', { room: rm.room, player: 'P2' });
+    const t2 = jn.json.token;
+    await op(rm.room, rm.token, '', [{ op: 'init', open: 2, cards: ['CH-0002', 'CH-0009'] }]);
+    let s = await state(rm.room, rm.token, '', 0);
+    const h = (s.zones['1'].hand || [])[0];
+    // 盖伏摆到场上（f=false）
+    await op(rm.room, rm.token, '', [{ op: 'move', ids: [h.i], zone: 'field', slot: 'G', f: false }]);
+    const mine = await state(rm.room, rm.token, '', 0);
+    const opp = await state(rm.room, t2, '', 0);
+    const fMine = (mine.zones['1'].field || [])[0] || {};
+    const fOpp = (opp.zones['1'].field || [])[0] || {};
+    const NUM = ['ap', 'dp', 'sp', 'dmg'];
+    const leakMine = NUM.filter(k => Object.prototype.hasOwnProperty.call(fMine, k));
+    const leakOpp = NUM.filter(k => Object.prototype.hasOwnProperty.call(fOpp, k));
+    chk('W3-02', '卡实例不携带 ap/dp/sp/dmg（数值按 c 回查）；盖伏卡对对手不泄露任何数值',
+      '自己视角与对手视角的场上卡实例**都不含** ap/dp/sp/dmg 四个键；'
+      + '对手视角里盖伏卡的 c 必须为 null（只露张数）。'
+      + '这条同时守住「盖伏泄露」与「同卡两处数值不一致」两个经典问题',
+      `自己视角字段=${JSON.stringify(Object.keys(fMine))}；对手视角字段=${JSON.stringify(Object.keys(fOpp))}；`
+      + `自己泄露=[${leakMine}]；对手泄露=[${leakOpp}]；对手看到 c=${JSON.stringify(fOpp.c)}`,
+      leakMine.length === 0 && leakOpp.length === 0 && fOpp.c === null,
+      '服务端数值一律走 cardDmg() / cardStat() 按卡号回查 cards.json。'
+      + '若把数值缓存进卡实例，hideCard() 就必须同步清理，否则盖伏角色的攻防/DMG 会白送给对手 ——'
+      + '而那时卡号已被置 null，玩家根本不知道自己漏了。hideCard 已防御性 unset 这四个键');
+  }
+
   /* ---------- 汇总 ---------- */
   console.log('\n══════════ 汇总 ══════════');
   const pass = R.filter(x => x.ok).length, fail = R.filter(x => !x.ok);
