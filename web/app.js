@@ -58,10 +58,16 @@ const layerOf = cid => ({CH:'char', AR:'area', IT:'item'}[String(cid||'').slice(
 // —— 规则 1282-1296 里的 [T] 只是把角色转成「已行动」，从来没有「把卡搬到另一块区域」这件事，
 // 所以这里不再有 fromSlot / 来源格概念（v1.6，docs/13）。离场即丢失（0229 / 499-506）：任何 move 出 field 都归 r=0。
 const isDone = c => (c.layer === 'char' || c.layer == null) && c.r === 1;
+// 「ダウン」状态（规则 2654-2656）：与服务端 `dn` 标记一一对应。
+// ⚠️ 它与「已行动」（r=1）是**两个独立状态**：ダウン 的卡不一定 r=1，反之亦然。
+// 也与「横置」无关 —— 横置只是摆放方向（规则 144-145）。
+const isDowned = c => !!(c && c.dn);
 const isCharCard = c => c.layer === 'char' || c.layer == null;   // 无 layer 的旧数据按角色处理
 // 场容器里「属于某张卡」的 DOM（卡图 + 各类角标）：右键落在这些上面一律交给卡自己的菜单，
 // 只写 .cardimg 会漏掉角标（角标是 .cardimg 的**兄弟**节点，不是子节点）
-const CARD_DOM_SEL = '.cardimg,.marker-badge,.rule-badge,.fromslot-badge,.badge-done,.badge-sideways,.rotate-badge';
+// 场上卡的 DOM 选择器（右键命中判定用）。**每加一种角标都必须补进这里**，
+// 否则右键落在角标上会被当成「空白格」→ 弹错菜单、把卡自己的菜单盖掉（本项目踩过）。
+const CARD_DOM_SEL = '.cardimg,.marker-badge,.rule-badge,.fromslot-badge,.badge-done,.badge-sideways,.rotate-badge,.badge-down';
 
 // 某座位某格位的屏幕矩形 [x,y,w,h]
 // 格位仍 **严格点对称**（v2.3 两层契约的第 2 层，docs/16 §3.2）—— 镜像就在下面两行，**两行一个字符都别改**：
@@ -1640,6 +1646,9 @@ function drawFieldCard(d, p, c, left, top, w, h, z, cls) {
   // r=1 的两义在这里分流：角色 → 「已行动」（规则 499-506，规则状态）；非角色 → 「横置」（规则 144-145，只是摆放）
   if (isDone(c)) addDoneBadge(d, left, top, w, h);
   else if (c.r) addRotateBadge(d, left, top, h);
+  // ダウン 独立于上面两者：卡可以「ダウン + 已行动」并存，也可以只有ダウン。
+  // 放在最后是因为它钉左上角，不存在被覆盖的问题（右上给 marker，右下给 done/横置）。
+  if (isDowned(c)) addDownBadge(d, left, top);
 }
 function renderField(t, p, cards) {
   const [x,y,w,h] = ZR[slotOf(p)].field;
@@ -2467,6 +2476,27 @@ function addDoneBadge(d, relx, rely, w, h) {
   b.style.cssText = `right:auto;left:${relx + (w || CW) - 2}px;top:${rely + (h || CH) - 20}px;`
     + 'transform:translateX(-100%)';
   d.appendChild(b);
+}
+/* 「ダウン」角标（规则 2654-2656 + FAQ docs/07:131-132）。
+ * 为什么它必须独立存在、不能复用别的角标：
+ *   ① ダウン ≠ 破弃 —— 官方判例里有「ダウン 了但没被破弃、仍留在场上」的卡；
+ *   ② ダウン ≠ 已行动 —— 两者可以同时成立，也可以各自单独成立；
+ *   ③ ダウン ≠ 横置 —— 横置只是摆放方向，完全不含规则状态。
+ * 所以它有自己的文案、自己的颜色、自己的位置（卡片**左上**角），三枚角标永不相撞：
+ *   已行动/横置 在右下，marker 在右上，ダウン 在左上。
+ * 定位契约同 addDoneBadge：内联写了 left 就要写 right:auto（否则盒子被两边钉住拉伸）。
+ * ⚠️ 这里只做「显示」，**点它不改变任何状态** —— 状态变更一律走服务端 op（拒绝=secret.warn）。
+ */
+function addDownBadge(d, relx, rely) {
+  const b = document.createElement('div');
+  b.className = 'badge-down';
+  // 文案只说「是什么」，不写规则行号（AGENTS §4）
+  b.textContent = 'ダウン';
+  b.title = 'ダウン状态：这场战斗判定为倒下，但卡尚未被破弃。'
+    + '「ダウンしない」的效果可以先把它救下来；没有介入时会在战斗结果里被破弃进墓地。';
+  b.style.cssText = `right:auto;left:${relx + 2}px;top:${rely + 2}px`;
+  d.appendChild(b);
+  return b;
 }
 // addRevealBadge 随 isRevealed 一并移除：无 revealedIds 数据源时无法判定，避免显示错误状态
 

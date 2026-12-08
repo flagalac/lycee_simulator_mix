@@ -390,6 +390,101 @@ function shieldPop(array &$r, string $seat): ?array {
     return is_array($card) ? $card : null;
 }
 
+/* ---------- ダウン（规则 1903-1909 / 2654-2660 + FAQ docs/07:131-132） ----------
+   ⚠️ **`ダウン` ≠ `破棄`**，这是本项目最容易搞混的一处，务必按下面三条实现：
+
+   ① ダウン 是**独立的「情報」/状态**（2654-2656「ダウンする情報を与えます」），
+      不是「把卡删掉」的同义词。存在「ダウン 了但没被破弃、仍留在フィールド」的官方判例：
+      FAQ docs/07:131-132「牧部なつみ因ココロ效果而**ダウン但不会被破棄**，留在フィールド」。
+      → 所以标记落在卡的 `dn` 字段上，卡本身不动。
+
+   ② 战斗结果里的「破棄（ダウン）」（1906-1907）是「在战斗结果这个时点，把ダウン状态兑现成破弃」，
+      但**效果造成的ダウン不一定立刻破弃**（同上 FAQ）。所以「标记」与「破弃」必须是两个动作。
+
+   ③ 破弃 与 诱発解决 是**两个时点**（1909 / 2201）：
+      ダウン发生时当拍破弃，诱発效果**登记后延到战斗结束才解决**。
+      本函数只做「标记 / 解除 / 兑现破弃」三件机械动作，不碰诱発队列。
+
+   卡池实测统计了三条依赖（都不许省）：
+     「ダウンしたとき」（诱発）113 张 · 「ダウンしない」（防止，2658-2660）66 张 · 「ダウンするとき」（置换）114 张。
+   → 所以破弃前必须留出 **しない（拦截）** 与 **するとき（置换）** 的钩子，
+     这也是 `downResolve()` 接受 $prevent / $replace 两个回调的原因。 */
+
+// 给一张场上的卡打上ダウン标记（2654「ダウンする情報を与えます」）。
+// 找不到返回 false：**不猜**（不会凭空给某张卡弄个ダウン出来）。
+function downMark(array &$r, string $seat, int $cidI): bool {
+    foreach (($r['zones'][$seat]['field'] ?? []) as $k => $c) {
+        if ((int)($c['i'] ?? 0) !== $cidI) continue;
+        $r['zones'][$seat]['field'][$k]['dn'] = true;
+        return true;
+    }
+    return false;
+}
+
+// 解除ダウン标记（用于「ダウンしない」被效果撤销、或 undo 回滚等场景）。
+function downClear(array &$r, string $seat, int $cidI): bool {
+    foreach (($r['zones'][$seat]['field'] ?? []) as $k => $c) {
+        if ((int)($c['i'] ?? 0) !== $cidI) continue;
+        if (!isset($r['zones'][$seat]['field'][$k]['dn'])) return false;
+        unset($r['zones'][$seat]['field'][$k]['dn']);
+        return true;
+    }
+    return false;
+}
+
+// 该卡是否处于ダウン状态。
+function isDown(array $r, string $seat, int $cidI): bool {
+    foreach (($r['zones'][$seat]['field'] ?? []) as $c) {
+        if ((int)($c['i'] ?? 0) === $cidI) return !empty($c['dn']);
+    }
+    return false;
+}
+
+/**
+ * ダウンの解決（规则 1903-1907）：把「已标记ダウン」的卡破弃进墓地。
+ *
+ * 三个参数都有规则出处，缺一条就会算错：
+ *   $prevent  —— 「ダウンしない」拦截（2658-2660）。返回 true 时**不破弃且清除标记**
+ *                （卡被救下来了，就不该留着ダウン状态继续影响后续判定）。
+ *   $replace  —— 「ダウンするとき」置换（卡池 114 张）。返回非空字符串时表示「已被替换处理」，
+ *                本函数不动卡，由调用方自己处理（例如改成除外 / 回手牌）。
+ *   $declare  —— 诱発登记回调。「ダウンしたとき」的诱発在**这里登记、战斗结束时才解决**（1909 / 2201），
+ *                所以本函数只把事件交给它，不负责解决。
+ *
+ * 返回 'trashed' / 'prevented' / 'replaced' / 'notfound'。
+ */
+function downResolve(array &$r, string $seat, int $cidI,
+                     ?callable $prevent = null, ?callable $replace = null, ?callable $declare = null): string {
+    $idx = null;
+    foreach (($r['zones'][$seat]['field'] ?? []) as $k => $c) {
+        if ((int)($c['i'] ?? 0) === $cidI) { $idx = $k; break; }
+    }
+    if ($idx === null) return 'notfound';
+    if (empty($r['zones'][$seat]['field'][$idx]['dn'])) return 'notfound';   // 没标记就不解决，绝不凭空破弃
+
+    // ① 「ダウンしない」优先于一切（2658-2660：该信息存在时「ダウンと判定されません」）
+    if ($prevent !== null && $prevent($r, $seat, $cidI) === true) {
+        downClear($r, $seat, $cidI);
+        return 'prevented';
+    }
+    // ② 「ダウンするとき」置换（114 张卡用这个时点改写结果）
+    if ($replace !== null) {
+        $rr = $replace($r, $seat, $cidI);
+        if (is_string($rr) && $rr !== '') return 'replaced';
+    }
+    // ③ 兑现：破弃（1906-1907「破棄（ダウン）します」）
+    //    先登记诱発（1909：解决推迟到战斗结束），再动卡 ——
+    //    顺序反过来会让「ダウンしたとき」的效果读不到那张卡已经进墓地的事实（2201 明确说「ゴミ箱に置かれた後」）。
+    $card = $r['zones'][$seat]['field'][$idx];
+    if ($declare !== null) $declare($r, $seat, $cidI, $card);
+    array_splice($r['zones'][$seat]['field'], $idx, 1);
+    unset($card['dn'], $card['slot'], $card['layer'], $card['host'], $card['fromSlot'], $card['x'], $card['y']);
+    $card['f'] = true;   // 墓地公开
+    $card['r'] = 0;
+    $r['zones'][$seat]['trash'][] = $card;
+    return 'trashed';
+}
+
 // シールド区张数（公开信息，前端要显示）。
 function shieldCount(array $r, string $seat): int {
     $z = $r['zones'][$seat]['shield'] ?? null;
@@ -1978,6 +2073,49 @@ function applyOps(array &$r, string $seat, array $ops): array {
                         . ($viaShield > 0 ? '，シールド 代受 ' . $viaShield . ' 张（牌库未减，仍算受伤）' : ''));
                 }
                 if ($stopped !== '') $secret['warn'][] = ['op' => 'damage', 'ids' => [], 'msg' => $stopped];
+                break;
+            }
+            case 'down': {
+                /* ダウン 的标记 / 解除 / 兑现（规则 1903-1909 / 2654-2660）。
+                   三个子动作分开成 mode，因为它们在规则里是**三个不同时点**：
+                     mark    —— 给「ダウンする情報」；卡留在场上（FAQ 131-132 的判例）
+                     clear   —— 撤销「ダウンしない」等情形
+                     resolve —— 把已标记的卡兑现成破弃（1906-1907），诱発在这里**登记**、战斗结束时才解决
+                   只对自己的场上角色生效：替对手标记/破弃 = 跨座位写入口。 */
+                $mode = sstr($op['mode'] ?? 'mark');
+                $ids  = $op['ids'] ?? [];
+                if (!is_array($ids) || !$ids) break;
+                $doneMark = 0; $doneClear = 0; $doneTrash = 0; $missed = 0;
+                foreach ($ids as $one) {
+                    if (!is_scalar($one)) continue;
+                    $cidI = (int)$one;
+                    if ($cidI <= 0) continue;
+                    if ($mode === 'mark') {
+                        if (downMark($r, $seat, $cidI)) $doneMark++; else $missed++;
+                    } elseif ($mode === 'clear') {
+                        if (downClear($r, $seat, $cidI)) $doneClear++; else $missed++;
+                    } elseif ($mode === 'resolve') {
+                        // 诱発只登记不解决（1909 / 2201）—— 解决时机在战斗结束，本期战斗流程未实现，
+                        // 所以这里只把事件写进日志，不改任何其他状态。
+                        $res = downResolve($r, $seat, $cidI, null, null,
+                            function (array &$rr, string $s, int $i, array $c) use (&$r): void {
+                                $nm = sstr($c['c'] ?? '');
+                                addLog($r, $s, '「ダウンしたとき」诱発登记：' . $nm
+                                    . '（解决时机在战斗结束时，本期不自动解决）');
+                            });
+                        if ($res === 'trashed') $doneTrash++; else $missed++;
+                    }
+                }
+                if ($doneMark)  addLog($r, $seat, 'ダウン标记 ' . $doneMark . ' 张（卡留在场上，尚未破弃）');
+                if ($doneClear) addLog($r, $seat, '解除ダウン标记 ' . $doneClear . ' 张');
+                if ($doneTrash) addLog($r, $seat, 'ダウン解决：破弃 ' . $doneTrash . ' 张 → 墓地');
+                if ($missed > 0 && !$doneMark && !$doneClear && !$doneTrash) {
+                    // 什么都没做成 → 明确告诉玩家为什么（不静默空操作）
+                    $secret['warn'][] = ['op' => 'down', 'ids' => array_map('intval', array_slice($ids, 0, 4)),
+                                         'msg' => $mode === 'resolve'
+                                                    ? '这些角色当前没有ダウン标记，无可兑现的破弃'
+                                                    : '这些卡不在自己的场上，无法标记ダウン'];
+                }
                 break;
             }
             case 'shuffle': {

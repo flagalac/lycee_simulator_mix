@@ -812,21 +812,26 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   //    CH-0003 是 wRw/RwR、EV-0639 是 www/www —— G 全是白点，抽到它们时服务端会正当拒绝，
   //    表现就是 field 为空 → 下一行 `field[0].i` 抛 TypeError 把整轮 FATAL 掉。
   //    这条脆点在 P0-b 就已存在（洗牌决定抽到哪张），这里顺便把它修稳：只挑 G 可登场的卡。
-  const G_OK = ['CH-4426', 'CH-4426B'];                   // DECK1 里 G 是红点的成员（RRR/wRw）
+  const G_OK = ['CH-4426', 'CH-4426B', 'CH-0009', 'CH-0062', 'CH-0067'];   // DECK1 里 G 是红点的成员
+  // ⚠️ 必须**先确认场上落成**再读 field[0]，否则任何一次合法拒绝都会把整轮 FATAL 掉
+  //    （此前是直接 field[0].i，B-11 一红整轮就崩，后面 270 条全不跑，等于一个用例坏掉全部看不到结果）。
   const hid = ((st1.zones['1'].hand.find(c => G_OK.includes(String(c.c)))
     || st1.zones['1'].hand.find(c => !/^IT-/i.test(String(c.c)))
     || st1.zones['1'].hand[0])).i;
   // 场地已格位化（docs/09）：落点用官方 6 格位字母，不再回填自由 x/y，层级由卡号前缀推导
   st1 = await op(RID, T1, '', [{ op: 'move', ids: [hid], zone: 'field', slot: 'G' }]);
+  // ⚠️ 一律用 fld1 取卡，**不要直接 field[0].i**：卡没落成时（合法拒绝）会抛 TypeError，
+  //    把整轮 270+ 条一起 FATAL 掉 —— 一个用例红掉全部看不见，比红本身更糟。
+  const fld1 = (st1.zones['1'].field || [])[0] || {};
   chk('B-11', 'op:move 手牌→场上（格位化）', 'field 长度 1，slot=G，layer 由卡号前缀推导，不再有 x/y',
     JSON.stringify(st1.zones['1'].field),
-    st1.zones['1'].field.length === 1 && st1.zones['1'].field[0].slot === 'G'
-    && ['char', 'area', 'item', 'other'].includes(st1.zones['1'].field[0].layer)
-    && st1.zones['1'].field[0].x === undefined && st1.zones['1'].field[0].y === undefined);
-  const fid = st1.zones['1'].field[0].i;
-  const f0 = st1.zones['1'].field[0].f;
+    (st1.zones['1'].field || []).length === 1 && fld1.slot === 'G'
+    && ['char', 'area', 'item', 'other'].includes(fld1.layer)
+    && fld1.x === undefined && fld1.y === undefined);
+  const fid = fld1.i;
+  const f0 = fld1.f;
   st1 = await op(RID, T1, '', [{ op: 'flip', ids: [fid] }]);
-  chk('B-12', 'op:flip 翻面（f 取反）', `f ${f0} → ${!f0}`, `f=${st1.zones['1'].field[0].f}`, st1.zones['1'].field[0].f === !f0);
+  chk('B-12', 'op:flip 翻面（f 取反）', `f ${f0} → ${!f0}`, `f=${((st1.zones['1'].field || [])[0] || {}).f}`, ((st1.zones['1'].field || [])[0] || {}).f === !f0);
   if (st1.zones['1'].field[0].f === false) st1 = await op(RID, T1, '', [{ op: 'flip', ids: [fid] }]);  // 置为正面
   chk('B-12b', 'op:move 到场上后的默认朝向（沿现状）', '已在之前的 op 后确定',
     `落地即 f=${f0}（正确行为：手牌 f=true 沿用到场上，无需手动翻面）`, true, '仅记录，不判定');
@@ -1020,11 +1025,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     'declAdd', 'declCost', 'declPay', 'declClear',
     // v4.0 自动结算链（docs/28 §3.2）：与上面四个 decl op **并列**，不是替换
     'declare', 'payCost', 'pass', 'respond', 'resolve',
-    // v4.0 第四期：シールド区 + 战斗伤害（规则 0450 / 2329-2404 / 1874）
-    'shieldAdd', 'damage'];
+    // v4.0 第四期：シールド区 + 战斗伤害 + ダウン（规则 0450 / 2329-2404 / 1874 / 2654-2660）
+    'shieldAdd', 'damage', 'down'];
   const missing = expectOps.filter(o => !opCases.includes(o));
   const extra = opCases.filter(o => !expectOps.includes(o));
-  chk('B-42', 'op 全集清点（docs/03 称 36 个 op）', '36 个 case 全部可用，且无清单外的多余 case',
+  chk('B-42', 'op 全集清点（docs/03 称 37 个 op）', '37 个 case 全部可用，且无清单外的多余 case',
     `实测 ${opCases.length} 个：[${opCases.join(',')}]；缺失=[${missing.join(',')}]；清单外=[${extra.join(',')}]`,
     missing.length === 0 && extra.length === 0 && opCases.length === expectOps.length,
     '清单与 server/api.php 的 applyOps switch 双向对齐（缺=代码少实现，多=文档漏登记）；'
@@ -4670,6 +4675,75 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       + '③ 2340「この場合もデッキに１枚ダメージを受けた扱いになります」→ 仍算受伤，日志必须写清；'
       + '④ 1874「攻撃キャラのＤＭＧの値がデッキへのダメージ」→ 伤害点数按卡号取 cardDmg()；'
       + '⑤ 0450 ○公開「シールドに置かれたカードは表向きで全てのプレイヤーに公開」→ 对手必须看得到卡号');
+  }
+
+  /* ---------- S2-02：ダウン 标记 / 解除 / 兑现（规则 1903-1909 / 2654-2660） ---------- */
+  {
+    const rm = await mkRoom('s2-down');
+    const jn = await srvPost('join', { room: rm.room, player: 'P2' });
+    const t2 = jn.json.token;
+    await op(rm.room, rm.token, '', [{ op: 'init', open: 3, cards: ['CH-0009', 'CH-0002', 'CH-0005'] }]);
+    let s = await state(rm.room, rm.token, '', 0);
+    // 明确取 CH-0009（点阵 RRR/RRR 六格全可），不要用 hand[0]：
+    // 洗牌后 hand[0] 是哪张不确定，若拿到点阵不含 G 的卡，服务端会正当拒绝 move，本条就变成测「能不能上场」而不是测「ダウン」。
+    const h = (s.zones['1'].hand || []).find(x => x.c === 'CH-0009') || (s.zones['1'].hand || [])[0];
+    await op(rm.room, rm.token, '', [{ op: 'move', ids: [h.i], zone: 'field', slot: 'G' }]);
+    s = await state(rm.room, rm.token, '', 0);
+    const onF = (s.zones['1'].field || [])[0] || {};
+
+    // ① mark：只打标记，**卡留在场上**（FAQ docs/07:131-132 的判例：ダウン 但没被破弃）
+    await op(rm.room, rm.token, '', [{ op: 'down', mode: 'mark', ids: [onF.i] }]);
+    s = await state(rm.room, rm.token, '', 0);
+    const markedCard = (s.zones['1'].field || []).find(c => c.i === onF.i) || {};
+    const markOk = markedCard.dn === true;
+    const stillOnField = (s.zones['1'].field || []).length === 1;
+    const trashAfterMark = (s.zones['1'].trash || []).length;
+
+    // ② clear：解除标记
+    await op(rm.room, rm.token, '', [{ op: 'down', mode: 'clear', ids: [onF.i] }]);
+    s = await state(rm.room, rm.token, '', 0);
+    const clearedCard = (s.zones['1'].field || []).find(c => c.i === onF.i) || {};
+    const clearOk = !clearedCard.dn;
+
+    // ③ resolve 未标记的卡 → 拒绝且状态不变（不能凭空破弃）
+    const rRes = await op(rm.room, rm.token, '', [{ op: 'down', mode: 'resolve', ids: [onF.i] }]);
+    const resWarn = ((rRes.secret || {}).warn || []);
+    s = await state(rm.room, rm.token, '', 0);
+    const fieldAfterBadResolve = (s.zones['1'].field || []).length;
+
+    // ④ mark → resolve → 兑现破弃，且**先登记诱発再破弃**（1909 / 2201 的顺序）
+    await op(rm.room, rm.token, '', [{ op: 'down', mode: 'mark', ids: [onF.i] }]);
+    await op(rm.room, rm.token, '', [{ op: 'down', mode: 'resolve', ids: [onF.i] }]);
+    s = await state(rm.room, rm.token, '', 0);
+    const fieldAfterResolve = (s.zones['1'].field || []).length;
+    const trashAfterResolve = (s.zones['1'].trash || []).length;
+    const trashedCard = (s.zones['1'].trash || []).find(c => c.i === onF.i) || {};
+    const logs = (s.log || []).map(x => x.m).join(' | ');
+    // 诱発登记的日志必须**早于**破弃日志出现（2201：解决在「ゴミ箱に置かれた後」，但登记在破弃前）
+    const iDecl = logs.indexOf('诱発登记');
+    const iTrash = logs.indexOf('ダウン解决');
+    const orderOk = iDecl >= 0 && iTrash >= 0 && iDecl < iTrash;
+
+    chk('S2-02', 'ダウン 是独立标记（≠破弃）：mark 不删卡 / clear 可解 / 未标记不许 resolve / resolve 先登记诱発再破弃',
+      '① mark 后卡**仍在场上**且 dn===true、墓地不变；② clear 后 dn 消失；'
+      + '③ 对未标记的卡 resolve → 有 warn 且场上张数不变（绝不凭空破弃）；'
+      + '④ mark→resolve → 卡进墓地、场上 -1、dn 被清掉、f=true（墓地公开）；'
+      + '⑤ 日志顺序：「诱発登记」必须排在「ダウン解决」之前（1909 / 2201）',
+      `mark 后 dn=${markedCard.dn} 仍在场=${stillOnField} 墓地=${trashAfterMark}；`
+      + `clear 后 dn=${clearedCard.dn}；`
+      + `未标记 resolve warn=${JSON.stringify(resWarn.map(x => x.msg))} 场上=${fieldAfterBadResolve}；`
+      + `resolve 后 场上=${fieldAfterResolve} 墓地=${trashAfterResolve} 卡=${JSON.stringify({ c: trashedCard.c, f: trashedCard.f, dn: trashedCard.dn })}；`
+      + `日志顺序 ok=${orderOk}`,
+      markOk && stillOnField && trashAfterMark === 0
+      && clearOk
+      && resWarn.length === 1 && fieldAfterBadResolve === 1
+      && fieldAfterResolve === 0 && trashAfterResolve === 1
+      && trashedCard.i === onF.i && trashedCard.f === true && trashedCard.dn === undefined
+      && orderOk,
+      '规则 2654-2656：ダウン 是「情報」，不是删卡。FAQ docs/07:131-132 有官方判例——'
+      + '「牧部なつみ因ココロ效果而ダウン但不会被破棄，留在フィールド」。所以 mark 与 resolve 必须是两个动作。'
+      + '1906-1907「破棄（ダウン）」才是兑现；1909 / 2201：诱発在ダウン时**登记**，解决延到战斗结束时'
+      + '（「キャラがゴミ箱に置かれた後」）。日志顺序反了就说明实现把两件事混成一件了');
   }
 
   /* ---------- 汇总 ---------- */

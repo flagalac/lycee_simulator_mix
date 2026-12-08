@@ -803,3 +803,33 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
   white-space:normal;
 }
 .over-banner[data-win="1"]{background:#2f6e4f}
+
+/* ── ダウン角标（规则 2654-2656）─────────────────────────────────────────
+ * 三枚角标各占一角，永不重叠：
+ *   左上 = ダウン（本块）·  右上 = marker 计数 ·  右下 = 已行动 / 横置
+ * 为什么给动画：ダウン 是**临时状态**（可能被「ダウンしない」救回，也可能在
+ * 战斗结果里被破弃进墓地）。静态红标容易被误读成「永久状态」，脉动一下表达
+ * 「正在等待解决」这件事本身。这不是装饰性动效，是在传达状态的**未决性**。
+ *
+ * ⚠️ 动画只碰 opacity / box-shadow，**不碰 transform 与尺寸**：
+ *    角标的定位靠内联 left/top，任何 transform 都会与定位契约打架
+ *    （本项目已踩过「内联 left 与 CSS right 同时生效 → 盒子被拉伸」的坑）。
+ * ⚠️ 尊重系统的「减少动态效果」偏好：prefers-reduced-motion 下停掉脉动。 */
+@keyframes downPulse{
+  0%,100%{opacity:1;   box-shadow:0 0 0 0 rgba(200,40,40,.55)}
+  50%    {opacity:.82; box-shadow:0 0 0 4px rgba(200,40,40,0)}
+}
+.badge-down{
+  position:absolute;
+  font-size:11px; font-weight:700; line-height:1.5;
+  color:#fff; background:#c23030;
+  border:1px solid rgba(255,255,255,.55);
+  border-radius:8px; padding:0 5px;
+  pointer-events:none;           /* 只是提示：不吃拖拽 / 右键 / 点桌面 */
+  z-index:3;                     /* 高于卡图（卡图 z 由 drawFieldCard 传入，最大到 4 层叠放） */
+  animation:downPulse 1.6s ease-in-out infinite;
+  will-change:opacity;
+}
+@media (prefers-reduced-motion: reduce){
+  .badge-down{animation:none}
+}
