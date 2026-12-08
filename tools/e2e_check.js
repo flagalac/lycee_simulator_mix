@@ -4503,6 +4503,32 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       + '等于把「移出游戏」当成普通卡区，语义偏离');
   }
 
+  /* ---------- W3 段：cards.json 的 DMG 字段（纯数据，不碰服务器） ---------- */
+  {
+    // DMG = 独立字段（Master 2026-12-08 裁决）。
+    // OVERTURE 卡不印 DMG、其值 = 元のＡＰ，所以**现在** dmg === ap；
+    // 但导入 LO 卡后会出现 ap != dmg，因此这里**不能**断言恒等 —— 只断言「字段存在且类型合法」。
+    const cj = JSON.parse(fs.readFileSync(path.join(ROOT, 'web', 'cards.json'), 'utf8'));
+    const all = Object.entries(cj.cards || {});
+    const missing = all.filter(([k, v]) => !Object.prototype.hasOwnProperty.call(v, 'dmg')).length;
+    const badType = all.filter(([k, v]) => v.dmg !== null && !Number.isInteger(v.dmg)).length;
+    const nowEqual = all.filter(([k, v]) => v.dmg === v.ap).length;
+    const nowDiff = all.filter(([k, v]) => v.dmg !== null && v.ap !== null && v.dmg !== v.ap).length;
+    // 抽查本作三张已知卡的数值（卡面 AP 3 / 2 / 7）
+    const okSample = cj.cards['CH-0002'].dmg === 3
+      && cj.cards['CH-0009'].dmg === 2
+      && cj.cards['CH-4580'].dmg === 7;
+    chk('W3-01', 'cards.json 每张卡都带独立 dmg 字段（DMG = 元のＡＰ；LO 卡导入后可 != ap）',
+      '9728 张全部有 dmg 键；dmg 为 null 或整数（不许是字符串/浮点）；'
+      + '本作阶段 dmg === ap（这是**现状**不是恒等式）；抽查 CH-0002=3 / CH-0009=2 / CH-4580=7',
+      `总卡数=${all.length} 缺 dmg=${missing} 类型非法=${badType} dmg===ap=${nowEqual} dmg!==ap=${nowDiff} 抽查=${okSample}`,
+      all.length > 9000 && missing === 0 && badType === 0 && nowEqual === all.length && okSample,
+      'DMG 曾经被误判为「数据不存在」，实际是隐藏值 = 元のＡＰ（规则 399-400 字面即此，'
+      + '旧版 FAQ docs/07:1682「バトル結果的デッキ破棄参照元のＡＰ」三重印证）。'
+      + '做成**独立字段**而不是「读 ap」的理由：后续导入 LO 卡时会出现 ap != dmg，'
+      + '若写成派生值，LO 卡会静默算错伤害且无任何报错');
+  }
+
   /* ---------- 汇总 ---------- */
   console.log('\n══════════ 汇总 ══════════');
   const pass = R.filter(x => x.ok).length, fail = R.filter(x => !x.ok);
