@@ -311,6 +311,10 @@ function newRoom(string $name, string $pass): array {
         // 战斗本身不是链的一种）。公开信息：双方都要看到「谁在打谁、轮到谁表态」。
         // 老房间没有这个键 → 读取一律走 battleOf()，缺键当 null。
         'battle' => null,
+        // v4.0 第五期：予約（docs/36 p10，Master 裁决 D7）。
+        // 形状：{ '<owner>': [ {k:类型, key:细分, n?:枚数}, ... ] }，owner = `c:<角色实例i>` / `p:1`|`p:2`。
+        // **临时信息**：支付宣言处理完就由 reserve 的 clear 清掉，不跨回合持久。
+        'reserve' => [],
     ];
 }
 function newZones(): array {
@@ -492,6 +496,129 @@ function basicAbilityNames(): array {
 
 function isBasicAbility(string $name): bool {
     return in_array($name, basicAbilityNames(), true);
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   予約（规则 0603-0700 / docs/36 p10，Master 2026-12-08 裁决 D7）
+   ══════════════════════════════════════════════════════════════════════════
+   原文定义（docs/36:71）：
+     「使用代償の支払い・行動の主要素等について、**処理予定のカードが、別の処理によって
+       消費されることを防止するために、与えられる情報**を『予約』といいます。」
+
+   → 一句话：**已经声明要用的东西，先登记下来，防止被另一个效果抢走**。
+     没有这个机制，「宣言了 A 却同时被要求消费 A」这类冲突就无从判定。
+
+   六类予約与各自的失败条件（docs/36:73-78）：
+
+     | 类型 | 挂在 | 失败条件 |
+     |---|---|---|
+     | `count` 使用回数 | 角色/玩家 | 已予約次数 > 该要素使用上限 − 1（**默认上限 1**） |
+     | `acted` 行动済み | 角色 | **同一角色不可重复给**（重复 = 失败） |
+     | `trash` 破棄 | 角色/玩家 | 同一要素不可重复给 |
+     | `deck-n` 牌库枚数 | 玩家 | 予約枚数合计 > **当前**牌库枚数 |
+     | `hand-n` 手札枚数 | 玩家 | 予約枚数合计 > **当前**手牌枚数 |
+     | `hand-use` 手札使用 | 玩家 | 同一要素不可重复给 |
+
+   生命周期（docs/36:96「予約の消失」）：
+     · 予約是**支付宣言期间**的临时信息，支付处理完就消失。
+     · 所以在实现里，予約存在 `$r['reserve']`，由调用方在每个「使用代償的支付宣言」结束时清掉。
+     · ⚠️ **不是回合结束才清**：那是 `battle.sp`（サポート 修正）的生命周期，两者不同，别混。
+
+   ⚠️ 本期范围：只做**数据结构 + 六类判定**，不做「自动消费」（那要等 B 档能力实现）。
+     但判定本身是完整的 —— 这样后续 B 档能力实现时直接用，不必再补一层。
+     ⚠️ 不判「使用回数 < 2 时予約规则不生效」（docs/36:77）—— 那要求知道每条能力的上限，
+        而上限来自卡面效果文本（自由文本）。本期按「默认上限 1」处理，与原文「特に規定の無い場合、予約の上限は１」一致。
+   ══════════════════════════════════════════════════════════════════════════ */
+
+// 予約的六类合法类型。
+function reserveKinds(): array {
+    return ['count', 'acted', 'trash', 'deck-n', 'hand-n', 'hand-use'];
+}
+
+// 读某个持有者的予約表（缺键当空表，老房间安全）。
+function reserveOf(array $r, string $owner): array {
+    $rv = $r['reserve'] ?? null;
+    if (!is_array($rv)) return [];
+    $list = $rv[$owner] ?? null;
+    return is_array($list) ? $list : [];
+}
+
+/**
+ * 尝试给某要素加一条予約。返回 '' = 成功；非空 = 失败原因（规则里的「予約は失敗します」）。
+ *
+ * $owner —— 予約挂在谁身上：角色用 `c:<实例id>`，玩家用 `p:1` / `p:2`。
+ *           （用前缀而不是两个表：一处判定逻辑，不会出现「角色那套忘了同步」）
+ * $kind  —— 六类之一，见 reserveKinds()。
+ * $key   —— 细分标识（如具体能力序号 / 具体卡实例）；同 owner+kind+key 视为同一要素。
+ * $n     —— 枚数系才有意义（deck-n / hand-n）。
+ */
+function reserveAdd(array &$r, string $owner, string $kind, string $key = '', int $n = 1): string {
+    if (!in_array($kind, reserveKinds(), true)) return '未知的予約类型：' . $kind;
+    if (!isset($r['reserve']) || !is_array($r['reserve'])) $r['reserve'] = [];
+    if (!isset($r['reserve'][$owner]) || !is_array($r['reserve'][$owner])) $r['reserve'][$owner] = [];
+    $list = &$r['reserve'][$owner];
+
+    // ── 1. 行动済み / 破棄 / 手札使用：**同一要素不可重复给**（docs/36:76）──
+    if (in_array($kind, ['acted', 'trash', 'hand-use'], true)) {
+        foreach ($list as $one) {
+            if (!is_array($one)) continue;
+            if (sstr($one['k'] ?? '') !== $kind) continue;
+            if (sstr($one['key'] ?? '') !== $key) continue;
+            // 原文：「…情報が与えられている要素に対する…情報を与える操作は失敗します」
+            return '这个要素已经有过「' . $kind . '」的予約，不能重复给予';
+        }
+        $list[] = ['k' => $kind, 'key' => $key];
+        return '';
+    }
+
+    // ── 2. 枚数系：予約合计 > 当前枚数 → 失败（docs/36:75）──
+    if ($kind === 'deck-n' || $kind === 'hand-n') {
+        if ($n < 1) return '予約枚数必须 ≥ 1';
+        $seat = (strncmp($owner, 'p:', 2) === 0) ? substr($owner, 2) : '';
+        if ($seat === '' || ($seat !== '1' && $seat !== '2')) return '枚数予約只能挂在玩家身上';
+        $zone = ($kind === 'deck-n') ? 'deck' : 'hand';
+        $have = is_array($r['zones'][$seat][$zone] ?? null) ? count($r['zones'][$seat][$zone]) : 0;
+        $used = 0;
+        foreach ($list as $one) if (is_array($one) && sstr($one['k'] ?? '') === $kind) $used += (int)($one['n'] ?? 0);
+        if ($used + $n > $have) {
+            return '予約 ' . $n . ' 枚会让总数达到 ' . ($used + $n) . '，超过当前的 ' . $have . ' 枚';
+        }
+        $list[] = ['k' => $kind, 'key' => $key, 'n' => $n];
+        return '';
+    }
+
+    // ── 3. 使用回数：已予約次数 > 上限 − 1 → 失败（docs/36:73，默认上限 1）──
+    if ($kind === 'count') {
+        $limit = 1;                       // 原文「特に規定の無い場合、予約の上限は１です」
+        $used = 0;
+        foreach ($list as $one) {
+            if (!is_array($one)) continue;
+            if (sstr($one['k'] ?? '') !== 'count') continue;
+            if (sstr($one['key'] ?? '') !== $key) continue;
+            $used++;
+        }
+        // 原文「既に与えられている予約の回数の合計が、上限−1より多い場合、予約は失敗」
+        if ($used > $limit - 1) return '这个要素的使用回数予約已达上限（' . $limit . ' 次）';
+        $list[] = ['k' => $kind, 'key' => $key];
+        return '';
+    }
+    return '';
+}
+
+// 清空全部予約（支付处理完 / 宣言结束时调用）。docs/36:96「予約の消失」。
+function reserveClear(array &$r): void {
+    $r['reserve'] = [];
+}
+
+// 该要素当前有多少条予約（供判定与展示）。
+function reserveCount(array $r, string $owner, string $kind = ''): int {
+    $n = 0;
+    foreach (reserveOf($r, $owner) as $one) {
+        if (!is_array($one)) continue;
+        if ($kind !== '' && sstr($one['k'] ?? '') !== $kind) continue;
+        $n += (int)($one['n'] ?? 1);
+    }
+    return $n;
 }
 
 /* A 档：这些能力**有确定的机械结果**，可以自动执行。
@@ -934,6 +1061,10 @@ function sanitize(array $r, string $seat): array {
     // ⚠️ 反过来 turn **绝不能**进这个列表：它是公开信息，对手必须看得见当前回合/阶段（规则 957-960）。
     unset($out['pass'], $out['tokens'], $out['_tok'], $out['_fp'], $out['nextId'], $out['hist'],
           $out['revealed'], $out['opSeq'], $out['lastActive'], $out['wakeup'], $out['warmup']);
+    // 予約（docs/36 p10）是**支付宣言期间的临时信息**，不回传：
+    // 它会暴露「对手正打算用什么、打算破弃几张牌库」—— 这是纯粹的内部处理意图，
+    // 规则里予約对对手不可见（原文只说是「防止被别的处理消费」的保护信息，不是公开状态）。
+    unset($out['reserve']);
     $rev = (int)($r['rev'] ?? 0);
     $revIds = []; // 当前仍处于公开期内的卡实例 id 集合（hideCard 用，双方视角均生效）
     $ownIds = []; // M2：其中「由请求者本人发起公开」的 id —— 仅回传本人，用于前端 👁 徽标
@@ -2217,6 +2348,10 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 // 胜负判定也要进快照：undo 掉的可能是「把牌库抽到 0」那一步，
                 // 不回滚 over 就会留下一个「牌库已恢复却已判负」的死局。
                 'ov' => $r['over'] ?? null,
+                // 予約与战斗也要进快照：undo 掉一次「加予約 / 开战斗」之后，
+                // 若这两项不回滚，玩家会看到「予約还在但宣言没了」的自相矛盾状态。
+                'rs' => $r['reserve'] ?? [],
+                'bt' => $r['battle'] ?? null,
                 's1' => $r['opSeq']['1'],
                 's2' => $r['opSeq']['2'],
             ]), true);
@@ -2729,6 +2864,57 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 if ($msg !== '') $secret['warn'][] = ['op' => 'ability', 'ids' => [$mainI, $tgtI], 'msg' => $msg];
                 break;
             }
+            case 'reserve': {
+                /* 予約（规则 0603-0700 / docs/36 p10，Master 裁决 D7）。
+                   三个子动作：
+                     add   —— 加一条予約（失败按六类各自的规则拒绝）
+                     clear —— 清空（支付处理完时调用）
+                     list  —— 读当前予約（只读，供前端/调试）
+                   ⚠️ 予約是**支付宣言期间的临时信息**，不是持久状态；`clear` 由调用方在
+                      支付处理完时显式调用（本 op 提供入口，不自动在别处触发 —— 那会变成猜时机）。 */
+                $mode = sstr($op['mode'] ?? 'add');
+                if ($mode === 'list') {
+                    // 只读：不回 warn，把结果挂在 secret 里（不污染公开 state）
+                    $secret['reserve'] = ['1' => reserveOf($r, 'p:1'), '2' => reserveOf($r, 'p:2')];
+                    break;
+                }
+                if ($mode === 'clear') {
+                    $n = 0;
+                    foreach (array_keys(($r['reserve'] ?? [])) as $owner) $n += count(reserveOf($r, (string)$owner));
+                    reserveClear($r);
+                    if ($n) addLog($r, $seat, '予約消失（清空 ' . $n . ' 条）');
+                    break;
+                }
+                // add
+                $kind  = sstr($op['kind'] ?? '');
+                $key   = sstr($op['key'] ?? '');
+                $n     = max(1, min(20, (int)($op['n'] ?? 1)));
+                // 挂载点：显式 owner > 角色实例 id > 自己（玩家）
+                $owner = sstr($op['owner'] ?? '');
+                if ($owner === '') {
+                    $cidI = (int)($op['ids'][0] ?? 0);
+                    $owner = $cidI > 0 ? ('c:' . $cidI) : ('p:' . $seat);
+                }
+                // 角色型 owner 必须是**自己场上**的角色（不能给对手的角色挂予約 = 跨座位写入口）
+                if (strncmp($owner, 'c:', 2) === 0) {
+                    $cidI = (int)substr($owner, 2);
+                    $ok = false;
+                    foreach (($r['zones'][$seat]['field'] ?? []) as $c) if ((int)($c['i'] ?? 0) === $cidI) { $ok = true; break; }
+                    if (!$ok) { $secret['warn'][] = ['op' => 'reserve', 'ids' => [], 'msg' => '予約只能挂在自己场上的角色']; break; }
+                } elseif (strncmp($owner, 'p:', 2) === 0) {
+                    if (substr($owner, 2) !== $seat) {
+                        $secret['warn'][] = ['op' => 'reserve', 'ids' => [], 'msg' => '予約只能挂在自己身上'];
+                        break;
+                    }
+                }
+                $msg = reserveAdd($r, $owner, $kind, $key, $n);
+                if ($msg !== '') {
+                    $secret['warn'][] = ['op' => 'reserve', 'ids' => [], 'msg' => $msg];
+                    break;
+                }
+                addLog($r, $seat, '予約 +1：' . $owner . ' / ' . $kind . ($key !== '' ? ' / ' . $key : '') . ($n > 1 ? ' ×' . $n : ''));
+                break;
+            }
             case 'shuffle': {
                 $zn = $op['zone'] ?? 'deck';
                 // D1：side 已删除。洗牌不丢卡，但仍不留静默空操作 —— 写一条日志方便排查老前端残留调用
@@ -2913,6 +3099,9 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 if (array_key_exists('au', $snap)) $r['abilityUse'] = is_array($snap['au']) ? $snap['au'] : [];
                 // 胜负判定同理：老快照没有 'ov' 时**不动**当前值（退回 null 会把已结束的对局凭空盘活）。
                 if (array_key_exists('ov', $snap)) $r['over'] = $snap['ov'];
+                // 予約 / 战斗同理：老快照没有 'rs'/'bt' 时**不动**当前值（退回空会把进行中的状态凭空抹掉）。
+                if (array_key_exists('rs', $snap)) $r['reserve'] = is_array($snap['rs']) ? $snap['rs'] : [];
+                if (array_key_exists('bt', $snap)) $r['battle'] = $snap['bt'];
                 $r['opSeq'][$seat]--;               // 回退本座位操作计数，支持连续 undo
                 addLog($r, $seat, '撤销上一步');
                 break;

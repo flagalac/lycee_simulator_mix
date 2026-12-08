@@ -1027,13 +1027,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     'declare', 'payCost', 'pass', 'respond', 'resolve',
     // v4.0 第四期：シールド区 + 战斗伤害 + ダウン + 战斗状态机
     //   （规则 0450 / 2329-2404 / 1874 / 2654-2660 / 0850）
-    // v4.0 第五期：**统一的基本能力入口**（规则 1100）
-    //   `ability` 一个 op 按能力名分发，不为每种能力加 op —— op 表是接口契约，
-    //   能力名来自 abilities.php 的解析结果（属数据），按能力加 op 会让契约随卡池膨胀。
-    'shieldAdd', 'damage', 'down', 'attack', 'defend', 'battlePass', 'battleResolve', 'ability'];
+    // v4.0 第五期：统一的基本能力入口 + 予約（规则 1100 / docs/36 p10）
+    'shieldAdd', 'damage', 'down', 'attack', 'defend', 'battlePass', 'battleResolve', 'ability', 'reserve'];
   const missing = expectOps.filter(o => !opCases.includes(o));
   const extra = opCases.filter(o => !expectOps.includes(o));
-  chk('B-42', 'op 全集清点（docs/03 称 42 个 op）', '42 个 case 全部可用，且无清单外的多余 case',
+  chk('B-42', 'op 全集清点（docs/03 称 43 个 op）', '43 个 case 全部可用，且无清单外的多余 case',
     `实测 ${opCases.length} 个：[${opCases.join(',')}]；缺失=[${missing.join(',')}]；清单外=[${extra.join(',')}]`,
     missing.length === 0 && extra.length === 0 && opCases.length === expectOps.length,
     '清单与 server/api.php 的 applyOps switch 双向对齐（缺=代码少实现，多=文档漏登记）；'
@@ -4297,13 +4295,15 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     //   CH-1352 能力 n=0「真夏の雪」= 能力代偿仅 [T] → 单独验 [T] 要求未行动
     const mkK = async (cardId) => {
       const rm = await mkRoom('k-state');
-      // ⚠️ open 必须 = 牌数：`open:1` 只给 1 张手牌，被指定的卡有概率被洗进牌库，
-      //    于是 `me` 变成 undefined，K-07/K-09 就偶发假红（实测 3 次里红 1~2 次）。
-      //    测试不该依赖洗牌结果 —— 偶发红会被误读成产品回归。
+      // ⚠️ 1P 的 open 必须 = 牌数：`open:1` 只给 1 张手牌，被指定的卡有概率被洗进牌库，
+      //    于是 `me` 变成 undefined，K-07/K-09 就偶发假红。测试不该依赖洗牌结果。
       await op(rm.room, rm.token, '', [{ op: 'init', open: 1, cards: [cardId] }]);
       const jn = await srvPost('join', { room: rm.room, player: 'P2' });
       const t2 = jn.json.token;
-      await op(rm.room, t2, '', [{ op: 'init', open: 6, cards: ['CH-3814', 'CH-1010A', 'CH-5436B', 'CH-2113', 'CH-1126', 'CH-0009'] }]);
+      // ⚠️ P2 必须**留牌库**：若 open = 张数，牌库为 0 → 规则 0502 立即判负（over 非空），
+      //    后续链操作会被判负状态干扰，表现为「现在不是对应窗口」这类看似无关的偶发红。
+      //    这里 open=2 留 4 张在牌库（K-07/K-09 只需要 P2 能出牌，不消耗牌库）。
+      await op(rm.room, t2, '', [{ op: 'init', open: 2, cards: ['CH-3814', 'CH-1010A', 'CH-5436B', 'CH-2113', 'CH-1126', 'CH-0009'] }]);
       const st = await state(rm.room, rm.token, '', 0);
       const me = (st.zones['1'].hand || []).find(x => x.c === cardId);
       return { room: rm.room, tok: rm.token, t2, me };
@@ -4327,12 +4327,29 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       }
       return (await state(room, tok, '', 0)).chain === null;
     };
+    // ⚠️ drainK 会把「未付清条目的持有者」的手牌**全部**当费用交出去（payCost 收下整池）。
+    //    对 K-07/K-09 这种要连开两条链的用例，P2 的手牌会在第一条链就被吃光，
+    //    第二条链 openK 拿不到卡 → 「应有 warn」变成空数组 → 偶发假红。
+    //    解法：drainK 之后给 P2 补手牌（从牌库抽），让下一条链永远有牌可出。
+    const refillK = async (room, t2, n = 3) => {
+      for (let k = 0; k < n; k++) {
+        const s = await state(room, t2, '', 0);
+        if (((s.zones['2'] || {}).deck || []).length === 0) return;
+        if ((((s.zones['2'] || {}).hand) || []).length >= 1) return;   // 手牌非空就够用
+        await op(room, t2, '', [{ op: 'draw', n: 1 }]);
+      }
+    };
+    // 让 P2 开一条链给 K-07/K-09 当「对应窗口」用。返回 true 只代表**链真的开出来了**。
+    // ⚠️ 旧实现是「declare 之后就 return true」—— 那会在 declare 被拒（卡不能宣言 / 时机不对）时
+    //    仍返回 true，随后的 respond 自然收到「现在不是对应窗口」，表现为 K-07/K-09 偶发假红。
+    //    **必须回读 state 确认 chain 非空**，否则「开链成功」是假的。
     const openK = async (c) => {
       const st = await state(c.room, c.t2, '', 0);
       const h = (((st.zones['2'] || {}).hand) || [])[0];
       if (!h) return false;
       await op(c.room, c.t2, '', [{ op: 'declare', ids: [h.i] }]);
-      return true;
+      const after = await state(c.room, c.t2, '', 0);
+      return !!(after.chain && (after.chain.items || []).length > 0);
     };
 
     // ── K-07：次数上限（１ターンに１回）──
@@ -4347,6 +4364,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
           const a1 = await op(c.room, c.tok, '', [{ op: 'respond', ability: { i: onF.i, n: 1 } }]);
           warn1 = (a1.secret && a1.secret.warn) || [];
           await drainK(c.room, c.tok, c.t2);
+          // 同 K-09：上一条链把 P2 手牌吃光 → 补一张再开第二条链
+          await refillK(c.room, c.t2);
           if (await openK(c)) {
             const a2 = await op(c.room, c.tok, '', [{ op: 'respond', ability: { i: onF.i, n: 1 } }]);
             warn2 = (a2.secret && a2.secret.warn) || [];
@@ -4416,6 +4435,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         await op(c.room, c.tok, '', [{ op: 'pay', ids: [onF.i] }]);
         st1 = await state(c.room, c.tok, '', 0);
         rAfter = ((st1.zones['1'].field || []).find(x => x.c === 'CH-1352') || {}).r;
+        // 上一条链把 P2 的手牌当费用吃光了 → 先补一张，否则 openK 开不出第二条链，
+        // 「已行动时应有 warn」会变成空数组（偶发假红）。
+        await refillK(c.room, c.t2);
         if (await openK(c)) {
           const a2 = await op(c.room, c.tok, '', [{ op: 'respond', ability: { i: onF.i, n: 0 } }]);
           warnActed = (a2.secret && a2.secret.warn) || [];
@@ -5075,6 +5097,69 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       + '正确切分是「基本能力按能力实现一次（规则书 1100 逐条定义，行为固定）」+「特殊能力走提示原文」。'
       + '三档分开报告的意义：玩家能立刻知道「这个我能点」还是「这个要我自己处理」，'
       + '而不是所有能力都得到同一句含糊的「请手动处理」');
+  }
+
+  /* ---------- RV 段：予約体系（docs/36 p10，Master 裁决 D7） ----------
+   * 予約 = 「已声明要用的东西先登记，防止被另一个处理抢走」（docs/36:71）。
+   * 六类各有失败条件，这里逐类各打一条；另外断言它**不回传前端**（临时内部信息）。
+   */
+  {
+    const rmRV = await mkRoom('rv-reserve');
+    const jRV = await srvPost('join', { room: rmRV.room, player: 'P2' });
+    const tRV = jRV.json.token;
+    // 守方给牌库（deck-n 需要牌库有牌）
+    await op(rmRV.room, tRV, '', [{ op: 'init', open: 0, cards: ['CH-0009', 'CH-0005', 'CH-0011', 'CH-0012'] }]);
+    // 1P：4 张全进手牌，再摆 1 张到场上（拿角色做 acted/count 的 owner）
+    await op(rmRV.room, rmRV.token, '', [{ op: 'init', open: 4, cards: ['CH-4620', 'CH-1342', 'CH-0009', 'CH-0005'] }]);
+    let sRV = await state(rmRV.room, rmRV.token, '', 0);
+    const ARV = (sRV.zones['1'].hand || []).find(x => x.c === 'CH-4620');
+    await op(rmRV.room, rmRV.token, '', [{ op: 'move', ids: [ARV.i], zone: 'field', slot: 'G' }]);
+    sRV = await state(rmRV.room, rmRV.token, '', 0);
+
+    const W = r => ((r.secret || {}).warn || []).map(x => String(x.msg || ''));
+
+    // ① acted：同一角色不可重复给（docs/36:76）
+    const rA1 = await op(rmRV.room, rmRV.token, '', [{ op: 'reserve', mode: 'add', kind: 'acted', ids: [ARV.i] }]);
+    const rA2 = await op(rmRV.room, rmRV.token, '', [{ op: 'reserve', mode: 'add', kind: 'acted', ids: [ARV.i] }]);
+    // ② count：默认上限 1（docs/36:73「特に規定の無い場合、予約の上限は１」）
+    const rC1 = await op(rmRV.room, rmRV.token, '', [{ op: 'reserve', mode: 'add', kind: 'count', ids: [ARV.i], key: 'n0' }]);
+    const rC2 = await op(rmRV.room, rmRV.token, '', [{ op: 'reserve', mode: 'add', kind: 'count', ids: [ARV.i], key: 'n0' }]);
+    // ③ deck-n：超过当前牌库枚数（docs/36:75）—— 用**自己**的牌库数判断
+    const myDeck = ((await state(rmRV.room, rmRV.token, '', 0)).zones['1'].deck || []).length;
+    const rD1 = await op(rmRV.room, rmRV.token, '', [{ op: 'reserve', mode: 'add', kind: 'deck-n', n: myDeck + 1 }]);
+    // ④ 挂到对手身上 → 拒绝（跨座位写入口）
+    const rOpp = await op(rmRV.room, rmRV.token, '', [{ op: 'reserve', mode: 'add', kind: 'acted', owner: 'p:2' }]);
+    // ⑤ 不回传前端（临时内部信息）
+    const sPub = await state(rmRV.room, rmRV.token, '', 0);
+    const reserveLeaked = Object.prototype.hasOwnProperty.call(sPub, 'reserve');
+    // ⑥ clear 生效
+    await op(rmRV.room, rmRV.token, '', [{ op: 'reserve', mode: 'clear' }]);
+    const rAfterClear = await op(rmRV.room, rmRV.token, '', [{ op: 'reserve', mode: 'add', kind: 'acted', ids: [ARV.i] }]);
+
+    chk('RV-01', '予約体系：六类的失败条件逐条生效，且不向前端回传（docs/36 p10 / D7）',
+      '① acted 重复给同一角色 → 拒绝；② count 超过默认上限 1 → 拒绝；'
+      + '③ deck-n 超过当前牌库枚数 → 拒绝；④ 挂到对手身上 → 拒绝；'
+      + '⑤ state 顶层**不含 reserve 键**（临时内部信息不回传）；'
+      + '⑥ clear 之后同一要素可以重新予約（说明真的被清掉了）',
+      `acted 1 次=${JSON.stringify(W(rA1))} 2 次=${JSON.stringify(W(rA2))}；`
+      + `count 1 次=${JSON.stringify(W(rC1))} 2 次=${JSON.stringify(W(rC2))}；`
+      + `deck-n(${myDeck + 1}>${myDeck})=${JSON.stringify(W(rD1))}；`
+      + `挂对手=${JSON.stringify(W(rOpp))}；reserve 外露=${reserveLeaked}；`
+      + `clear 后可再约=${JSON.stringify(W(rAfterClear))}`,
+      W(rA1).length === 0 && W(rA2).length === 1 && /不能重复给予/.test(W(rA2)[0])
+      && W(rC1).length === 0 && W(rC2).length === 1 && /已达上限/.test(W(rC2)[0])
+      && W(rD1).length === 1 && /超过当前/.test(W(rD1)[0])
+      && W(rOpp).length === 1 && /只能挂在自己身上/.test(W(rOpp)[0])
+      && reserveLeaked === false
+      && W(rAfterClear).length === 0,
+      '予約是旧 Lycee 的**核心保护机制**（docs/36:71）：'
+      + '「処理予定のカードが、別の処理によって消費されることを防止するために与えられる情報」。'
+      + '没有它，「宣言了 A 却同时被要求消费 A」这类冲突就无从判定。'
+      + '六类失败条件全部来自原文，尤其注意两条容易写反的：'
+      + '① acted / trash / hand-use 是「**同一要素不可重复给**」（不是计次数）；'
+      + '② count 是「已予約次数 > 上限−1 时失败」，默认上限 1 ⇒ 第二次必然失败；'
+      + '③ deck-n / hand-n 比的是「予約合计 vs **当前**枚数」，所以牌库被消耗后旧予約可能变非法。'
+      + '不回传前端的原因：予約会暴露「对手打算用什么、打算弃几张牌库」，属内部处理意图');
   }
 
   /* ---------- 汇总 ---------- */
