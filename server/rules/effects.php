@@ -177,6 +177,7 @@ function effectStep(array &$r, string $seat, array $ast, array $item, string $ta
                 array_splice($r['zones'][$seat]['field'], $k, 1);
                 trashCard($r, $seat, $c);
                 addLog($r, $seat, $tag . '卡 ' . $cid . ' 破棄 → 墓地');
+                if (function_exists('triggerOnLeave')) triggerOnLeave($r, $seat, $c, 'immediate');
             }
             return true;
         }

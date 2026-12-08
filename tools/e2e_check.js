@@ -23,7 +23,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 
 const ROOT = process.env.LYCEE_ROOT || path.resolve(__dirname, '..');
 const BASE = 'http://127.0.0.1:8642';
@@ -5201,6 +5201,391 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       + '② count 是「已予約次数 > 上限−1 时失败」，默认上限 1 ⇒ 第二次必然失败；'
       + '③ deck-n / hand-n 比的是「予約合计 vs **当前**枚数」，所以牌库被消耗后旧予約可能变非法。'
       + '不回传前端的原因：予約会暴露「对手打算用什么、打算弃几张牌库」，属内部处理意图');
+  }
+
+  /* ---------- TR 段：诱発引擎（规则 0902 / 1909 / 2155-2230） ----------
+   * 覆盖 8 种诱発型基本能力、5 类触发时机、两阶段解决、sanitize 隐藏、undo 回滚与自触发上限保护。
+   */
+  section('TR · 诱発引擎（8 种诱発能力 / 5 类时机 / 两阶段 / undo / 隐藏 / 降级）');
+  {
+    const W = r => ((r.secret || {}).warn || []).map(x => String(x.msg || ''));
+    const logsOf = s => (s.log || []).map(x => String(x.m || ''));
+
+    // ── TR-01：离场时机 ペナルティ 自动执行（draw / self-deck / opp-deck + 青文字恢复）──
+    {
+      // ① CH-4828（ペナルティ: 自分のデッキから１枚ドローする）
+      const r1 = await mkRoom('tr-pen-draw');
+      const j1 = await srvPost('join', { room: r1.room, player: 'P2' });
+      const t2_1 = j1.json.token;
+      await op(r1.room, r1.token, '', [{ op: 'init', open: 2, cards: Array(6).fill('CH-4828') }]);
+      await op(r1.room, t2_1, '', [{ op: 'init', open: 2, cards: Array(6).fill('CH-0001') }]);
+      let s1 = await state(r1.room, r1.token, '', 0);
+      const id4828 = s1.zones['1'].hand[0].i;
+      await op(r1.room, r1.token, '', [{ op: 'move', ids: [id4828], zone: 'field', slot: 'G' }]);
+      s1 = await op(r1.room, r1.token, '', [{ op: 'move', ids: [id4828], zone: 'trash' }]);
+      const drawOk = s1.zones['1'].hand.length === 2 && s1.zones['1'].deck.length === 3
+        && logsOf(s1).some(m => /诱発结算：P1「ペナルティ」（CH-4828）：抽 1 张/.test(m));
+
+      // ② CH-1800（ペナルティ: 自分のデッキを１枚破棄する —— abilities.php 曾当成青文字剥离）
+      const r2 = await mkRoom('tr-pen-selfdeck');
+      const j2 = await srvPost('join', { room: r2.room, player: 'P2' });
+      const t2_2 = j2.json.token;
+      await op(r2.room, r2.token, '', [{ op: 'init', open: 2, cards: Array(6).fill('CH-1800') }]);
+      await op(r2.room, t2_2, '', [{ op: 'init', open: 2, cards: Array(6).fill('CH-0001') }]);
+      let s2 = await state(r2.room, r2.token, '', 0);
+      const id1800 = s2.zones['1'].hand[0].i;
+      await op(r2.room, r2.token, '', [{ op: 'move', ids: [id1800], zone: 'field', slot: 'G' }]);
+      s2 = await op(r2.room, r2.token, '', [{ op: 'move', ids: [id1800], zone: 'trash' }]);
+      const selfDeckOk = s2.zones['1'].deck.length === 3 && s2.zones['1'].trash.length === 2
+        && logsOf(s2).some(m => /诱発结算：P1「ペナルティ」（CH-1800）：己方牌库破弃 1 张/.test(m));
+
+      // ③ CH-4163（ペナルティ: 相手のデッキを１枚破棄する，经 down mode:resolve 离场）
+      const r3 = await mkRoom('tr-pen-oppdeck');
+      const j3 = await srvPost('join', { room: r3.room, player: 'P2' });
+      const t2_3 = j3.json.token;
+      await op(r3.room, r3.token, '', [{ op: 'init', open: 2, cards: Array(6).fill('CH-4163') }]);
+      await op(r3.room, t2_3, '', [{ op: 'init', open: 2, cards: Array(6).fill('CH-0001') }]);
+      let s3 = await state(r3.room, r3.token, '', 0);
+      const id4163 = s3.zones['1'].hand[0].i;
+      await op(r3.room, r3.token, '', [{ op: 'move', ids: [id4163], zone: 'field', slot: 'H' }]);
+      await op(r3.room, r3.token, '', [{ op: 'down', mode: 'mark', ids: [id4163] }]);
+      s3 = await op(r3.room, r3.token, '', [{ op: 'down', mode: 'resolve', ids: [id4163] }]);
+      const oppDeckOk = s3.zones['1'].deck.length === 4 && s3.zones['2'].deck.length === 3
+        && s3.zones['2'].trash.length === 1
+        && logsOf(s3).some(m => /诱発结算：P1「ペナルティ」（CH-4163）：对方牌库破弃 1 张/.test(m));
+
+      chk('TR-01', '离场时机 ペナルティ：draw / 己方破弃(青文字恢复) / 对方破弃 均按卡面自动结算',
+        'CH-4828 离场抽 1（hand 1→2, deck 4→3）；CH-1800 离场弃己方牌库 1（deck 4→3, trash 0→2）；'
+        + 'CH-4163 经 down resolve 离场弃对方牌库 1（1P deck 4 不变, 2P deck 4→3）',
+        `drawOk=${drawOk}；selfDeckOk=${selfDeckOk}；oppDeckOk=${oppDeckOk}`,
+        drawOk && selfDeckOk && oppDeckOk,
+        '规则 2187-2192 ペナルティ「このキャラが場を離れたとき、併記された効果を処理する」；'
+        + '同时验证 abilities.php 对青文字形态效果句（CH-1800）的回读恢复与 opp deck discard 修复');
+    }
+
+    // ── TR-02：离场降级（需手选弃牌）+ 盖伏隔离 + 1 回合 1 次上限 + 拒绝主动使用 ──
+    {
+      const rm = await mkRoom('tr-pen-guard');
+      const jn = await srvPost('join', { room: rm.room, player: 'P2' });
+      const t2 = jn.json.token;
+      await op(rm.room, rm.token, '', [{ op: 'init', open: 3, cards: Array(6).fill('CH-2011') }]);
+      await op(rm.room, t2, '', [{ op: 'init', open: 2, cards: Array(6).fill('CH-4828') }]);
+      let s = await state(rm.room, rm.token, '', 0);
+      const id2011 = s.zones['1'].hand[0].i;
+      await op(rm.room, rm.token, '', [{ op: 'move', ids: [id2011], zone: 'field', slot: 'G' }]);
+
+      // 主动调用 ability ペナルティ 必须仍被拒绝
+      const rAb = await op(rm.room, rm.token, '', [{ op: 'ability', ids: [id2011], name: 'ペナルティ' }]);
+      const abRejected = W(rAb).some(m => /诱発型/.test(m) && /不能主动使用/.test(m));
+
+      // CH-2011 含「自分の手札を１枚破棄する。」（非随机，需玩家挑牌）→ 降级只提示原文
+      s = await op(rm.room, rm.token, '', [{ op: 'move', ids: [id2011], zone: 'trash' }]);
+      const degradeOk = s.zones['1'].hand.length === 2 && s.zones['1'].deck.length === 3
+        && logsOf(s).some(m => /诱発结算：P1「ペナルティ」（CH-2011）：需手动处理：自分の手札を１枚破棄する/.test(m));
+
+      // 盖伏离场不触发：P2 把 CH-4828 盖伏上场再移进墓地
+      let s2 = await state(rm.room, t2, '', 0);
+      const idFaceDown = s2.zones['2'].hand[0].i;
+      const idFaceUp = s2.zones['2'].hand[1].i;
+      await op(rm.room, t2, '', [{ op: 'move', ids: [idFaceDown], zone: 'field', slot: 'G', f: false }]);
+      s2 = await op(rm.room, t2, '', [{ op: 'move', ids: [idFaceDown], zone: 'trash' }]);
+      const faceDownIgnored = s2.zones['2'].hand.length === 1 && s2.zones['2'].deck.length === 4
+        && !logsOf(s2).some(m => /P2「ペナルティ」/.test(m));
+
+      // 同一实例 1 回合 1 次上限：P2 把 idFaceUp 上场→离场（第 1 次触发抽 1），再搬回场→离场（第 2 次不触发）
+      await op(rm.room, t2, '', [{ op: 'move', ids: [idFaceUp], zone: 'field', slot: 'G' }]);
+      s2 = await op(rm.room, t2, '', [{ op: 'move', ids: [idFaceUp], zone: 'trash' }]);
+      const firstTrigOk = s2.zones['2'].hand.length === 1 && s2.zones['2'].deck.length === 3;
+      await op(rm.room, t2, '', [{ op: 'move', ids: [idFaceUp], zone: 'field', slot: 'G' }]);
+      s2 = await op(rm.room, t2, '', [{ op: 'move', ids: [idFaceUp], zone: 'trash' }]);
+      const secondBlockedOk = s2.zones['2'].hand.length === 1 && s2.zones['2'].deck.length === 3
+        && logsOf(s2).filter(m => /诱発结算：P2「ペナルティ」（CH-4828）/.test(m)).length === 1;
+
+      chk('TR-02', '诱発守门：需选卡弃牌降级提示 / 盖伏离场不触发 / 同回合 1 次上限 / 拒绝主动调用',
+        'CH-2011 降级不弃手牌；盖伏 CH-4828 离场不抽牌不写诱発日志；同一实例同回合二次离场只触发 1 次；ability 拒用',
+        `abRejected=${abRejected}；degradeOk=${degradeOk}；faceDownIgnored=${faceDownIgnored}；once=${firstTrigOk && secondBlockedOk}`,
+        abRejected && degradeOk && faceDownIgnored && firstTrigOk && secondBlockedOk,
+        'AGENTS §0（手选目标降级不猜）+ 规则 1977-1979（诱発上限 1 回合 1 次）+ 盖伏卡不泄露印刷能力');
+    }
+
+    // ── TR-03：战斗结束时机（ボーナス / デッキ・ボーナス + 互换/不防御不触发 + 降级）──
+    {
+      // ① CH-5139(AP4/DP4, ボーナス 弃对方2) vs CH-1800(AP3/DP1, ペナルティ 弃己方1)
+      const mkBattle = async (p1Cards, p2Cards, p1Open = 2, p2Open = 2) => {
+        const rm = await mkRoom('tr-battle');
+        const jn = await srvPost('join', { room: rm.room, player: 'P2' });
+        const t2 = jn.json.token;
+        await op(rm.room, rm.token, '', [{ op: 'init', open: p1Open, cards: p1Cards }]);
+        await op(rm.room, t2, '', [{ op: 'init', open: p2Open, cards: p2Cards }]);
+        await op(rm.room, rm.token, '', [{ op: 'janken', choice: 1 }]);
+        await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]);
+        let s = await state(rm.room, rm.token, '', 0);
+        const tp = s.turn.tp;
+        const tpTok = (tp === '1' ? rm.token : t2);
+        const foeTok = (tp === '1' ? t2 : rm.token);
+        const foeSeat = (tp === '1' ? '2' : '1');
+        await op(rm.room, tpTok, '', [{ op: 'phaseNext' }]);
+        return { room: rm.room, tok1: rm.token, tok2: t2, tp, foeSeat, tpTok, foeTok };
+      };
+      const finishBattle = async (b) => {
+        let s = await state(b.room, b.tok1, '', 0);
+        for (let k = 0; k < 4 && s.battle; k++) {
+          const curTok = (s.battle.pri === '1' ? b.tok1 : b.tok2);
+          const act = (s.battle.ph === 'result') ? { op: 'battleResolve' } : { op: 'battlePass' };
+          s = await op(b.room, curTok, '', [act]);
+        }
+        return s;
+      };
+
+      const b1 = await mkBattle(Array(6).fill('CH-5139'), Array(8).fill('CH-1800'));
+      let s = await state(b1.room, b1.tpTok, '', 0);
+      const atk1 = s.zones[b1.tp].hand[0].i;
+      const def1 = s.zones[b1.foeSeat].hand[0].i;
+      await op(b1.room, b1.tpTok, '', [{ op: 'move', ids: [atk1], zone: 'field', slot: 'G' }]);
+      await op(b1.room, b1.foeTok, '', [{ op: 'move', ids: [def1], zone: 'field', slot: 'J' }]);
+      await op(b1.room, b1.tpTok, '', [{ op: 'attack', ids: [atk1] }]);
+      await op(b1.room, b1.foeTok, '', [{ op: 'defend', ids: [def1] }]);
+      s = await state(b1.room, b1.tpTok, '', 0);
+      const deckMid = s.zones[b1.foeSeat].deck.length; // 6（战斗中绝不能提前结算）
+      s = await finishBattle(b1);
+      const bonusWinOk = s.battle === null && deckMid === 6
+        && s.zones[b1.foeSeat].deck.length === 3
+        && s.zones[b1.foeSeat].trash.length === 4
+        && logsOf(s).some(m => /诱発结算：P1「ボーナス」（CH-5139）：对方牌库破弃 2 张/.test(m))
+        && logsOf(s).some(m => /诱発结算：P2「ペナルティ」（CH-1800）：己方牌库破弃 1 张/.test(m));
+
+      // ② CH-4052Z(AP3/DP3, デッキ・ボーナス 弃对方1)@H vs CH-4828(AP3/DP2, ペナルティ 抽1)@K
+      const b2 = await mkBattle(Array(6).fill('CH-4052Z'), Array(6).fill('CH-4828'));
+      s = await state(b2.room, b2.tpTok, '', 0);
+      const atk2 = s.zones[b2.tp].hand[0].i;
+      const def2 = s.zones[b2.foeSeat].hand[0].i;
+      await op(b2.room, b2.tpTok, '', [{ op: 'move', ids: [atk2], zone: 'field', slot: 'H' }]);
+      await op(b2.room, b2.foeTok, '', [{ op: 'move', ids: [def2], zone: 'field', slot: 'K' }]);
+      await op(b2.room, b2.tpTok, '', [{ op: 'attack', ids: [atk2] }]);
+      await op(b2.room, b2.foeTok, '', [{ op: 'defend', ids: [def2] }]);
+      s = await finishBattle(b2);
+      // P2 原本 deck=4，ペナルティ 抽 1（hand 1→2, deck 4→3）+ P1 デッキ・ボーナス 弃 1（deck 3→2）
+      const deckBonusOk = s.zones[b2.foeSeat].hand.length === 2
+        && s.zones[b2.foeSeat].deck.length === 2
+        && logsOf(s).some(m => /诱発结算：P1「デッキ・ボーナス」（CH-4052Z）：对方牌库破弃 1 张/.test(m));
+
+      // ③ CH-1010A(AP4/DP3, デッキ・ボーナス 含 ことができる) 胜 CH-1800 → 降级不弃对手牌
+      const b3 = await mkBattle(Array(6).fill('CH-1010A'), Array(8).fill('CH-1800'));
+      s = await state(b3.room, b3.tpTok, '', 0);
+      const atk3 = s.zones[b3.tp].hand[0].i;
+      const def3 = s.zones[b3.foeSeat].hand[0].i;
+      await op(b3.room, b3.tpTok, '', [{ op: 'move', ids: [atk3], zone: 'field', slot: 'G' }]);
+      await op(b3.room, b3.foeTok, '', [{ op: 'move', ids: [def3], zone: 'field', slot: 'J' }]);
+      await op(b3.room, b3.tpTok, '', [{ op: 'attack', ids: [atk3] }]);
+      await op(b3.room, b3.foeTok, '', [{ op: 'defend', ids: [def3] }]);
+      s = await finishBattle(b3);
+      const choiceDegradeOk = s.zones[b3.foeSeat].deck.length === 5 // 仅 CH-1800 自弃 1，CH-1010A 不弃
+        && logsOf(s).some(m => /诱発结算：P1「デッキ・ボーナス」（CH-1010A）：需手动处理/.test(m));
+
+      // ④ 双方互换ダウン时（CH-4052Z AP3/DP3 vs CH-1342 AP4/DP0 → 攻方/守方均ダウン）不触发 デッキ・ボーナス
+      const b4 = await mkBattle(Array(6).fill('CH-4052Z'), Array(6).fill('CH-1342'));
+      s = await state(b4.room, b4.tpTok, '', 0);
+      const atk4 = s.zones[b4.tp].hand[0].i;
+      const def4 = s.zones[b4.foeSeat].hand[0].i;
+      await op(b4.room, b4.tpTok, '', [{ op: 'move', ids: [atk4], zone: 'field', slot: 'H' }]);
+      await op(b4.room, b4.foeTok, '', [{ op: 'move', ids: [def4], zone: 'field', slot: 'K' }]);
+      await op(b4.room, b4.tpTok, '', [{ op: 'attack', ids: [atk4] }]);
+      await op(b4.room, b4.foeTok, '', [{ op: 'defend', ids: [def4] }]);
+      s = await finishBattle(b4);
+      const mutualNoBonus = s.zones[b4.foeSeat].deck.length === 4
+        && !logsOf(s).some(m => /デッキ・ボーナス/.test(m));
+
+      // ⑤ 不指定防御者（d=0）时仅造成 DMG(4)，不触发 ボーナス(弃2)
+      const b5 = await mkBattle(Array(6).fill('CH-5139'), Array(8).fill('CH-0001'));
+      s = await state(b5.room, b5.tpTok, '', 0);
+      const atk5 = s.zones[b5.tp].hand[0].i;
+      await op(b5.room, b5.tpTok, '', [{ op: 'move', ids: [atk5], zone: 'field', slot: 'G' }]);
+      await op(b5.room, b5.tpTok, '', [{ op: 'attack', ids: [atk5] }]);
+      await op(b5.room, b5.foeTok, '', [{ op: 'defend', ids: [] }]);
+      s = await finishBattle(b5);
+      const unblockedNoBonus = s.zones[b5.foeSeat].deck.length === 2 // 6 - 4 = 2（无 +2）
+        && !logsOf(s).some(m => /ボーナス/.test(m));
+
+      chk('TR-03', '战斗结束 ボーナス / デッキ・ボーナス：存活胜出才触发、choice 降级、互换与无防御不触发',
+        'CH-5139 胜出弃对方 2 + 守方 CH-1800 自弃 1；CH-4052Z 胜出弃对方 1 + 守方 CH-4828 抽 1；'
+        + 'CH-1010A choice 降级不弃；互换双方ダウン与无防御者均不触发 ボーナス/デッキ・ボーナス',
+        `bonusWinOk=${bonusWinOk}；deckBonusOk=${deckBonusOk}；choiceDegradeOk=${choiceDegradeOk}；mutualNoBonus=${mutualNoBonus}；unblockedNoBonus=${unblockedNoBonus}`,
+        bonusWinOk && deckBonusOk && choiceDegradeOk && mutualNoBonus && unblockedNoBonus,
+        '规则 2205-2210「このキャラが参加し、このキャラがダウンせず、対戦キャラがダウンしたバトル終了時」'
+        + ' + 规则 1909/2201（战斗中登记、battleResolve 清空 battle 后解决）');
+    }
+
+    // ── TR-04：sanitize 不泄露 triggers/triggerState + undo 原子回滚 ──
+    {
+      const rm = await mkRoom('tr-san-undo');
+      const jn = await srvPost('join', { room: rm.room, player: 'P2' });
+      const t2 = jn.json.token;
+      await op(rm.room, rm.token, '', [{ op: 'init', open: 2, cards: Array(6).fill('CH-1800') }]);
+      await op(rm.room, t2, '', [{ op: 'init', open: 2, cards: Array(6).fill('CH-0001') }]);
+      let s = await state(rm.room, rm.token, '', 0);
+      const id18 = s.zones['1'].hand[0].i;
+      await op(rm.room, rm.token, '', [{ op: 'move', ids: [id18], zone: 'field', slot: 'G' }]);
+
+      // 触发 CH-1800 ペナルティ（deck 4→3, trash 0→2）
+      s = await op(rm.room, rm.token, '', [{ op: 'move', ids: [id18], zone: 'trash' }]);
+      const afterLeave = s.zones['1'].deck.length === 3 && s.zones['1'].trash.length === 2;
+
+      // sanitize：双方及观战均不得看到 triggers / triggerState
+      const sOpp = await state(rm.room, t2, '', 0);
+      const sSpec = await state(rm.room, 'spectator-x', '', 0);
+      const hiddenOk = [s, sOpp, sSpec].every(v =>
+        !Object.prototype.hasOwnProperty.call(v, 'triggers')
+        && !Object.prototype.hasOwnProperty.call(v, 'triggerState'));
+
+      // undo：不仅恢复卡组/墓地，还必须回滚 triggerState.once，再离场仍能触发
+      const sUndo = await op(rm.room, rm.token, '', [{ op: 'undo' }]);
+      const undoRestored = sUndo.zones['1'].deck.length === 4 && sUndo.zones['1'].trash.length === 0
+        && sUndo.zones['1'].field.some(c => c.i === id18);
+      const sRedo = await op(rm.room, rm.token, '', [{ op: 'move', ids: [id18], zone: 'trash' }]);
+      const retriggeredOk = sRedo.zones['1'].deck.length === 3 && sRedo.zones['1'].trash.length === 2;
+
+      chk('TR-04', 'sanitize 不泄露 triggers/triggerState；undo 原子回滚队列与 1 回合 1 次计数',
+        '双方及观战 state 顶层均不含 triggers/triggerState；undo 恢复 deck=4/trash=0 且再离场仍能再次触发',
+        `afterLeave=${afterLeave}；hiddenOk=${hiddenOk}；undoRestored=${undoRestored}；retriggeredOk=${retriggeredOk}`,
+        afterLeave && hiddenOk && undoRestored && retriggeredOk,
+        '未解决诱発队列与内部计数属服务端内部状态（同 reserve/wakeup）；hist 快照必须带 tr/ts 否则撤销后被 once 永久锁死');
+    }
+
+    // ── TR-05 & TR-06：用 php stdin 直测 api.php 纯函数（OVERTURE 登场/ダウン/宣言失败 3 组能力 + 防无限递归）──
+    {
+      const apiPath = path.join(ROOT, 'server', 'api.php');
+      const apiPrefix = fs.readFileSync(apiPath, 'utf8')
+        .split('/* ---------- actions ---------- */')[0]
+        .replace(/__DIR__/g, JSON.stringify(path.dirname(apiPath)));
+
+      const phpCode = apiPrefix + `
+$mk = function() {
+    $r = newRoom('TR', '');
+    $r['players'] = ['1' => 'P1', '2' => 'P2'];
+    $r['first'] = '1';
+    $r['turn'] = ['no' => 1, 'tp' => '1', 'phase' => 'main', 'drawn' => false];
+    for ($k = 0; $k < 6; $k++) {
+        $r['zones']['1']['deck'][] = mkcard($r, 'CH-0001');
+        $r['zones']['2']['deck'][] = mkcard($r, 'CH-0001');
+    }
+    return $r;
+};
+
+// 1) リカバリー：同数不触发，严格少于才触发抽 1
+$r1 = $mk();
+$eRec = triggerCardEntriesFromText("リカバリー\\n自分のデッキから１枚ドローする。");
+$a1 = mkcard($r1, 'CH-9001', true); $a1['slot'] = 'G'; $a1['layer'] = 'char';
+$b1 = mkcard($r1, 'CH-9002', true); $b1['slot'] = 'G'; $b1['layer'] = 'char';
+$r1['zones']['1']['field'][] = $a1;
+$r1['zones']['2']['field'][] = $b1;
+$regEq = triggerOnEnter($r1, '1', $a1, 'immediate', $eRec);
+triggerResolveAll($r1, '1', 'immediate');
+$handAfterEq = count($r1['zones']['1']['hand']);
+$b2 = mkcard($r1, 'CH-9003', true); $b2['slot'] = 'H'; $b2['layer'] = 'char';
+$r1['zones']['2']['field'][] = $b2; // 2P=2, 1P=1
+$regLess = triggerOnEnter($r1, '1', $a1, 'immediate', $eRec);
+triggerResolveAll($r1, '1', 'immediate');
+$handAfterLess = count($r1['zones']['1']['hand']);
+
+// 2) ターンリカバリー：no=1(先攻)不触发；no=2,tp=2(后攻1回合)触发并封锁同回合 リカバリー
+$r2 = $mk();
+$eTRec = triggerCardEntriesFromText("ターンリカバリー\\n相手のデッキを２枚破棄する。");
+$c2 = mkcard($r2, 'CH-9004', true); $c2['slot'] = 'G'; $c2['layer'] = 'char';
+$r2['zones']['2']['field'][] = $c2;
+$trTurn1 = triggerOnEnter($r2, '2', $c2, 'immediate', $eTRec);
+$r2['turn'] = ['no' => 2, 'tp' => '2', 'phase' => 'main', 'drawn' => false];
+$trTurn2 = triggerOnEnter($r2, '2', $c2, 'immediate', $eTRec);
+triggerResolveAll($r2, '2', 'immediate');
+$p1DeckAfterTR = count($r2['zones']['1']['deck']);
+// 同回合 2P 再登场 リカバリー（即使 2P 1 < 1P 2）也必须被 ターンリカバリー 封锁
+$r2['zones']['1']['field'][] = $b1; $r2['zones']['1']['field'][] = $b2;
+$c2b = mkcard($r2, 'CH-9005', true); $c2b['slot'] = 'H'; $c2b['layer'] = 'char';
+$r2['zones']['2']['field'][] = $c2b;
+$recBlocked = triggerOnEnter($r2, '2', $c2b, 'immediate', $eRec);
+
+// 3) チャージ：登记并降级提示，不自动弃牌库
+$r3 = $mk();
+$eChg = triggerCardEntriesFromText("チャージ2");
+$c3 = mkcard($r3, 'CH-9006', true); $c3['slot'] = 'G'; $c3['layer'] = 'char';
+$r3['zones']['1']['field'][] = $c3;
+$chgReg = triggerOnEnter($r3, '1', $c3, 'immediate', $eChg);
+triggerResolveAll($r3, '1', 'immediate');
+$chgDeck = count($r3['zones']['1']['deck']);
+$chgLog = end($r3['log'])['m'] ?? '';
+
+// 4) ガッツ：battleResolve 里 downResolve 延后到清空 battle 后才解决，提示代偿
+$r4 = $mk();
+$eGut = triggerCardEntriesFromText("ガッツ\\n[雪]");
+$atk4 = mkcard($r4, 'CH-4620', true); $atk4['slot'] = 'G'; $atk4['layer'] = 'char'; // AP7/DP3
+$def4 = mkcard($r4, 'CH-9007', true); $def4['slot'] = 'J'; $def4['layer'] = 'char';
+$r4['zones']['1']['field'][] = $atk4;
+$r4['zones']['2']['field'][] = $def4;
+$r4['battle'] = ['a' => $atk4['i'], 'd' => $def4['i'], 'seat' => '1', 'ph' => 'result', 'pri' => '1'];
+downMark($r4, '2', $def4['i']);
+$gutsState = downResolve($r4, '2', $def4['i'], null, null, function(&$rr, $s, $i, $c) use ($eGut) {
+    triggerOnDown($rr, $s, $i, $c, 'battle_end', $eGut);
+});
+$queuedBeforeBattleEnd = count($r4['triggers']);
+$r4['battle'] = null;
+triggerResolveAll($r4, '1', 'all');
+$gutsLog = end($r4['log'])['m'] ?? '';
+
+// 5) プリンシパル：chainSendCard 格满破弃触发 decl_fail
+$r5 = $mk();
+$ePri = triggerCardEntriesFromText("プリンシパル");
+$occ5 = mkcard($r5, 'CH-0001', true); $occ5['slot'] = 'G'; $occ5['layer'] = 'char';
+$r5['zones']['1']['field'][] = $occ5;
+$cand5 = mkcard($r5, 'CH-9008', true); $cand5['dq'] = 1;
+$r5['zones']['1']['decl'][] = $cand5;
+$item5 = ['seq' => 1, 'seat' => '1', 'i' => $cand5['i'], 'card' => 'CH-9008', 'layer' => 'char', 'dst' => ['zone' => 'field', 'slot' => 'G']];
+chainSendCard($r5, '1', $item5, [$item5]); // G 已有角色 → 破弃进墓
+// 因为 CH-9008 不在 cards.json，再直测 triggerOnDeclFail + resolve
+$priReg = triggerOnDeclFail($r5, '1', $cand5, 'immediate', $ePri);
+triggerResolveAll($r5, '1', 'immediate');
+$priLog = end($r5['log'])['m'] ?? '';
+
+// 6) 自触发循环上限保护：塞入 40 条即时诱発，应只执行 TRIGGER_RESOLVE_MAX(32) 条并截断剩余
+$r6 = $mk();
+for ($q = 0; $q < 40; $q++) {
+    $cq = mkcard($r6, 'CH-99' . str_pad((string)$q, 2, '0', STR_PAD_LEFT), true);
+    triggerRegister($r6, 'leave', 'ペナルティ', '1', $cq, 0, '自分のデッキから１枚ドローする。', 'immediate');
+}
+$done6 = triggerResolveAll($r6, '1', 'immediate');
+$left6 = count($r6['triggers']);
+$capLog = end($r6['log'])['m'] ?? '';
+
+echo json_encode([
+    'recEq' => $regEq, 'handEq' => $handAfterEq, 'recLess' => $regLess, 'handLess' => $handAfterLess,
+    'trTurn1' => $trTurn1, 'trTurn2' => $trTurn2, 'p1DeckTR' => $p1DeckAfterTR, 'recBlocked' => $recBlocked,
+    'chgReg' => $chgReg, 'chgDeck' => $chgDeck, 'chgLog' => $chgLog,
+    'gutsState' => $gutsState, 'queuedBeforeBattleEnd' => $queuedBeforeBattleEnd, 'queuedAfter' => count($r4['triggers']), 'gutsLog' => $gutsLog,
+    'priReg' => $priReg, 'priLog' => $priLog,
+    'done6' => $done6, 'left6' => $left6, 'capLog' => $capLog,
+], JSON_UNESCAPED_UNICODE);
+`;
+      const cli = spawnSync('php', [], { input: phpCode, encoding: 'utf8' });
+      let j = null;
+      try { j = JSON.parse(cli.stdout || '{}'); } catch (e) { }
+
+      const recOk = j && j.recEq === 0 && j.handEq === 0 && j.recLess === 1 && j.handLess === 1;
+      const tRecOk = j && j.trTurn1 === 0 && j.trTurn2 === 1 && j.p1DeckTR === 4 && j.recBlocked === 0;
+      const chgOk = j && j.chgReg === 1 && j.chgDeck === 6 && /至多 2 张/.test(j.chgLog || '');
+      chk('TR-05', '登场时机（OVERTURE 能力）：リカバリー 严格少于才触发 / ターンリカバリー 后攻首回合与同回合封锁 / チャージ 降级',
+        'リカバリー 同数不触发、少于时抽 1；ターンリカバリー 先攻不触发、后攻第 1 回合弃对方 2 并封锁同回合 リカバリー；チャージ 提示至多 2 张且不动牌库',
+        `stdout=${cli.stdout}`,
+        cli.status === 0 && recOk && tRecOk && chgOk,
+        '规则 2155-2169（リカバリー 含自身且同数无效；ターンリカバリー 限后攻 1 回合且封锁同回合 リカバリー）+ 规则 2218（チャージ 可选降级）');
+
+      const gutsOk = j && j.gutsState === 'trashed' && j.queuedBeforeBattleEnd === 1 && j.queuedAfter === 0
+        && /\[雪\]/.test(j.gutsLog || '') && /无偿登场/.test(j.gutsLog || '');
+      const priOk = j && j.priReg === 1 && /因对方效果而失败/.test(j.priLog || '');
+      const capOk = j && j.done6 === 32 && j.left6 === 0 && /单次上限/.test(j.capLog || '');
+      chk('TR-06', 'ダウン(ガッツ两阶段) + 宣言失败(プリンシパル) + 自触发队列上限保护(32)',
+        'ガッツ 在 downResolve 后仅入队(1)、清 battle 后解决(0)并提示代偿 [雪]；プリンシパル 提示对方效果失败横置；40 条排队于 32 步安全截断',
+        `gutsOk=${gutsOk}；priOk=${priOk}；capOk=${capOk}；stdout=${cli.stdout}`,
+        cli.status === 0 && gutsOk && priOk && capOk,
+        '规则 1909/2201（ガッツ 角色进墓后才于战后解决）、规则 2228（プリンシパル 保守提示）、迭代循环+TRIGGER_RESOLVE_MAX 防无限递归');
+    }
   }
 
   /* ---------- 汇总 ---------- */
