@@ -35,7 +35,7 @@ require_once __DIR__ . '/json.php';
 // v2.4（docs/17 §3.1）：第 8 区「宣言区」decl。**必须进 ZONES，不许像 TAPPED 那样外挂** ——
 // newZones() / sanitize() / move 的搜卡循环都是 foreach (ZONES)，加进来即自动覆盖三处；
 // 外挂就得在 8 个遍历点各补一次，漏一处就是静默失效（v0.9 的老账，docs/16 §8）。
-const ZONES = ['deck', 'hand', 'trash', 'exile', 'field', 'decl'];
+const ZONES = ['deck', 'hand', 'trash', 'exile', 'field', 'decl', 'shield'];
 // 私密区：对非本人一律隐藏卡号，与 f 无关（draw 后手牌 f=true，但对手仍不可见）
 // decl 不在此列：宣言区是**公开区**（双方都要能看见对面对应了什么），
 // 幻影只是「本体在场/在墓」的视觉锚点，本身不含任何隐藏信息。
@@ -349,6 +349,84 @@ function cardStat(string $cid, string $key): ?int {
     $v = $c[$key] ?? null;
     if ($v === null || !is_numeric($v)) return null;
     return (int)$v;
+}
+
+/* ---------- シールド（规则 0450 / 2329-2404） ----------
+   它不是「额外血条」，而是**战斗伤害的替代破弃源**。规则 2337-2340：
+
+     破棄するとき、この破棄がバトルによるダメージの場合、デッキの持ち主は
+     自分のシールド置き場のカード１枚を破棄することができます。
+     破棄した場合、２の手順（= 把指定卡进墓地）は行われません。
+     この場合もデッキに１枚ダメージを受けた(破棄した)扱いになります。
+
+   三条要点，实现时一条都不能省：
+     ① **只有「バトルによるダメージ」可以拿シールド 顶** —— 效果造成的破弃不行；
+     ② 是**可选**的（「ことができます」），所以必须由玩家决定，不能自动顶；
+     ③ 顶掉之后**仍算受到 1 点伤害** —— 不能因为没破弃牌库就当「没受伤」。
+
+   另：シールド区开局就存在（规则 87「ゲーム開始時、１人のプレイヤーは１つのシールド（置き場）を得ます」），
+   初始为空；卡进去之后**公开且有序**（0450 ○公開 / ○順序）。
+   本项目把「顺序」按数组顺序表达，但 845 明说「順番の情報を参照するカードはありません」，
+   所以不实现「按位置操作」的接口，只做「放一张 / 弃一张」。 */
+
+// シールド＋１（规则 2389-2395）：把一张卡**放进シールド区**。
+// 规则 2391 说默认位置「一番上」，2394 的手顺却说「シールドの一番下に移動します」——两句冲突。
+// 按 AGENTS §5 的考古纪律「不一致时以 ○定义节为准」：2394 属于手顺正文，且 845 明说顺序不被任何卡参照，
+// 所以采用「追加到末尾（= 一番下）」，语义上等价且不会让玩家以为可以从顶/底检索。
+function shieldPush(array &$r, string $seat, array $card): void {
+    unset($card['slot'], $card['layer'], $card['host'], $card['fromSlot'], $card['x'], $card['y']);
+    $card['f'] = true;   // シールド公开（0450 ○公開），不需要藏牌背
+    $card['r'] = 0;
+    if (!isset($r['zones'][$seat]['shield']) || !is_array($r['zones'][$seat]['shield'])) $r['zones'][$seat]['shield'] = [];
+    $r['zones'][$seat]['shield'][] = $card;
+}
+
+// 从シールド区取一张（弃置时用）。返回 null = 该座位シールド为空。
+// 取的是**末尾**（与 shieldPush 的追加方向对应），但 845 说顺序不被参照，取哪张对规则无影响。
+function shieldPop(array &$r, string $seat): ?array {
+    $z = $r['zones'][$seat]['shield'] ?? null;
+    if (!is_array($z) || !$z) return null;
+    $card = array_pop($r['zones'][$seat]['shield']);
+    return is_array($card) ? $card : null;
+}
+
+// シールド区张数（公开信息，前端要显示）。
+function shieldCount(array $r, string $seat): int {
+    $z = $r['zones'][$seat]['shield'] ?? null;
+    return is_array($z) ? count($z) : 0;
+}
+
+/**
+ * 战斗伤害的破弃：**优先让玩家决定用不用シールド 顶**。
+ *
+ * 规则 2337-2340：伤害破弃是「可以」用シールド 代替的（可选），
+ * 所以这里不自动顶 —— 返回需要玩家决定的状态，由 UI 询问。
+ * 传 $useShield=true 时才真的顶掉一张（仍返回「算 1 点伤害」的语义）。
+ *
+ * 返回值：
+ *   ['done'=>true,  'via'=>'shield', 'left'=>N]  用シールド 顶了，牌库未破弃，仍算 1 点伤害
+ *   ['done'=>true,  'via'=>'deck']               直接破弃了牌库顶
+ *   ['ask' =>true,  'left'=>N]                   シールド 非空且玩家还没表态 → 调用方去问
+ *   ['done'=>false, 'reason'=>...]               无法处理（牌库空等）
+ */
+function damageDiscard(array &$r, string $seat, bool $useShield = false): array {
+    $sc = shieldCount($r, $seat);
+    if (!$useShield && $sc > 0) {
+        // 有シールド 就**必须先问**，不能默认走牌库：默认走牌库等于替玩家放弃了权利。
+        return ['ask' => true, 'left' => $sc];
+    }
+    if ($useShield) {
+        $gone = shieldPop($r, $seat);
+        if ($gone !== null) {
+            // 2339「破棄した場合、２の手順は行われません」→ 牌库不动
+            // 2340「この場合もデッキに１枚ダメージを受けた(破棄した)扱いになります」→ 仍算 1 点
+            return ['done' => true, 'via' => 'shield', 'left' => shieldCount($r, $seat), 'card' => $gone];
+        }
+    }
+    $deck = $r['zones'][$seat]['deck'] ?? null;
+    if (!is_array($deck) || !$deck) return ['done' => false, 'reason' => '卡组已空，无法再承受伤害'];
+    $card = array_shift($r['zones'][$seat]['deck']);
+    return ['done' => true, 'via' => 'deck', 'card' => $card];
 }
 function sanitize(array $r, string $seat): array {
     $out = $r;
@@ -1817,6 +1895,89 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     $movedN++;
                 }
                 if ($movedN) addLog($r, $seat, '移动 ' . $movedN . " 张 → " . ($dstSeat === $seat ? '' : "P$dstSeat ") . $dst);
+                break;
+            }
+            case 'shieldAdd': {
+                // シールド＋１（规则 2389-2395）：把**自己墓地**里的一张卡放进自己的シールド区。
+                // 只认自己墓地（规则 2391 指定无い时默认「处理者的墓地」）——
+                // 允许拿对手墓地的卡等于开了跨座位写入口，比功能缺失严重得多。
+                // 卡进シールド 后是公开的（0450 ○公開），shieldPush 里强制 f=true。
+                $ids = $op['ids'] ?? [];
+                if (!is_array($ids) || !$ids) break;
+                $n = 0;
+                foreach ($ids as $one) {
+                    if (!is_scalar($one)) continue;
+                    $cid = (int)$one;
+                    if ($cid <= 0) continue;
+                    $card = removeCard($r, $seat, 'trash', $cid);
+                    if (!$card) continue;          // 不在自己墓地：静默跳过（与 stack / move 同口径）
+                    shieldPush($r, $seat, $card);
+                    $n++;
+                }
+                if ($n) addLog($r, $seat, 'シールド＋' . $n . '（墓地 → シールド区，公开）');
+                break;
+            }
+            case 'damage': {
+                /* 战斗伤害结算（规则 2337-2340 的シールド 分支 + 1874 的 DMG 取值）。
+                   为什么做成**独立 op** 而不是埋进尚未实现的战斗流程：
+                     ① 战斗状态机还没做，但「受到 N 点伤害」这件事本身是能一眼定死的；
+                     ② 玩家现在就能手动把战斗结果打进来（本项目 v4.0「默认自动结算 + 可退回手动」的边界）；
+                     ③ 将来战斗系统落地时直接复用，不必重写一份伤害逻辑。
+                   参数：
+                     ids  —— 可选。给卡号则按卡面 dmg 结算（= 攻击角色打出的伤害）；
+                             不给则用 op['n'] 指定点数（玩家手动输入）。
+                     via  —— 'shield' = 用シールド 顶掉这一次（规则 2338「破棄することができます」是可选）。
+                     times—— 可选，重复次数（规则 2343「Ｘ枚破棄」的循环），上限 20 防手滑。
+                   处置（规则 2340）：用シールド 顶掉后**仍算受到 1 点伤害**，只是牌库不破弃。
+                */
+                $times = max(1, min(20, (int)($op['times'] ?? 1)));
+                $useShield = sstr($op['via'] ?? '') === 'shield';
+                // 伤害点数：优先按卡号取 dmg；没有卡号就看 op['n']；两者都没有 → 不猜，直接退出
+                $n = 0;
+                $ids = $op['ids'] ?? [];
+                if (is_array($ids) && $ids && is_scalar($ids[0])) {
+                    $d = cardDmg(sstr($ids[0]));
+                    if ($d === null) { addLog($r, $seat, '伤害结算失败：卡 ' . sstr($ids[0]) . ' 没有 DMG 数据'); break; }
+                    $n = $d;
+                } else {
+                    $n = (int)($op['n'] ?? 0);
+                }
+                if ($n <= 0) break;                    // 规则 1880：判定为 0 点时伤害处理不发生
+                // 只允许对自己结算伤害（替对手结算 = 跨座位写入口）
+                $total = $n * $times;
+                $used = 0; $viaDeck = 0; $viaShield = 0; $stopped = '';
+                for ($k = 0; $k < $total; $k++) {
+                    $res = damageDiscard($r, $seat, $useShield);
+                    if (!empty($res['ask'])) {
+                        // 有シールド 但玩家没表态 → 停下来问，不替玩家放弃权利（规则 2338 是「可以」）
+                        $stopped = '还有 ' . $res['left'] . ' 张シールド：可以选择用它顶掉这次伤害';
+                        break;
+                    }
+                    if (empty($res['done'])) { $stopped = (string)($res['reason'] ?? '无法继续'); break; }
+                    $used++;
+                    if (($res['via'] ?? '') === 'shield') {
+                        $viaShield++;
+                        // 规则 2339：顶掉后不破弃牌库 → 卡进墓地的是シールド 那张
+                        if (isset($res['card']) && is_array($res['card'])) {
+                            $gone = $res['card'];
+                            $gone['f'] = true;
+                            $r['zones'][$seat]['trash'][] = $gone;
+                        }
+                    } else {
+                        $viaDeck++;
+                        if (isset($res['card']) && is_array($res['card'])) {
+                            $gone = $res['card'];
+                            $gone['f'] = true;                 // 墓地公开
+                            $r['zones'][$seat]['trash'][] = $gone;
+                        }
+                    }
+                }
+                if ($used > 0) {
+                    // 文案只说「是什么」，不写规则行号（AGENTS §4）
+                    addLog($r, $seat, '受到伤害 ' . $used . ' 点：牌库破弃 ' . $viaDeck . ' 张'
+                        . ($viaShield > 0 ? '，シールド 代受 ' . $viaShield . ' 张（牌库未减，仍算受伤）' : ''));
+                }
+                if ($stopped !== '') $secret['warn'][] = ['op' => 'damage', 'ids' => [], 'msg' => $stopped];
                 break;
             }
             case 'shuffle': {

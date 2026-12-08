@@ -1019,10 +1019,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     // v2.4 宣言区
     'declAdd', 'declCost', 'declPay', 'declClear',
     // v4.0 自动结算链（docs/28 §3.2）：与上面四个 decl op **并列**，不是替换
-    'declare', 'payCost', 'pass', 'respond', 'resolve'];
+    'declare', 'payCost', 'pass', 'respond', 'resolve',
+    // v4.0 第四期：シールド区 + 战斗伤害（规则 0450 / 2329-2404 / 1874）
+    'shieldAdd', 'damage'];
   const missing = expectOps.filter(o => !opCases.includes(o));
   const extra = opCases.filter(o => !expectOps.includes(o));
-  chk('B-42', 'op 全集清点（docs/03 称 34 个 op）', '34 个 case 全部可用，且无清单外的多余 case',
+  chk('B-42', 'op 全集清点（docs/03 称 36 个 op）', '36 个 case 全部可用，且无清单外的多余 case',
     `实测 ${opCases.length} 个：[${opCases.join(',')}]；缺失=[${missing.join(',')}]；清单外=[${extra.join(',')}]`,
     missing.length === 0 && extra.length === 0 && opCases.length === expectOps.length,
     '清单与 server/api.php 的 applyOps switch 双向对齐（缺=代码少实现，多=文档漏登记）；'
@@ -2424,7 +2426,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     fs.writeFileSync(oldFile, JSON.stringify(old), 'utf8');
     const migrated = await srvPostText('op', { room: rmOld.room, token: rmOld.token, pass: '', ops: [{ op: 'see', n: 1, from: 'top' }] });
     const disk = JSON.parse(fs.readFileSync(oldFile, 'utf8'));
-    const legal = ['deck', 'hand', 'trash', 'exile', 'field', 'tapped', 'decl'].sort();   // v2.4：decl 是第 7 区
+    // v2.4：decl 是第 7 区；v4.0 第四期：shield 是第 8 区（规则 0450）
+    const legal = ['deck', 'hand', 'trash', 'exile', 'field', 'tapped', 'decl', 'shield'].sort();
     const stateKeysOK = migrated.json && ['1', '2'].every(p => JSON.stringify(Object.keys(migrated.json.zones[p]).sort()) === JSON.stringify(legal));
     const diskNoSide = ['1', '2'].every(p => !Object.prototype.hasOwnProperty.call(disk.zones[p], 'side'))
       && Object.values(disk.hist || {}).flat().every(s => ['1', '2'].every(p => !Object.prototype.hasOwnProperty.call((s.z || {})[p] || {}, 'side')));
@@ -4591,6 +4594,82 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       + '空值传进 cards.json 后，战斗中「算不出伤害」不会报错，只会静默按缺数据处理 ——'
       + '这正是 AGENTS §5 第 1 条那类「不报错的死代码」。补丁表在 tools/merge_cards.py 的 PATCH，'
       + '只按卡图核对后填，不按同类卡推测');
+  }
+
+  /* ---------- S2 段：シールド区 + 战斗伤害（规则 0450 / 2329-2404 / 1874） ---------- */
+  {
+    const rm = await mkRoom('s2-shield');
+    const jn = await srvPost('join', { room: rm.room, player: 'P2' });
+    const t2 = jn.json.token;
+    const D = (s, z) => ((s.zones['1'] || {})[z] || []).length;
+    // 12 张：3 手牌 + 9 牌库（留足牌库给伤害测试）
+    await op(rm.room, rm.token, '', [{ op: 'init', open: 3, cards: [
+      'CH-0002', 'CH-0009', 'CH-0005', 'CH-0011', 'CH-0012', 'CH-0013',
+      'CH-0014', 'CH-0015', 'CH-0003', 'CH-0007', 'AR-0007', 'CH-0016'] }]);
+    let s = await state(rm.room, rm.token, '', 0);
+
+    // ① 新区存在且为空（规则 87：开局每人得到 1 个シールド置き場，初始为空）
+    const hasShield = Array.isArray(s.zones['1'].shield);
+    const shieldEmpty = hasShield && D(s, 'shield') === 0;
+
+    // ② 无シールド时受伤 → 直接破弃牌库（规则 1874：DMG 打牌库）
+    const d0 = D(s, 'deck'), t0 = D(s, 'trash');
+    await op(rm.room, rm.token, '', [{ op: 'damage', ids: ['CH-0002'] }]);   // CH-0002 dmg=3
+    s = await state(rm.room, rm.token, '', 0);
+    const deckAfterDmg = D(s, 'deck'), trashAfterDmg = D(s, 'trash');
+
+    // ③ shieldAdd：墓地 → シールド区，对对手公开（规则 0450 ○公開）
+    const tr = s.zones['1'].trash[0];
+    await op(rm.room, rm.token, '', [{ op: 'shieldAdd', ids: [tr.i] }]);
+    s = await state(rm.room, rm.token, '', 0);
+    const shieldN = D(s, 'shield');
+    const sOpp = await state(rm.room, t2, '', 0);
+    // 对手视角必须能读到**卡号**（不是 null）。用「非 null 且是字符串」判定，
+    // 不写死具体卡号：伤害那次进了 3 张墓，trash[0] 是哪张取决于牌库顺序，写死会假红。
+    const oppEnt = sOpp.zones['1'].shield[0] || {};
+    const oppSeesCard = typeof oppEnt.c === 'string' && oppEnt.c !== '';
+    const oppSeesId = oppEnt.i === tr.i;
+
+    // ④ 有シールド但玩家没表态 → **停下来问**，不替玩家放弃权利（规则 2338「ことができます」）
+    const ask = await op(rm.room, rm.token, '', [{ op: 'damage', n: 1 }]);
+    const askWarn = ((ask.secret || {}).warn || []);
+    s = await state(rm.room, rm.token, '', 0);
+    const deckAfterAsk = D(s, 'deck'), shieldAfterAsk = D(s, 'shield');
+
+    // ⑤ 明确 via:'shield' → 牌库不减、シールド -1、シールド那张进墓地（规则 2339/2340）
+    // ⚠️ 基准要用**④ 之后**的值：④ 虽然不改状态，但把 deck/trash 变量名占住了，
+    //    直接用 trashAfterDmg 当基准会漏掉 ③ shieldAdd 那一次「墓地 → シールド」的减少。
+    const trashBeforeSub = D(s, 'trash');
+    await op(rm.room, rm.token, '', [{ op: 'damage', n: 1, via: 'shield' }]);
+    s = await state(rm.room, rm.token, '', 0);
+    const deckAfterSub = D(s, 'deck'), shieldAfterSub = D(s, 'shield'), trashAfterSub = D(s, 'trash');
+    const subLog = ((s.log || []).slice(-1)[0] || {}).m || '';
+
+    chk('S2-01', 'シールド区存在（开局为空）+ 战斗伤害可用シールド代受（规则 0450 / 2337-2340 / 1874）',
+      '① zones.shield 存在且初始为空；② 无シールド时 damage ids=[CH-0002] → 牌库 -3（dmg=3）、墓地 +3；'
+      + '③ shieldAdd 把墓地卡移入シールド、对手视角**能看到卡号**（公开）；'
+      + '④ 有シールド时未表态 → 返回 warn「可以选择用它顶掉」且**牌库与シールド都不变**（不替玩家放弃权利）；'
+      + '⑤ via:"shield" → 牌库**不减**、シールド -1、墓地 +1（シールド那张进墓），日志写「仍算受伤」',
+      `新区=${hasShield} 初始空=${shieldEmpty}；`
+      + `无シールド受伤 deck ${d0}→${deckAfterDmg} trash +${trashAfterDmg - t0}；`
+      + `shieldAdd 后 shield=${shieldN} 对手可见卡号=${oppSeesCard} 可见id=${oppSeesId}；`
+      + `未表态 ask warn=${JSON.stringify(askWarn.map(x => x.msg))} deck ${deckAfterDmg}→${deckAfterAsk} shield ${shieldN}→${shieldAfterAsk}；`
+      + `via=shield deck ${deckAfterAsk}→${deckAfterSub} shield ${shieldAfterAsk}→${shieldAfterSub} trash +${trashAfterSub - trashAfterDmg}；日志=${subLog}`,
+      hasShield && shieldEmpty
+      && (deckAfterDmg === d0 - 3) && (trashAfterDmg === t0 + 3)
+      && shieldN === 1 && oppSeesCard && oppSeesId
+      && askWarn.length === 1 && /シールド/.test(String(askWarn[0].msg || ''))
+      && deckAfterAsk === deckAfterDmg && shieldAfterAsk === shieldN
+      && deckAfterSub === deckAfterAsk && shieldAfterSub === shieldAfterAsk - 1
+      && trashAfterSub === trashBeforeSub + 1
+      && /仍算受伤/.test(subLog),
+      '规则 2329-2340：シールド 是**战斗伤害的替代破弃源**，不是额外血条。'
+      + '① 2338「破棄するとき、この破棄がバトルによるダメージの場合、デッキの持ち主は自分のシールド置き場のカード１枚を'
+      + '破棄することができます」→「ことができます」= 可选，所以必须问玩家，**不能默认走牌库**（那等于替玩家放弃权利）；'
+      + '② 2339「破棄した場合、２の手順は行われません」→ 牌库不动；'
+      + '③ 2340「この場合もデッキに１枚ダメージを受けた扱いになります」→ 仍算受伤，日志必须写清；'
+      + '④ 1874「攻撃キャラのＤＭＧの値がデッキへのダメージ」→ 伤害点数按卡号取 cardDmg()；'
+      + '⑤ 0450 ○公開「シールドに置かれたカードは表向きで全てのプレイヤーに公開」→ 对手必须看得到卡号');
   }
 
   /* ---------- 汇总 ---------- */
