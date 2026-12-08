@@ -1041,10 +1041,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     // v4.0 第四期：シールド区 + 战斗伤害 + ダウン + 战斗状态机
     //   （规则 0450 / 2329-2404 / 1874 / 2654-2660 / 0850）
     // v4.0 第五期：统一的基本能力入口 + 予約（规则 1100 / docs/36 p10）
-    'shieldAdd', 'damage', 'down', 'attack', 'defend', 'battlePass', 'battleResolve', 'ability', 'reserve'];
+    'shieldAdd', 'damage', 'down', 'attack', 'defend', 'battlePass', 'battleResolve', 'ability', 'reserve',
+    // v4.0 第五期：回復（规则 2459-2471）—— 墓地 → 牌库最底。卡池 1059 张卡面提到「デッキの一番下」
+    'recover'];
   const missing = expectOps.filter(o => !opCases.includes(o));
   const extra = opCases.filter(o => !expectOps.includes(o));
-  chk('B-42', 'op 全集清点（docs/03 称 43 个 op）', '43 个 case 全部可用，且无清单外的多余 case',
+  chk('B-42', 'op 全集清点（docs/03 称 44 个 op）', '44 个 case 全部可用，且无清单外的多余 case',
     `实测 ${opCases.length} 个：[${opCases.join(',')}]；缺失=[${missing.join(',')}]；清单外=[${extra.join(',')}]`,
     missing.length === 0 && extra.length === 0 && opCases.length === expectOps.length,
     '清单与 server/api.php 的 applyOps switch 双向对齐（缺=代码少实现，多=文档漏登记）；'
@@ -5586,6 +5588,53 @@ echo json_encode([
         cli.status === 0 && gutsOk && priOk && capOk,
         '规则 1909/2201（ガッツ 角色进墓后才于战后解决）、规则 2228（プリンシパル 保守提示）、迭代循环+TRIGGER_RESOLVE_MAX 防无限递归');
     }
+  }
+
+  /* ---------- RC 段：回復（规则 2459-2471） ----------
+   * 「指定されたゴミ箱のカードを指定されたデッキの一番下に移動します」——
+   * 关键是**位置**：必须进牌库「最底」，不是顶部。这条只能靠抽干牌库看顺序来验证。
+   */
+  {
+    const rmRC = await mkRoom('rc-recover');
+    await op(rmRC.room, rmRC.token, '', [{ op: 'init', open: 4, cards: ['CH-4620', 'CH-1342', 'CH-0009', 'CH-0005'] }]);
+    let sRC = await state(rmRC.room, rmRC.token, '', 0);
+    const hRC = (sRC.zones['1'].hand || [])[0];
+    // 先把一张移进墓地
+    await op(rmRC.room, rmRC.token, '', [{ op: 'move', ids: [hRC.i], zone: 'trash' }]);
+    sRC = await state(rmRC.room, rmRC.token, '', 0);
+    const trRC = (sRC.zones['1'].trash || [])[0];
+    const deckBefore = (sRC.zones['1'].deck || []).length;
+    const trashBefore = (sRC.zones['1'].trash || []).length;
+
+    // 回復
+    const rRC = await op(rmRC.room, rmRC.token, '', [{ op: 'recover', ids: [trRC.i] }]);
+    const wRC = ((rRC.secret || {}).warn || []);
+    sRC = await state(rmRC.room, rmRC.token, '', 0);
+    const deckAfter = (sRC.zones['1'].deck || []).length;
+    const trashAfter = (sRC.zones['1'].trash || []).length;
+    const logRC = ((sRC.log || []).slice(-1)[0] || {}).m || '';
+
+    // **位置验证**：抽干牌库，被回復的那张必须出现在**最后**（= 最底）
+    const total = deckAfter;
+    await op(rmRC.room, rmRC.token, '', [{ op: 'draw', n: total }]);
+    sRC = await state(rmRC.room, rmRC.token, '', 0);
+    const handRC = (sRC.zones['1'].hand || []).map(x => x.c);
+    const recoveredAtBottom = handRC[handRC.length - 1] === trRC.c;
+    const deckEmpty = (sRC.zones['1'].deck || []).length === 0;
+
+    chk('RC-01', '回復：墓地 → 牌库**最底**（规则 2459-2471）',
+      'recover 后墓地 -1、牌库 +1、无 warn、日志含「回復」「牌库最底」；'
+      + '**抽干牌库后，被回復的那张必须排在最后**（位置正确性，不是只改了计数）',
+      `warn=${JSON.stringify(wRC.map(x => x.msg))}；墓地 ${trashBefore}→${trashAfter}；`
+      + `牌库 ${deckBefore}→${deckAfter}；日志=${JSON.stringify(logRC)}；`
+      + `抽干后手牌末位=${JSON.stringify(handRC[handRC.length - 1])} 期望=${JSON.stringify(trRC.c)}；牌库清空=${deckEmpty}`,
+      wRC.length === 0 && trashAfter === trashBefore - 1 && deckAfter === deckBefore + 1
+      && /回復/.test(logRC) && /最底/.test(logRC)
+      && recoveredAtBottom && deckEmpty,
+      '规则 2459「■処理：移動：回復　指定されたゴミ箱のカードを指定されたデッキの一番下に移動します」、'
+      + '2464「２．手順 ：指定されたカードをデッキの一番下に移動します」。'
+      + '**「一番下」是这条处理的全部要点** —— 放到牌库顶就完全变成另一种效果（等于白抽一张），'
+      + '所以断言必须验位置而不能只验张数。卡池实测 1059 张卡面提到「デッキの一番下」，属高频处理');
   }
 
   /* ---------- 汇总 ---------- */

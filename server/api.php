@@ -3033,6 +3033,33 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     : ($got === $n ? "抽 $n 张" : "抽 $n 张（卡组不足，实际 $got 张）"));
                 break;
             }
+            case 'recover': {
+                /* 回復（规则 2459-2471）：「指定されたゴミ箱のカードを指定されたデッキの一番下に移動します」。
+                   为什么单独给一个 op（而不是让前端发 move + where:'bottom'）：
+                     ① `move` 是**无校验手动搬运**，发什么队列都收；回復是有明确定义的规则处理，
+                        起点必须是墓地、终点必须是牌库最底，用 move 表达等于让玩家自己记得别搬错。
+                     ② 卡池实测 **1059 张**卡面提到「デッキの一番下」，这是高频处理，值一个语义化入口。
+                     ③ 日志要用规则术语（「回復」），否则复盘时分不清「玩家手动拖回去」和「效果回復」。
+                   参数：`ids` = 自己墓地里要回復的卡实例；`seat2` 无需（回復总是回**自己**的牌库 —
+                   规则 2460 的「指定されたデッキ」在无指定时默认处理者的牌库）。 */
+                $ids = $op['ids'] ?? [];
+                if (!is_array($ids) || !$ids) break;
+                $n = 0;
+                foreach ($ids as $one) {
+                    if (!is_scalar($one)) continue;
+                    $cid = (int)$one;
+                    if ($cid <= 0) continue;
+                    $card = removeCard($r, $seat, 'trash', $cid);
+                    if (!$card) continue;            // 不在自己墓地：静默跳过（与 stack / move 同口径）
+                    unset($card['slot'], $card['layer'], $card['host'], $card['fromSlot'], $card['x'], $card['y'], $card['dn']);
+                    $card['f'] = false;              // 牌库是私密区，卡背面朝下（AGENTS §2 约定 3）
+                    $card['r'] = 0;
+                    insertCard($r, $seat, 'deck', $card, 'bottom');
+                    $n++;
+                }
+                if ($n) addLog($r, $seat, '回復 ' . $n . ' 张：墓地 → 牌库最底');
+                break;
+            }
             case 'move': {
                 $ids = $op['ids'] ?? [];
                 if (!is_array($ids)) break;
