@@ -4560,6 +4560,39 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       + '而那时卡号已被置 null，玩家根本不知道自己漏了。hideCard 已防御性 unset 这四个键');
   }
 
+  /* ---------- W3-03：可对战角色卡必须有 AP/DP/SP（防 spider 抓漏）---------- */
+  {
+    // 背景：spider 对「版面特殊」的卡会抓到部分字段（ex 有值、ap/dp/sp 全空），
+    // 空值一路传进 cards.json → 战斗中算不出伤害且**不报错**。
+    // 实测命中 2 张：CH-2145 / CH-2145A「幸せのタンゴ」（幸运卡活动当選卡）。
+    // 已按卡图核对补进 tools/merge_cards.py 的 PATCH 表（卡面 AP 2 / DP 2 / SP 1 / 属性星 / EX 2，无使用代偿）。
+    const cj = JSON.parse(fs.readFileSync(path.join(ROOT, 'web', 'cards.json'), 'utf8'));
+    const cards = cj.cards || {};
+    // 「可对战的角色卡」= 类型 CH 且卡图存在（原版 bundle 里有 8 张 CH-9999* 占位卡，无卡图、本就不该有数值）
+    const playable = Object.entries(cards).filter(([k, v]) => {
+      if (v.t !== 'CH') return false;
+      if (/^CH-9999/.test(k)) return false;      // 赠品/当選券/卡套等非对战卡
+      return fs.existsSync(path.join(ROOT, 'web', 'cards', k + '.jpg'));
+    });
+    const missAp = playable.filter(([k, v]) => v.ap === null || v.ap === undefined);
+    const missDp = playable.filter(([k, v]) => v.dp === null || v.dp === undefined);
+    const missSp = playable.filter(([k, v]) => v.sp === null || v.sp === undefined);
+    // 抽查这两张补丁卡
+    const p1 = cards['CH-2145'], p2 = cards['CH-2145A'];
+    const patchOk = p1.ap === 2 && p1.dp === 2 && p1.sp === 1 && p1.dmg === 2
+      && p2.ap === 2 && p2.dp === 2 && p2.sp === 1 && p2.dmg === 2;
+    chk('W3-03', '所有可对战角色卡（有卡图、非 CH-9999* 占位）都带 AP/DP/SP',
+      'CH 类型且卡图存在的角色卡，ap/dp/sp 三字段**无一为 null**；'
+      + '抽查补丁卡 CH-2145 / CH-2145A = AP2/DP2/SP1/DMG2（卡图核对）',
+      `可对战角色卡=${playable.length} 缺ap=${missAp.length} 缺dp=${missDp.length} 缺sp=${missSp.length}`
+      + `；缺ap的卡=${JSON.stringify(missAp.map(x => x[0]))}；补丁抽查=${patchOk}`,
+      playable.length > 8000 && missAp.length === 0 && missDp.length === 0 && missSp.length === 0 && patchOk,
+      'spider 抓取对特殊版面会漏字段（ex 抓到了、ap/dp/sp 全空）。'
+      + '空值传进 cards.json 后，战斗中「算不出伤害」不会报错，只会静默按缺数据处理 ——'
+      + '这正是 AGENTS §5 第 1 条那类「不报错的死代码」。补丁表在 tools/merge_cards.py 的 PATCH，'
+      + '只按卡图核对后填，不按同类卡推测');
+  }
+
   /* ---------- 汇总 ---------- */
   console.log('\n══════════ 汇总 ══════════');
   const pass = R.filter(x => x.ok).length, fail = R.filter(x => !x.ok);
