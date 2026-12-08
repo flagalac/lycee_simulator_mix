@@ -130,7 +130,13 @@ for (const c of res.cases) {
   }
   if (t === 'draw' || t === 'discard') {
     ok(`case ${id}: ${t}.n 必须是确定数字 1..10`, isIntIn(c.ast.n, 1, 10), c.ast.n);
-    if (t === 'discard') eq(`case ${id}: discard.from`, c.ast.from, 'hand');
+    // discard.from 有两个合法值：'hand'（手牌）与 'deck'（卡组）。
+    // AST v2 的数量句式「〜のデッキを N 枚破棄する」产出 from:'deck'，
+    // 早期这里写死 'hand' —— 那条断言在 v2 之后就成了错的，只因沙箱 EPERM 一直没跑到。
+    if (t === 'discard') {
+      ok(`case ${id}: discard.from 只能是 hand / deck`,
+        c.ast.from === 'hand' || c.ast.from === 'deck', c.ast.from);
+    }
   }
   if (t === 'rest' || t === 'wakeup' || t === 'trash') {
     eq(`case ${id}: ${t}.target`, c.ast.target, 'self');

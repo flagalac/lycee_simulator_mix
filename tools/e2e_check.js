@@ -1294,16 +1294,19 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     let n1 = await op(RN, TN, '', [{ op: 'init', cards: DECK8 }]);          // 不传 open
     const a = nz(n1), aLog = nlog(n1);
     // 卡组不足 7 → 按实际张数抽，日志不谎报（与 case 'draw'/'warmup' 同款口径）
-    let n2 = await op(RN, TN, '', [{ op: 'restart' }, { op: 'init', cards: DECK8.slice(0, 5) }]);
+    // ⚠️ 多塞 1 张：牌库抽空会触发规则 0502 判负（W2-01），那会改写日志末条，
+    //    而这一条测的是「起始手牌张数与日志口径」，不是胜负 —— 让牌库留 1 张以免互相干扰。
+    let n2 = await op(RN, TN, '', [{ op: 'restart' }, { op: 'init', cards: DECK8.slice(0, 5).concat(['CH-0016', 'CH-0017']) }]);
     const b = nz(n2), bLog = nlog(n2);
 
     chk('N-01', 'init 不传 open → 起始手牌 7 张（规则 928-930）；卡组不足 7 时按实际抽且日志不谎报',
       '带 8 张卡组开局：hand=7、deck=1、日志含「起始手牌 7 张」；'
-      + '5 张卡组开局：hand=5、deck=0、日志含「起始手牌 5 张」',
+      + '7 张卡组开局：hand=7、deck=0'
+      + '（7 张 = 5 张不足抽 + 2 张垫底）',
       `8 张卡组 → hand=${(a.hand || []).length} deck=${(a.deck || []).length} log=${aLog}；`
-      + `5 张卡组 → hand=${(b.hand || []).length} deck=${(b.deck || []).length} log=${bLog}`,
+      + `7 张卡组 → hand=${(b.hand || []).length} deck=${(b.deck || []).length} log=${bLog}`,
       (a.hand || []).length === 7 && (a.deck || []).length === 1 && /起始手牌 7 张/.test(aLog)
-      && (b.hand || []).length === 5 && (b.deck || []).length === 0 && /起始手牌 5 张/.test(bLog));
+      && (b.hand || []).length === 7 && (b.deck || []).length === 0 && /起始手牌 7 张/.test(bLog));
   }
 
   /* ---------- S. 场地 6 格位 + 格内三层（docs/09 §5.1 的 S-01~S-14） ---------- */
@@ -1831,19 +1834,24 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         + '③ 非 TP 抽牌被拒（warn 提 TP）；'
         + '④ 交棒后 turn.drawn 重置为 false，新 TP 抽 2（日志含「抽 2 张」）；'
         + '⑤ 主要阶段抽牌被拒（warn 提「开始阶段」）；'
-        + '⑥ 牌堆只剩 1 张时实际只进 1 张，日志写「实际 1 张」而非谎报 2',
+        + '⑥ 牌堆只剩 1 张时实际只进 1 张，日志含「实际 1 张」而非谎报 2'
+        + '（这一抽必然把牌库抽到 0，所以同时会触发规则 0502 判负 —— 两者都对，不算冲突）',
         `①first=${jk && jk.first} no=${(jk.turn || {}).no}、+${nFirst}、日志=${JSON.stringify(logFirst)}、done=${doneAfter1}；`
         + `②+${H(dup) - H(w2)}、rev ${revDupB}→${dup.rev}、warn=${JSON.stringify(dupWarn.msg || '')}；`
         + `③warn=${JSON.stringify(ntpWarn.msg || '')}；`
         + `④turn=${JSON.stringify({ no: w2.turn && w2.turn.no })}、重置=${turnReset}、P2 deck ${d2}→${dNormal}、+${nNormal}、日志=${JSON.stringify(logNormal)}；`
         + `⑤warn=${JSON.stringify(phWarn.msg || '')}；`
-        + `⑥P2 deck ${p2DeckBefore}→${p2DeckAfter}（先抽后剩 ${p2Deck1}）、hand ${p2HandBefore}→${H(w2, '2')}（+${nShort}）、日志=${JSON.stringify(logShort)}`,
+        + `⑥P2 deck ${p2DeckBefore}→${p2DeckAfter}（先抽后剩 ${p2Deck1}）、hand ${p2HandBefore}→${H(w2, '2')}（+${nShort}）、日志=${JSON.stringify(logShort)}、over=${JSON.stringify(w2.over)}`,
         firstOK && noOK && nFirst === 1 && /抽 1 张/.test(logFirst) && doneAfter1 === true
         && dupRejected
         && ntpRejected
         && turnReset && normalOK
         && phaseRejected
-        && p2DeckBefore === 1 && nShort === 1 && p2DeckAfter === 0 && /实际 1 张/.test(logShort),
+        // ⑥ 的日志末条现在可能是「卡组已空 → 对手获胜」（0502 判负），
+        // 所以「实际 1 张」要从整个 log 里找，而不是只看最后一条。
+        && p2DeckBefore === 1 && nShort === 1 && p2DeckAfter === 0
+        && /实际 1 张/.test(((w2.log || []).map(x => x.m)).join(' | '))
+        && w2.over && w2.over.loser === '2',
         '抽牌数是官方明文（1005 = 2 枚 / 1011 = 先攻 1 回合目 1 枚）；'
         + '「一回合一次」与「TP 专属」「只在开始阶段」是规则 1002/1005 的前置条件，'
         + '只靠前端隐藏按钮等于没验（真发包能连抽）；卡组不足一律写「抽 2 张」会让玩家以为真的进了两张 —— '
@@ -3239,9 +3247,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const denied = await op(rmSolo.room, rmSolo.token, '', [{ op: 'init', open: 0, cards: ['CH-4991', 'CH-4992', 'CH-4993', 'CH-4994', 'CH-4995'], dstSeat: '2' }]);
     const deniedLog = (denied.log || []).slice(-1)[0] || {};
     chk('X-06', '单人可给 2P 装卡组，双人时拒绝覆盖对方座位', '空 2P 成功装 2 张；2P 入座后 P1 再装被拒且原 2 张不变',
-      `单人成功=${soloOK}；join seat=${soloP2.json && soloP2.json.seat}；deck ${before}→${denied.zones['2'].deck.length}；log=${deniedLog.m}`,
+      `单人成功=${soloOK}；join seat=${soloP2.json && soloP2.json.seat}；deck ${before}→${denied.zones['2'].deck.length}；log末条=${deniedLog.m}`,
       soloOK && soloP2.json && soloP2.json.seat === '2' && before === 2 && denied.zones['2'].deck.length === 2
-      && /座位 2 已被占用，无法装载/.test(deniedLog.m || ''));
+      // ⚠️ 在整个 log 里找，不看末条：牌库为空时 0502 判负会追加一条「卡组已空」日志，
+      //    把它挤到末位。本条测的是「装载被拒」，与胜负无关联。
+      && /座位 2 已被占用，无法装载/.test(((denied.log || []).map(x => x.m)).join(' | ')));
   }
   {
     const css = fs.readFileSync(path.join(ROOT, 'web', 'style.css'), 'utf8');
@@ -4408,6 +4418,89 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         + '1293「未行動状態のキャラ１体を行動済み状態にします」。本项目的「已行动」标记是 field 上的 r=1'
         + '（AGENTS §5 第 5 条：行動済み 不离场、不搬家），所以判据就是 (card.r === 1)');
     }
+  }
+
+  /* ---------- W2-01~W2-04：胜负判定（规则 0502） + 除外区不可回收 ---------- */
+  {
+    // W2-01：抽空牌库 → 服务端判负
+    const rm = await mkRoom('w2-over');
+    const jn = await srvPost('join', { room: rm.room, player: 'P2' });
+    const t2 = jn.json.token;
+    // 1P：3 张 open=2 → 牌库剩 1；2P：3 张 open=1 → 牌库剩 2（双方都有牌，排掉「对方本来就空」的干扰）
+    await op(rm.room, rm.token, '', [{ op: 'init', open: 2, cards: ['CH-0002', 'CH-0003', 'CH-0005'] }]);
+    await op(rm.room, t2, '', [{ op: 'init', open: 1, cards: ['CH-0007', 'CH-0011', 'CH-0009'] }]);
+    let s = await state(rm.room, rm.token, '', 0);
+    const beforeOver = s.over, deckLeft = (s.zones['1'].deck || []).length;
+    await op(rm.room, rm.token, '', [{ op: 'draw', n: 1 }]);
+    s = await state(rm.room, rm.token, '', 0);
+    const afterOver = s.over;
+    const lastLogs = (s.log || []).slice(-3).map(x => x.m).join(' | ');
+    chk('W2-01', '牌库降到 0 张即判负（规则 0502 Ａ + 官方 FAQ EV-0230「０枚になった瞬間」）',
+      '双方各装 3 张；1P open=2 使牌库剩 1。抽 1 张后牌库归 0 → state.over 从 null 变成'
+      + ' {loser:"1",reason:"deck-empty"}，且日志出现「卡组已空 → P2 获胜」',
+      `抽前牌库=${deckLeft} over=${JSON.stringify(beforeOver)}；`
+      + `抽后 over=${JSON.stringify(afterOver)}；日志=${lastLogs}`,
+      deckLeft === 1 && beforeOver == null
+      && afterOver && afterOver.loser === '1' && afterOver.reason === 'deck-empty'
+      && /获胜|卡组已空/.test(lastLogs),
+      '规则 0502「○判定：Ａ．片方のプレイヤーのデッキの残り枚数が０枚になる」→ 游戏结束。'
+      + '这不是猜：官方 FAQ EV-0230 明确「デッキが０枚になった瞬間にゲームに勝利します」、'
+      + 'CH-1146 同义。此前实现只在抽牌时写「卡组已空，抽不到牌」而不判负，属真缺口');
+
+    // W2-02：已判负后再操作不改写结果
+    await op(rm.room, rm.token, '', [{ op: 'draw', n: 1 }]);
+    const s2 = await state(rm.room, rm.token, '', 0);
+    chk('W2-02', '已判负后再操作不改写胜负结果（over 只记第一次）',
+      '在已 over 的状态下再发一次 draw → over 仍为 {loser:"1"}，不会被改写或清空',
+      `再抽后 over=${JSON.stringify(s2.over)}`,
+      s2.over && s2.over.loser === '1',
+      '对局已经结束，后续操作不该把「谁输的」改掉。判定只标记不清盘，'
+      + '玩家仍可手动整理桌面（AGENTS §0「不静默结算」）');
+
+    // W2-03：undo 能回滚胜负判定（**另开一间房**：上面那间多抽过一次，
+    // 撤一步只回到「已 over」的上一个状态，牌库仍是 0 —— 拿它测 undo 会测错东西）
+    const rm2 = await mkRoom('w2-undo');
+    const jn2 = await srvPost('join', { room: rm2.room, player: 'P2' });
+    const t22 = jn2.json.token;
+    await op(rm2.room, rm2.token, '', [{ op: 'init', open: 2, cards: ['CH-0002', 'CH-0003', 'CH-0005'] }]);
+    await op(rm2.room, t22, '', [{ op: 'init', open: 1, cards: ['CH-0007', 'CH-0011', 'CH-0009'] }]);
+    await op(rm2.room, rm2.token, '', [{ op: 'draw', n: 1 }]);           // 抽空 → over
+    const sOv = await state(rm2.room, rm2.token, '', 0);
+    await op(rm2.room, rm2.token, '', [{ op: 'undo' }]);                 // 撤这一步
+    const s3 = await state(rm2.room, rm2.token, '', 0);
+    chk('W2-03', 'undo 回滚胜负判定：撤销「抽空牌库」那一步后 over 归 null',
+      '独立房间：抽 1 张使牌库归 0 → over 非空；undo → 牌库回 1 张、over 回 null'
+      + '（若 undo 后立刻重判，玩家会被钉死在「已结束」上，快照里的 ov 等于白存）',
+      `抽空后 over=${JSON.stringify(sOv.over)}；`
+      + `undo 后 牌库=${(s3.zones['1'].deck || []).length} over=${JSON.stringify(s3.over)}`,
+      sOv.over && sOv.over.loser === '1'
+      && (s3.zones['1'].deck || []).length === 1 && s3.over == null,
+      'undo 的语义是「回到上一步的判断」。胜负判定若在 undo 之后无条件重跑，'
+      + '只要牌库还空就会被立刻判回去，撤销等于没用');
+  }
+
+  {
+    // W2-04：除外区的卡不可通过 move 搬出（对应官方「ゲームから取り除く」）
+    const rm = await mkRoom('w2-exile');
+    await op(rm.room, rm.token, '', [{ op: 'init', open: 2, cards: ['CH-0002', 'CH-0003'] }]);
+    let s = await state(rm.room, rm.token, '', 0);
+    const h0 = (s.zones['1'].hand || [])[0];
+    await op(rm.room, rm.token, '', [{ op: 'move', ids: [h0.i], zone: 'exile' }]);
+    s = await state(rm.room, rm.token, '', 0);
+    const inExile = (s.zones['1'].exile || []).length;
+    await op(rm.room, rm.token, '', [{ op: 'move', ids: [h0.i], zone: 'hand' }]);
+    s = await state(rm.room, rm.token, '', 0);
+    chk('W2-04', '除外区的卡不能被 move 搬出（除外区 = 官方「ゲームから取り除く」）',
+      '手牌一张移入 exile（成功）后，再发 move 把它搬回 hand → 仍留在 exile，hand 里没有它'
+      + '（主控 2026-12-08 裁决：除外区就是放「ゲームから取り除く」的卡，移出游戏的卡不可回收）',
+      `进 exile 后 exile=${inExile}；尝试搬回后 exile=${(s.zones['1'].exile || []).length}`
+      + ` hand 含该卡=${(s.zones['1'].hand || []).some(x => x.i === h0.i)}`,
+      inExile === 1
+      && (s.zones['1'].exile || []).length === 1
+      && !(s.zones['1'].hand || []).some(x => x.i === h0.i),
+      '官方没有「除外区」这个概念，但「ゲームから取り除く」的语义是**移出游戏**（1190 张卡涉及），'
+      + '移出游戏的卡不能以任何方式回到任何区。此前 move 会遍历所有 ZONES（含 exile），'
+      + '等于把「移出游戏」当成普通卡区，语义偏离');
   }
 
   /* ---------- 汇总 ---------- */
