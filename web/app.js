@@ -1362,6 +1362,28 @@ function paintChainBar(dz, p) {
 // 公开徽标（👁）由 extras.js 实现（读 state.revealedIds，服务端仅回传给 reveal 操作者本人）；
 // 此处无需重复实现。reveal 功能本身由服务端双视角保证，正常可用。
 
+/* 胜负提示条（规则 0502：牌库降到 0 张即分胜负，服务端把它写在 S.over）。
+ * 只做**显示**：服务端不替玩家清盘，所以这里也绝不改动任何状态。
+ * 文案不带规则行号（AGENTS §4）；用 textContent 拼接，不拼 HTML（座位名来自房间状态）。 */
+function paintOverBanner(host) {
+  const ov = S && S.over;
+  if (!ov || !host) return;
+  const bar = document.createElement('div');
+  bar.id = 'overBanner';
+  bar.className = 'over-banner';
+  const loser = String(ov.loser || '');
+  const iWin = loser !== mySeat() && (mySeat() === '1' || mySeat() === '2');
+  const who = loser === '1' ? 'P1' : (loser === '2' ? 'P2' : '有一方');
+  // 胜负原因只说「是什么」，不引用规则编号
+  const why = ov.reason === 'deck-empty' ? '卡组已经抽空' : '对局已结束';
+  bar.textContent = isSeatPlayer()
+    ? ((mySeat() === loser) ? `对局结束：${why}，你输了` : `对局结束：对手${why}，你赢了`)
+    : `对局结束：${who} 的${why}`;
+  bar.title = '这张提示由服务端按对局状态给出；桌面上的卡不会被自动清空，你可以继续手动整理或重新装载卡组开新局';
+  if (isSeatPlayer()) bar.dataset.win = iWin ? '1' : '0';
+  host.appendChild(bar);
+}
+
 function renderTable() {
   if (!S) return;
   // 先攻文案已移交 #ruleTurn（docs/18 §5：同屏只留一处）。#firstLabel 已从 index.html 删除，
@@ -1371,6 +1393,7 @@ function renderTable() {
   const fl = $('#firstLabel'); if (fl) fl.textContent = '';
   const t = $('#table'); const keep = drag?.el;
   t.innerHTML = '';
+  paintOverBanner(t);
   // zones — 先画对手那半屏、最后画自己那半屏，保证自己的 DOM 在上层
   // （槽位与真实座位号解耦：屏幕上下半屏只取决于「我 / 对手」，见 slotOf）
   const drawOrder = ['1','2'].filter(p => p !== mySeat()).concat(mySeat());

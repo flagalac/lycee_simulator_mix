@@ -786,3 +786,20 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
 /* 空态引导：贴区底一行，弱化处理，不压住槽位虚线 */
 .decl-zone .decl-hint{position:absolute;font-size:11px;color:var(--tx2);opacity:.6;
   pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* 胜负提示条（规则 0502：牌库抽空即分胜负）
+ * fixed 浮层的 top 一律走 --tbH，绝不硬编码（AGENTS §5 第 3 条：
+ * #logPanel 曾硬编码 52px，窄屏顶栏折行后把整块盖死且零报错）。 */
+.over-banner{
+  position:fixed; left:50%; transform:translateX(-50%);
+  top:calc(var(--tbH, 52px) + 8px);
+  z-index:58;
+  max-width:min(88vw, 520px);
+  padding:8px 14px; border-radius:10px;
+  font-size:13px; font-weight:700; line-height:1.5; text-align:center;
+  color:#fff; background:#8a3b3b;
+  box-shadow:0 6px 20px rgba(0,0,0,.35);
+  pointer-events:none;          /* 只是提示：不吃拖拽 / 右键 / 点桌面 */
+  white-space:normal;
+}
+.over-banner[data-win="1"]{background:#2f6e4f}
