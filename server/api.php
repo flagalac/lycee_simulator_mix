@@ -820,6 +820,39 @@ function phaseLabel(string $ph): string {
     return '开始阶段';
 }
 
+/* ---------- 胜负判定（规则 0502 / 官方 FAQ 三条佐证） ----------
+   规则 0502「ゲームの終了 ○判定：Ａ．片方のプレイヤーのデッキの残り枚数が０枚になる」→ 游戏立即结束。
+   官方 FAQ 明确「０枚になった**瞬間**」即分胜负（EV-0230 / CH-1146 / EV-0482）。
+   主控 2026-12-08 裁决：这一条**要做**（它是能一眼定死的判定，不是猜）。
+
+   为什么是独立的顶层键 `over` 而不是塞进 `turn`：
+   `ensureTurn()` 每次都会用固定四个键重建 `$r['turn']`，塞进去会被静默冲掉。
+   形状：null = 未结束；['loser'=>'1'|'2', 'reason'=>字符串] = 已结束。
+   ⚠️ 判定**只标记、不清盘**：把 zones 清空或强制离房都是替玩家做决定，
+      玩家可能只是想手动复盘（AGENTS §0「不静默结算」）。 */
+function checkGameOver(array &$r, callable $log): void {
+    if (!empty($r['over'])) return;                 // 已结束：不重复判，也不覆盖第一次的结果
+    // ⚠️ 只判**双方都已装载过卡组、且对局已开始**的房间。
+    //    对局还没开局时（一方只装了自己的牌、对手 deck 仍是空的）不能判负 ——
+    //    否则「单人演练 / 刚建好房 / 正在给对手装牌」这些中间态会被当场判成输。
+    //    实测踩到两例：X-06「单人给 2P 装卡组」时 1P 牌库为空、K-07 装牌后另一方还没装。
+    //    判据：**一方 deck 为空、且另一方 deck 非空**才算「有一方抽空了」。
+    //    两边都空 = 还没开局（或都没装），不判。
+    $p1 = (string)($r['players']['1'] ?? '');
+    $p2 = (string)($r['players']['2'] ?? '');
+    if ($p1 === '' || $p2 === '') return;
+    $d1 = (array)($r['zones']['1']['deck'] ?? []);
+    $d2 = (array)($r['zones']['2']['deck'] ?? []);
+    // 双方都空 → 还没开局，不判（否则一建好房就「双方都输」）
+    if (count($d1) === 0 && count($d2) === 0) return;
+    // 双方都非空 → 没人抽空，不判
+    if (count($d1) > 0 && count($d2) > 0) return;
+    $loser = (count($d1) === 0) ? '1' : '2';
+    $r['over'] = ['loser' => $loser, 'reason' => 'deck-empty'];
+    $winner = ($loser === '1') ? '2' : '1';
+    $log('P' . $loser . ' 的卡组已空 → P' . $winner . ' 获胜（对局结束）');
+}
+
 /* ---------- v4.0 自动结算连锁（docs/28 §3.1-3.2） ----------
    一句话：宣言 → 支付 → 询问对应 → 无对应才结算。
    为什么是**服务端状态机**而不是前端各算各的：房间状态是唯一真源、sanitize 在这里、AI 与真人共用同一套裁决。
@@ -1384,9 +1417,11 @@ function applyOps(array &$r, string $seat, array $ops): array {
     // 一旦以后新增调用入口绕过 loadRoom，缺键就是一条 Notice 混进 JSON 响应）。
     ensureTurn($r);
     ensureWakeup($r);
+    $sawUndo = false;   // 见函数末尾：这一次请求里跑过 undo 就跳过后置胜负判定
     foreach ($ops as $op) {
         if (!is_array($op)) continue;   // 脏元素（字符串/数字/null）静默跳过，避免 offset 警告混入响应
         $t = $op['op'] ?? '';
+        if ($t === 'undo') $sawUndo = true;
         // v1.6：rotate 只拦「field 上已行动的角色」（layer=char × r=1）。
         // 必须在**压快照 / 递增 opSeq 之前**就分流掉，否则撤销栈里会多一帧「什么都没变」的空快照，
         // 玩家按 undo 只看到画面不动 —— 比直接报错更难排查。
@@ -1543,6 +1578,9 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 // v4.0 P2：能力使用次数也要进快照。undo 若只回滚 chain 不回滚次数，
                 // 玩家撤销一次能力宣言后，那条「1 回合 1 次」的能力仍然算用过了 —— 等于撤销了却用不了。
                 'au' => $r['abilityUse'] ?? [],
+                // 胜负判定也要进快照：undo 掉的可能是「把牌库抽到 0」那一步，
+                // 不回滚 over 就会留下一个「牌库已恢复却已判负」的死局。
+                'ov' => $r['over'] ?? null,
                 's1' => $r['opSeq']['1'],
                 's2' => $r['opSeq']['2'],
             ]), true);
@@ -1562,6 +1600,9 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     break;
                 }
                 $r['zones'][$target] = newZones();
+                // 重新装载卡组 = 重开一局的入口（与原版 RequestRebattle 同义）：
+                // 上一局若已判出胜负，这里必须把 over 清掉，否则新局一开始就顶着「已结束」。
+                if (!empty($r['over'])) { $r['over'] = null; addLog($r, $seat, '重新装载卡组，上一局的胜负判定已清除'); }
                 $n = 0; $bad = 0;
                 $raw = $op['cards'] ?? [];
                 if (!is_array($raw)) $raw = [];
@@ -1643,6 +1684,11 @@ function applyOps(array &$r, string $seat, array $ops): array {
                             if ((int)($c['i'] ?? 0) === (int)$cid) { $probe = $c; break; }
                         if ($probe === null) continue;
                         if (isset($probe['g'])) break;   // 命中幻影：放弃这张，不产生任何副作用
+                        // ⚠️ 除外区的卡**不可搬出**：它对应官方的「ゲームから取り除く」（移出游戏），
+                        //    移出游戏的卡不能以任何方式回到任何区（主控 2026-12-08 裁决）。
+                        //    只允许搬**进**除外区，不允许搬出来 —— 静默跳过而不是拒绝，
+                        //    与「越界/属对手/幻影」同一口径（move 是手动搬运，不逐条报错）。
+                        if ($zn === 'exile' && $dst !== 'exile') break;
                         $found = removeCard($r, $seat, $zn, (int)$cid);
                         $srcZn = $zn;                    // 来源区（P0-b 登场制限只对 hand 生效）
                         break;
@@ -1821,8 +1867,11 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     // 只在自己座位内查找，禁止拖对手 hand/deck。
                     // D1：这里原本有 removeCard(...,'side',...) 的回退分支 —— side 区已删除，
                     // 该分支永远取不到卡，留着只会让人误以为侧边区还在，直接去掉。
+                    // ⚠️ **exile 不在候选里**：除外区对应官方的「ゲームから取り除く」（移出游戏），
+                    //    移出游戏的卡不能以任何方式回到任何区，也不该被「叠放」这种桌面操作拖回来。
+                    //    主控 2026-12-08 裁决：除外区就是放「ゲームから取り除く」的卡。
                     $card = removeCard($r, $seat, 'deck', $cid) ?? removeCard($r, $seat, 'hand', $cid)
-                          ?? removeCard($r, $seat, 'trash', $cid) ?? removeCard($r, $seat, 'exile', $cid)
+                          ?? removeCard($r, $seat, 'trash', $cid)
                           ?? removeCard($r, $seat, 'field', $cid)
                           ?? removeCard($r, $seat, TAPPED, $cid);   // 横置区的卡也要能被拿去叠
                     if (!$card) continue; // 越界/不存在/属对手：静默跳过
@@ -1915,6 +1964,8 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 // 能力使用次数同理：v4.0 P2 之前压的快照没有 'au'，那时**不动**当前计数
                 // （退回空表会把玩家本回合已用的次数凭空清零 → 可以无限用「1 回合 1 次」的能力）。
                 if (array_key_exists('au', $snap)) $r['abilityUse'] = is_array($snap['au']) ? $snap['au'] : [];
+                // 胜负判定同理：老快照没有 'ov' 时**不动**当前值（退回 null 会把已结束的对局凭空盘活）。
+                if (array_key_exists('ov', $snap)) $r['over'] = $snap['ov'];
                 $r['opSeq'][$seat]--;               // 回退本座位操作计数，支持连续 undo
                 addLog($r, $seat, '撤销上一步');
                 break;
@@ -2403,6 +2454,16 @@ function applyOps(array &$r, string $seat, array $ops): array {
         }
     }
     if ($touched) $r['rev']++;
+    // 胜负判定放在**所有 op 跑完之后**统一做一次（规则 0502）：
+    // 牌库归零的途径不止 draw —— 破弃牌库、`deck` 落点、加载卡组、对决结算都可能把它变 0，
+    // 在每个 case 里各写一遍迟早漏掉一条（正是 ops 表 +=2 那种静默缺口的老路）。
+    // 只在 $touched 时判：被拒绝的 op 不该触发判定，也不该改写 over。
+    // ⚠️ **undo 例外**：撤销的语义是「回到上一步的判断」，若撤销完立刻重判，
+    //    玩家只要牌库为空就会被反复钉死在「已结束」上，撤销等于没用（快照里的 ov 白存了）。
+    //    所以这一次请求里只要跑过 undo，就跳过后置判定，让 over 完全由快照决定。
+    if ($touched && !$sawUndo) {
+        checkGameOver($r, function (string $m) use (&$r, $seat): void { addLog($r, $seat, $m); });
+    }
     return $secret;
 }
 
