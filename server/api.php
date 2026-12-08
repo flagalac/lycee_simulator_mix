@@ -307,6 +307,10 @@ function newRoom(string $name, string $pass): array {
         // 公开信息：双方都要看到一个「现在轮到谁、还能不能对应」的窗口，所以它不进 PRIVATE_ZONES，
         // sanitize 原样下发。老房间没有这个键 → 读取一律走 chainOf()，那里把缺键当 null。
         'chain' => null,
+        // v4.0 第四期：战斗。**没有战斗 = null**。与 chain 并列（一次战斗里可以有多条链，
+        // 战斗本身不是链的一种）。公开信息：双方都要看到「谁在打谁、轮到谁表态」。
+        // 老房间没有这个键 → 读取一律走 battleOf()，缺键当 null。
+        'battle' => null,
     ];
 }
 function newZones(): array {
@@ -483,6 +487,210 @@ function downResolve(array &$r, string $seat, int $cidI,
     $card['r'] = 0;
     $r['zones'][$seat]['trash'][] = $card;
     return 'trashed';
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   战斗（规则 0850，行 1798-1919）
+   ══════════════════════════════════════════════════════════════════════════
+   状态形状（**冻结契约**，字段名一个都不许改 —— 前端/AI/断言都按它读写）：
+
+     battle = null | [
+       'a'    => 攻击者卡实例 id          // 攻方 AF 上的角色
+       'd'    => 防御者卡实例 id | 0      // 守方 DF 上的角色；**0 = 守方不指定**（规则 1845 允许）
+       'seat' => '1'|'2'                  // 攻方座位
+       'ph'   => 'defend'|'battle'|'result'
+       'pri'  => '1'|'2'                  // 当前该谁表态（与 chain.priority 同一语义）
+     ]
+
+   阶段流转（规则 1821-1833 的 ○進行）：
+      declare 攻击（op attack）→ ph='defend'，等守方指定防御者或不指定
+      op defend（指定 d）或不指定 → ph='battle'
+      ph='battle' 是「バトル中宣言タイミング」，双方各可表态；双方都结束 → ph='result'
+      op battleResolve → 结算并清空 battle
+
+   ⚠️ 本期**只做能一眼定死的部分**，两条明确的降级（都符合 AGENTS §0「不猜」）：
+     ① **优先（優先/通常）判定链不实现**：规则 1887-1900 的「優先」是卡效赋予的信息，
+        本数据集里没有任何卡能给出该信息（效果文本无此结构化字段），
+        所以一律按**通常**判定链执行（1868-1870）。这不是猜 —— 是没有 優先 信息时的正常路径。
+     ② **战斗中专有宣言（サポート/特殊能力/イベント）暂不接入 chain**：
+        那要求 chain 与 battle 双向嵌套，属 S4。本期 ph='battle' 只提供「结束表态」这一个动作。
+   ══════════════════════════════════════════════════════════════════════════ */
+
+// 读 battle（缺键当 null，老房间也安全）。
+function battleOf(array $r): ?array {
+    $b = $r['battle'] ?? null;
+    return is_array($b) ? $b : null;
+}
+
+// 在自己场上的指定格位找角色。返回卡或 null。
+function battleCharAt(array $r, string $seat, string $slot): ?array {
+    foreach (($r['zones'][$seat]['field'] ?? []) as $c) {
+        if (sstr($c['slot'] ?? '') !== $slot) continue;
+        $lay = sstr($c['layer'] ?? '');
+        if (!in_array($lay, ['char', 'area', 'item', 'other'], true)) $lay = cardLayer(sstr($c['c'] ?? ''));
+        if ($lay === 'char') return $c;
+    }
+    return null;
+}
+
+// 同列映射：G/H/I（AF）↔ J/K/L（DF）。攻击必须「同列」才能被防御（规则 1841「バトル使用列」）。
+function battleSameCol(string $slot): string {
+    $m = ['G' => 'J', 'H' => 'K', 'I' => 'L', 'J' => 'G', 'K' => 'H', 'L' => 'I'];
+    return $m[$slot] ?? '';
+}
+
+// 该格位属于 AF（前卫）还是 DF（后卫）。
+function battleIsAF(string $slot): bool { return in_array($slot, ['G', 'H', 'I'], true); }
+
+/**
+ * 攻击宣言的合法性（规则 1803-1805 + 1836）。
+ * 返回 '' = 合法；非空 = 拒绝原因（给玩家看，**不含规则行号** —— AGENTS §4）。
+ */
+function battleAttackCheck(array $r, string $seat, int $cidI): string {
+    if (battleOf($r) !== null) return '已经在进行一场战斗，先把它打完';
+    if (!empty($r['chain'])) return '连锁进行中，先处理完连锁';
+    $card = null;
+    foreach (($r['zones'][$seat]['field'] ?? []) as $c) if ((int)($c['i'] ?? 0) === $cidI) { $card = $c; break; }
+    if ($card === null) return '攻击者必须是自己场上的角色';
+    $lay = sstr($card['layer'] ?? '');
+    if (!in_array($lay, ['char', 'area', 'item', 'other'], true)) $lay = cardLayer(sstr($card['c'] ?? ''));
+    if ($lay !== 'char') return '只有角色可以攻击';
+    $slot = sstr($card['slot'] ?? '');
+    if (!battleIsAF($slot)) return '只有前卫（AF）的角色可以攻击';
+    // 未行动才能攻击：攻击会把角色转成已行动（规则 1836 的「未行動状態」是防御侧条件，
+    // 攻击侧由 499-506 的「攻撃」行动本身产生已行动。已行动者再攻击 = 同一回合打两次，必须拦）
+    if ((int)($card['r'] ?? 0) === 1) return '这个角色已经行动过了，唤醒后才能再攻击';
+    // 攻击者必须在自己 AF；且行动权在当前 TP 且处于主要阶段（规则 1400-1401「自分がＴＰのメインフェイズ」）
+    if (sstr($r['turn']['tp'] ?? '1') !== $seat) return '只有在自己的回合才能攻击';
+    if (sstr($r['turn']['phase'] ?? 'start') !== 'main') return '只能在主要阶段攻击';
+    return '';
+}
+
+// 防御者指定的合法性（规则 1838-1845）。返回 '' = 合法。
+function battleDefendCheck(array $r, array $b, string $seat, int $cidI): string {
+    if ($b['ph'] !== 'defend') return '现在不是指定防御者的时机';
+    if ($seat === $b['seat']) return '防御者由守方指定（不能自己指派）';
+    if ($seat !== $b['pri']) return '现在不是自己的表态时机';
+    // 找攻方那个角色，拿它的列
+    $atk = null;
+    foreach (($r['zones'][$b['seat']]['field'] ?? []) as $c) if ((int)($c['i'] ?? 0) === (int)$b['a']) { $atk = $c; break; }
+    if ($atk === null) return '攻击者已经不在场上了，这场战斗无法继续';
+    $col = battleSameCol(sstr($atk['slot'] ?? ''));
+    if ($col === '') return '攻击者的格位异常，无法确定战斗列';
+    $df = null;
+    foreach (($r['zones'][$seat]['field'] ?? []) as $c) if ((int)($c['i'] ?? 0) === $cidI) { $df = $c; break; }
+    if ($df === null) return '防御者必须是自己场上的角色';
+    $lay = sstr($df['layer'] ?? '');
+    if (!in_array($lay, ['char', 'area', 'item', 'other'], true)) $lay = cardLayer(sstr($df['c'] ?? ''));
+    if ($lay !== 'char') return '只有角色可以防御';
+    // 1841-1843 三个条件全都要满足
+    if (sstr($df['slot'] ?? '') !== $col) return '防御者必须与攻击者同列';
+    if (battleIsAF(sstr($df['slot'] ?? ''))) return '防御者必须在自己后卫（DF）';
+    if ((int)($df['r'] ?? 0) === 1) return '这个角色已经行动过了，不能作为防御者';
+    return '';
+}
+
+/**
+ * 战斗结果结算（规则 1857-1871 的 □バトル結果，逐条对应手顺 1-12）。
+ *
+ * 返回 ['log'=>[...], 'attackerDown'=>bool, 'defenderDown'=>bool, 'damage'=>int]
+ *
+ * 手顺映射（**顺序不能改**，每一步都有行号出处）：
+ *   1. 防御者未指定 → 跳到 2（只打牌库，不判生死）          1860
+ *   2. デッキへのダメージの判定：dmg = 攻击者 DMG            1874
+ *   3. デッキへのダメージ：破弃牌库 dmg 张（可被シールド代受）  1876-1881
+ *   5/9.  攻撃判定：curAP > 对方 curDP → 给对方「ダウン情報」 1883-1885
+ *   7/11. ダウンの解決：把ダウン兑现成破弃                     1903-1907
+ *
+ * ⚠️ 按 1864-1897 的「優先/通常」分流：本期数据集里没有任何卡能给出「優先」信息
+ *    （效果文本无该结构化字段），所以**只走通常链**（9→10→11）。
+ *    这是「没有 優先 信息时的正常路径」，不是省略。
+ *
+ * ⚠️ 攻击会让攻击者转为已行动（499-506「攻撃」是一个行动），无论命中与否。
+ *    守方防御者在被指定时**不**转已行动（规则只要求它「未行動状態」作为条件）。
+ */
+function battleResolve(array &$r, array $b, callable $log): array {
+    $out = ['log' => [], 'attackerDown' => false, 'defenderDown' => false, 'damage' => 0];
+    $seat = sstr($b['seat'] ?? '');
+    $foe  = chainSeat($seat);
+
+    // 找攻击者（必须还在场，否则战斗中断 —— 规则 1814-1819「バトルの中断」）
+    $ai = (int)($b['a'] ?? 0);
+    $atk = null; $ak = null;
+    foreach (($r['zones'][$seat]['field'] ?? []) as $k => $c) if ((int)($c['i'] ?? 0) === $ai) { $atk = $c; $ak = $k; break; }
+    if ($atk === null) { $log('战斗中断：攻击者已不在场上'); return $out; }
+
+    // 攻击是一个行动 → 攻击者转为已行动（无论结果）
+    $r['zones'][$seat]['field'][$ak]['r'] = 1;
+
+    // 守方不指定防御者（b.d === 0）→ 只打牌库（手顺 1 → 2 → 3 → 4）
+    $di = (int)($b['d'] ?? 0);
+    if ($di === 0) {
+        $dmg = cardDmg(sstr($atk['c'] ?? ''));
+        if ($dmg === null) {
+            $log('战斗结果：攻击者的伤害数值缺失，本场伤害请手动处理');
+            return $out;
+        }
+        $out['damage'] = $dmg;
+        $applied = 0;
+        for ($i = 0; $i < $dmg; $i++) {
+            $res = damageDiscard($r, $foe, false);
+            if (!empty($res['ask'])) {
+                // 守方有シールド：**不替玩家决定**，剩下未处理的部分交给手动（规则 2338 是「可以」）
+                $log('战斗伤害 ' . $dmg . ' 点：已处理 ' . $applied . ' 点，剩余 ' . ($dmg - $applied)
+                    . ' 点因对方持有シールド需其本人决定（可选用シールド代受）');
+                break;
+            }
+            if (empty($res['done'])) { $log('战斗伤害中断：' . sstr($res['reason'] ?? '')); break; }
+            if (!empty($res['card']) && is_array($res['card'])) {
+                $gone = $res['card']; $gone['f'] = true;
+                $r['zones'][$foe]['trash'][] = $gone;
+            }
+            $applied++;
+        }
+        if ($applied > 0) $log('战斗伤害：' . $applied . ' 点 → 对方牌库破弃 ' . $applied . ' 张');
+        return $out;
+    }
+
+    // 有防御者 → 攻防判定（手顺 5-11，走通常链）
+    $df = null; $dk = null;
+    foreach (($r['zones'][$foe]['field'] ?? []) as $k => $c) if ((int)($c['i'] ?? 0) === $di) { $df = $c; $dk = $k; break; }
+    if ($df === null) { $log('战斗中断：防御者已不在场上'); return $out; }
+
+    $aAp = cardStat(sstr($atk['c'] ?? ''), 'ap');
+    $aDmg = cardDmg(sstr($atk['c'] ?? ''));
+    $dAp = cardStat(sstr($df['c'] ?? ''), 'ap');
+    $dDp = cardStat(sstr($df['c'] ?? ''), 'dp');
+    $aDp = cardStat(sstr($atk['c'] ?? ''), 'dp');
+
+    // 2-3. 先算牌库伤害（无防御者时也已处理；有防御者时**同样要打** —— 手顺 2/3 在 5 之前，
+    //      1860 只是说「有防御者就跳到 5」，即**跳过** 2-4，所以有防御者时**不掉牌库**）。
+    //      ⚠️ 这一点容易搞反：1860「防御キャラが指定されている場合、５へ進みます」= 跳过伤害。
+    $log('战斗开始：' . sstr($atk['c'] ?? '') . '（AP' . var_export($aAp, true) . '/DP' . var_export($aDp, true)
+        . '）vs ' . sstr($df['c'] ?? '') . '（AP' . var_export($dAp, true) . '/DP' . var_export($dDp, true) . '）');
+
+    // 5/9. 攻击判定：攻方 AP > 守方 DP → 守方得「ダウン情報」（1884）
+    $defDown = ($aAp !== null && $dDp !== null && $aAp > $dDp);
+    // 10. 守方反击：守方 AP > 攻方 DP → 攻方得「ダウン情報」
+    $atkDown = ($dAp !== null && $aDp !== null && $dAp > $aDp);
+    if ($aAp === null || $dDp === null || $dAp === null || $aDp === null) {
+        $log('战斗判定中止：AP/DP 数据缺失，结果请手动处理（不猜）');
+        return $out;
+    }
+    $log('攻击判定：' . ($defDown ? '攻方 AP' . $aAp . ' > 守方 DP' . $dDp . ' → 守方ダウン' : '未击穿守方 DP' . $dDp));
+    $log('反击判定：' . ($atkDown ? '守方 AP' . $dAp . ' > 攻方 DP' . $aDp . ' → 攻方ダウン' : '未击穿攻方 DP' . $aDp));
+
+    // 7/11. ダウンの解決：**先打标记，再兑现破弃**（1903-1909 / 2201）。
+    //      用 downMark + downResolve 两个既有函数，不另写一套破弃逻辑。
+    if ($defDown) { downMark($r, $foe, $di);  downResolve($r, $foe, $di, null, null, null); }
+    if ($atkDown) { downMark($r, $seat, $ai); downResolve($r, $seat, $ai, null, null, null); }
+
+    $out['attackerDown'] = $atkDown;
+    $out['defenderDown'] = $defDown;
+
+    // 12. バトルの結果を処理したとき（日志已逐条写，这里只做收口）
+    $log('战斗结果处理完毕：' . ($defDown ? '守方被破坏' : '守方存活') . ' / ' . ($atkDown ? '攻方被破坏' : '攻方存活'));
+    return $out;
 }
 
 // シールド区张数（公开信息，前端要显示）。
@@ -2116,6 +2324,86 @@ function applyOps(array &$r, string $seat, array $ops): array {
                                                     ? '这些角色当前没有ダウン标记，无可兑现的破弃'
                                                     : '这些卡不在自己的场上，无法标记ダウン'];
                 }
+                break;
+            }
+            case 'attack': {
+                /* 攻击宣言（规则 1801-1805 / 1836 / 1400-1401）。
+                   只开战斗、不结算：结算必须由 battleResolve 显式触发，
+                   这样中间才有「バトル中宣言タイミング」的位置（S4 把 chain 嵌进来时不用改这里）。 */
+                $ids = $op['ids'] ?? [];
+                if (!is_array($ids) || !$ids || !is_scalar($ids[0])) break;
+                $cidI = (int)$ids[0];
+                $msg = battleAttackCheck($r, $seat, $cidI);
+                if ($msg !== '') { $secret['warn'][] = ['op' => 'attack', 'ids' => [$cidI], 'msg' => $msg]; break; }
+                $r['battle'] = ['a' => $cidI, 'd' => 0, 'seat' => $seat, 'ph' => 'defend', 'pri' => chainSeat($seat)];
+                addLog($r, $seat, '攻击宣言：角色 ' . $cidI . ' → 等待对方指定防御者（也可以不指定）');
+                break;
+            }
+            case 'defend': {
+                /* 守方指定防御者（规则 1838-1845）。
+                   `ids` 为空 / 缺省 = **不指定**（1845「防御側プレイヤーは防御の指定を行わないことができます」），
+                   这时直接进入 battle 阶段的结束表态，随后结算会走「只打牌库」那条手顺。 */
+                $b = battleOf($r);
+                if ($b === null) { $secret['warn'][] = ['op' => 'defend', 'ids' => [], 'msg' => '当前没有进行中的战斗']; break; }
+                $ids = $op['ids'] ?? [];
+                $cidI = (is_array($ids) && $ids && is_scalar($ids[0])) ? (int)$ids[0] : 0;
+                if ($cidI === 0) {
+                    if ($b['ph'] !== 'defend' || $seat !== $b['pri'] || $seat === $b['seat']) {
+                        $secret['warn'][] = ['op' => 'defend', 'ids' => [], 'msg' => '现在不是指定防御者的时机'];
+                        break;
+                    }
+                    $r['battle']['d']  = 0;
+                    $r['battle']['ph'] = 'battle';
+                    addLog($r, $seat, '不指定防御者 → 本次战斗直接对牌库造成伤害');
+                    break;
+                }
+                $msg = battleDefendCheck($r, $b, $seat, $cidI);
+                if ($msg !== '') { $secret['warn'][] = ['op' => 'defend', 'ids' => [$cidI], 'msg' => $msg]; break; }
+                $r['battle']['d']  = $cidI;
+                $r['battle']['ph'] = 'battle';
+                addLog($r, $seat, '指定防御者：角色 ' . $cidI . '（同列、未行动）');
+                break;
+            }
+            case 'battlePass': {
+                /* 结束自己在「バトル中宣言タイミング」的表态（规则 1827-1830 的 4/5/7 手顺）。
+                   双方都表态结束 → 战斗进入结算窗口（ph='result'），由 battleResolve 结算。
+                   ⚠️ S4 会把 chain 嵌进来：那时这个 op 的含义不变，只是中间多出 chain 的窗口。 */
+                $b = battleOf($r);
+                if ($b === null) { $secret['warn'][] = ['op' => 'battlePass', 'ids' => [], 'msg' => '当前没有进行中的战斗']; break; }
+                if ($b['ph'] !== 'battle') {
+                    $secret['warn'][] = ['op' => 'battlePass', 'ids' => [],
+                        'msg' => $b['ph'] === 'defend' ? '还在等对方指定防御者' : '已经可以结算了'];
+                    break;
+                }
+                if ($seat !== $b['pri']) {
+                    $secret['warn'][] = ['op' => 'battlePass', 'ids' => [],
+                        'msg' => '现在不是自己的表态时机（优先权在 P' . $b['pri'] . '）'];
+                    break;
+                }
+                if (!isset($r['battle']['passes']) || !is_array($r['battle']['passes']))
+                    $r['battle']['passes'] = ['1' => false, '2' => false];
+                $r['battle']['passes'][$seat] = true;
+                addLog($r, $seat, '结束战斗中的表态');
+                if (!empty($r['battle']['passes']['1']) && !empty($r['battle']['passes']['2'])) {
+                    $r['battle']['ph'] = 'result';
+                    addLog($r, $seat, '双方结束表态 → 战斗结果待结算');
+                } else {
+                    $r['battle']['pri'] = chainSeat($seat);
+                }
+                break;
+            }
+            case 'battleResolve': {
+                /* 战斗结算（规则 1857-1871）。只有进入 result 窗口、且轮到持有优先权的一方才能结算。 */
+                $b = battleOf($r);
+                if ($b === null) { $secret['warn'][] = ['op' => 'battleResolve', 'ids' => [], 'msg' => '当前没有进行中的战斗']; break; }
+                if ($b['ph'] !== 'result') {
+                    $secret['warn'][] = ['op' => 'battleResolve', 'ids' => [],
+                        'msg' => $b['ph'] === 'defend' ? '还在等对方指定防御者' : '双方还没都结束表态'];
+                    break;
+                }
+                $res = battleResolve($r, $b, function (string $m) use (&$r, $seat): void { addLog($r, $seat, $m); });
+                // 结算完清空战斗。**不清盘**：角色是否倒地、牌库掉了多少都在 battleResolve 里落定。
+                $r['battle'] = null;
                 break;
             }
             case 'shuffle': {

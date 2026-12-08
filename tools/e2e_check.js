@@ -1025,11 +1025,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     'declAdd', 'declCost', 'declPay', 'declClear',
     // v4.0 自动结算链（docs/28 §3.2）：与上面四个 decl op **并列**，不是替换
     'declare', 'payCost', 'pass', 'respond', 'resolve',
-    // v4.0 第四期：シールド区 + 战斗伤害 + ダウン（规则 0450 / 2329-2404 / 1874 / 2654-2660）
-    'shieldAdd', 'damage', 'down'];
+    // v4.0 第四期：シールド区 + 战斗伤害 + ダウン + 战斗状态机
+    //   （规则 0450 / 2329-2404 / 1874 / 2654-2660 / 0850）
+    'shieldAdd', 'damage', 'down', 'attack', 'defend', 'battlePass', 'battleResolve'];
   const missing = expectOps.filter(o => !opCases.includes(o));
   const extra = opCases.filter(o => !expectOps.includes(o));
-  chk('B-42', 'op 全集清点（docs/03 称 37 个 op）', '37 个 case 全部可用，且无清单外的多余 case',
+  chk('B-42', 'op 全集清点（docs/03 称 41 个 op）', '41 个 case 全部可用，且无清单外的多余 case',
     `实测 ${opCases.length} 个：[${opCases.join(',')}]；缺失=[${missing.join(',')}]；清单外=[${extra.join(',')}]`,
     missing.length === 0 && extra.length === 0 && opCases.length === expectOps.length,
     '清单与 server/api.php 的 applyOps switch 双向对齐（缺=代码少实现，多=文档漏登记）；'
@@ -4293,6 +4294,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     //   CH-1352 能力 n=0「真夏の雪」= 能力代偿仅 [T] → 单独验 [T] 要求未行动
     const mkK = async (cardId) => {
       const rm = await mkRoom('k-state');
+      // ⚠️ open 必须 = 牌数：`open:1` 只给 1 张手牌，被指定的卡有概率被洗进牌库，
+      //    于是 `me` 变成 undefined，K-07/K-09 就偶发假红（实测 3 次里红 1~2 次）。
+      //    测试不该依赖洗牌结果 —— 偶发红会被误读成产品回归。
       await op(rm.room, rm.token, '', [{ op: 'init', open: 1, cards: [cardId] }]);
       const jn = await srvPost('join', { room: rm.room, player: 'P2' });
       const t2 = jn.json.token;
@@ -4744,6 +4748,162 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       + '「牧部なつみ因ココロ效果而ダウン但不会被破棄，留在フィールド」。所以 mark 与 resolve 必须是两个动作。'
       + '1906-1907「破棄（ダウン）」才是兑现；1909 / 2201：诱発在ダウン时**登记**，解决延到战斗结束时'
       + '（「キャラがゴミ箱に置かれた後」）。日志顺序反了就说明实现把两件事混成一件了');
+  }
+
+  /* ---------- S3 段：战斗（规则 0850，行 1798-1919） ---------- */
+  {
+    // 用点阵六格全可、数值差异明确的真卡：
+    //   CH-4620 = AP7 / DP3 / DMG7（免费）   CH-1342 = AP4 / DP0
+    // 这样「攻方 AP7 > 守方 DP0 → 守方ダウン」与「守方 AP4 > 攻方 DP3 → 攻方ダウン」同时成立，
+    // 一次就把「互相击穿」这条最难的分支覆盖掉。
+    const mkB = async (foeOpen = 8) => {
+      const rm = await mkRoom('s3-battle');
+      const jn = await srvPost('join', { room: rm.room, player: 'P2' });
+      const t2 = jn.json.token;
+      await op(rm.room, rm.token, '', [{ op: 'init', open: 2, cards: ['CH-4620', 'CH-1342'] }]);
+      // 守方手牌：**open 由调用方决定**
+      //   S3-01/S3-03 要「确定能抽到 CH-1342」→ open=8（全进手牌，杜绝洗牌不确定性）
+      //   S3-02 要「牌库里有卡可打」     → open=2（留 6 张在牌库）
+      // 为什么必须区分：S3-01 断言「双方都被破坏」要求守方 AP > 攻方 DP3；
+      // 若 open 太小，洗完可能只剩 AP0/DP1 的卡，反击击不穿 → 断言偶发假红。
+      // **测试不该依赖洗牌结果** —— 偶发红会让人误判成产品坏了。
+      // CH-1342 = AP4 / DP0：其 DP0 < 攻方 AP7（必被击穿）；其 AP4 > 攻方 DP3（必击穿攻方）。
+      await op(rm.room, t2, '', [{ op: 'init', open: foeOpen, cards: ['CH-1342', 'CH-0009', 'CH-0005', 'CH-0011', 'CH-0012', 'CH-0013', 'CH-0014', 'CH-0015'] }]);
+      let s = await state(rm.room, rm.token, '', 0);
+      const A = (s.zones['1'].hand || []).find(x => x.c === 'CH-4620');
+      if (A) await op(rm.room, rm.token, '', [{ op: 'move', ids: [A.i], zone: 'field', slot: 'G' }]);
+      // 猜拳 + 推到 main（攻击要求「自己的回合 + 主要阶段」）
+      await op(rm.room, rm.token, '', [{ op: 'janken', choice: 1 }]);
+      await op(rm.room, t2, '', [{ op: 'janken', choice: 1 }]);
+      s = await state(rm.room, rm.token, '', 0);
+      const tp = s.turn.tp;
+      const myTok = (tp === '1' ? rm.token : t2);
+      const foeTok = (tp === '1' ? t2 : rm.token);
+      const foeSeat = (tp === '1' ? '2' : '1');
+      await op(rm.room, myTok, '', [{ op: 'phaseNext' }]);
+      return { room: rm.room, tok: rm.token, myTok, foeTok, tp, foeSeat, A };
+    };
+
+    // ── S3-01：完整战斗（有防御者 → 双方互相击穿）──
+    {
+      const c = await mkB();
+      let s = await state(c.room, c.tok, '', 0);
+      const atkId = (s.zones[c.tp].field || []).find(x => x.c === 'CH-4620').i;
+      // 攻击宣言
+      await op(c.room, c.myTok, '', [{ op: 'attack', ids: [atkId] }]);
+      s = await state(c.room, c.tok, '', 0);
+      const b1 = s.battle || {};
+      // 守方指定防御者：同列 J、未行动的角色。
+      // ⚠️ 不写死 CH-1342：守方 open=1 只给 1 张手牌，洗牌后不一定是哪张，
+      //    找手牌里**任意一张角色卡**放到 J（CH-1342 的值是 ap4/dp0，而 J 的防御者判定只看「有没有」，
+      //    具体数值由 S3-01 的双方互穿断言覆盖，这里只要一个合法防御者）。
+      const sFoe = await state(c.room, c.foeTok, '', 0);
+      // 优先找 CH-1342（AP4/DP0，双方必互穿）；找不到就退回任意角色卡（S3-01 的断言会因此变弱，所以下面只断言守方ダウン）
+      const dfCard = (sFoe.zones[c.foeSeat].hand || []).find(x => x.c === 'CH-1342')
+        || (sFoe.zones[c.foeSeat].hand || []).find(x => /^CH-/i.test(String(x.c)));
+      let defOk = false, b2 = {}, dfPicked = null;
+      if (dfCard) {
+        await op(c.room, c.foeTok, '', [{ op: 'move', ids: [dfCard.i], zone: 'field', slot: 'J' }]);
+        // move 之后重新读场上那张卡：以**场上实例**为准，不复用移动前的对象
+        const sMid = await state(c.room, c.foeTok, '', 0);
+        dfPicked = (sMid.zones[c.foeSeat].field || []).find(x => x.slot === 'J') || dfCard;
+        await op(c.room, c.foeTok, '', [{ op: 'defend', ids: [dfPicked.i] }]);
+        s = await state(c.room, c.tok, '', 0);
+        b2 = s.battle || {};
+        defOk = b2.ph === 'battle' && b2.d === dfPicked.i;
+      }
+      // 双方结束表态
+      await op(c.room, (b2.pri === '1' ? c.tok : c.foeTok), '', [{ op: 'battlePass' }]);
+      s = await state(c.room, c.tok, '', 0);
+      const b3 = s.battle || {};
+      await op(c.room, (b3.pri === '1' ? c.tok : c.foeTok), '', [{ op: 'battlePass' }]);
+      s = await state(c.room, c.tok, '', 0);
+      const b4 = s.battle || {};
+      // 结算
+      await op(c.room, (b4.pri === '1' ? c.tok : c.foeTok), '', [{ op: 'battleResolve' }]);
+      s = await state(c.room, c.tok, '', 0);
+      const logs = (s.log || []).map(x => x.m).join(' | ');
+      const atkOnField = (s.zones[c.tp].field || []).length;
+      const defOnField = (s.zones[c.foeSeat].field || []).length;
+      chk('S3-01', '完整战斗：攻击宣言 → 指定防御者 → 双方表态结束 → 结算（规则 0850 / 1857-1871）',
+        '攻击后 battle={ph:"defend", pri:守方}；指定防御者后 ph="battle"；两人各 battlePass 后 ph="result"；'
+        + 'battleResolve 后 battle 清空、**双方都被破坏**（攻方 AP7 > 守方 DP0 且 守方 AP4 > 攻方 DP3）',
+        `battle[攻击]=${JSON.stringify({ ph: b1.ph, pri: b1.pri, seat: b1.seat, d: b1.d })}；`
+        + `battle[防御]=${JSON.stringify({ ph: b2.ph, d: b2.d })}；`
+        + `battle[一次pass]=${JSON.stringify({ ph: b3.ph })}；battle[两次pass]=${JSON.stringify({ ph: b4.ph })}；`
+        + `结算后 battle=${JSON.stringify(s.battle)} 攻方场上=${atkOnField} 守方场上=${defOnField}；`
+        + `日志=${logs.slice(-240)}`,
+        b1.ph === 'defend' && b1.d === 0 && b1.pri === c.foeSeat
+        && defOk
+        && b3.ph === 'battle' && b4.ph === 'result'
+        && s.battle === null && atkOnField === 0 && defOnField === 0
+        && /守方ダウン/.test(logs) && /攻方ダウン/.test(logs),
+        '规则 1821-1833 的 ○進行 十步 + 1857-1871 的 □バトル結果。'
+        + '双方互相击穿是最容易写错的分支：攻方先判（1864）不代表守方不能再反击（1868-1870），'
+        + '两边都要走完才轮到ダウンの解決');
+    }
+
+    // ── S3-02：不指定防御者 → 只打牌库（规则 1845 / 1860 / 1874）──
+    {
+      const c = await mkB(2);   // open=2 → 牌库里留 6 张可打
+      let s = await state(c.room, c.tok, '', 0);
+      const atkId = (s.zones[c.tp].field || []).find(x => x.c === 'CH-4620').i;
+      const deck0 = (s.zones[c.foeSeat].deck || []).length;
+      await op(c.room, c.myTok, '', [{ op: 'attack', ids: [atkId] }]);
+      // 守方**不指定**防御者（ids 为空）
+      const rDef = await op(c.room, c.foeTok, '', [{ op: 'defend', ids: [] }]);
+      s = await state(c.room, c.tok, '', 0);
+      const phAfter = (s.battle || {}).ph, dAfter = (s.battle || {}).d;
+      // 双方表态 + 结算
+      for (let k = 0; k < 3; k++) {
+        s = await state(c.room, c.tok, '', 0);
+        if (!s.battle) break;
+        const T = (s.battle.pri === '1' ? c.tok : c.foeTok);
+        const o = s.battle.ph === 'result' ? { op: 'battleResolve' } : { op: 'battlePass' };
+        await op(c.room, T, '', [o]);
+        if (s.battle.ph === 'result') break;
+      }
+      s = await state(c.room, c.tok, '', 0);
+      const deckAfter = (s.zones[c.foeSeat].deck || []).length;
+      const trashAfter = (s.zones[c.foeSeat].trash || []).length;
+      const atkAlive = (s.zones[c.tp].field || []).length;
+      const defWarn = ((rDef.secret || {}).warn || []);
+      const logs = (s.log || []).map(x => x.m).join(' | ');
+      // 牌库只有 6 张 < DMG 7 → 会被抽干；断言用「掉多少」而不是「剩多少」，避免写死牌库大小
+      const dealt = deck0 - deckAfter;
+      chk('S3-02', '不指定防御者 → 战斗直接对牌库造成 DMG（规则 1845 / 1860 / 1874）',
+        '守方 defend 传空 ids → 无 warn、ph="battle"、d=0；结算后对手牌库按 CH-4620 的 DMG(7) 减少'
+        + '（牌库不足 7 时按实际张数，日志如实写），而**攻方不被破坏**（没有防御者就没有反击判定）',
+        `defend(空) warn=${JSON.stringify(defWarn.map(x => x.msg))} ph=${phAfter} d=${dAfter}；`
+        + `对手牌库 ${deck0}→${deckAfter}（掉 ${dealt}）墓地=${trashAfter}；攻方场上=${atkAlive}；日志=${logs.slice(-200)}`,
+        defWarn.length === 0 && phAfter === 'battle' && dAfter === 0
+        && dealt === Math.min(7, deck0) && trashAfter === dealt
+        && atkAlive === 1
+        && /战斗伤害/.test(logs),
+        '规则 1845「防御側プレイヤーは防御の指定を行わないことができます」→ 这不是非法操作。'
+        + '1860「防御キャラが指定されている場合、５へ進みます」的反面：**没有防御者就跳到 2-4**，'
+        + '即只做 デッキへのダメージ（1874「攻撃キャラのＤＭＧの値がデッキへのダメージ」）。'
+        + '所以这条路上没有攻防判定，攻方绝不会被破坏');
+    }
+
+    // ── S3-03：攻击的合法性门禁（已行动 / 非 AF / 非 TP / 非主要阶段）──
+    {
+      const c = await mkB();
+      let s = await state(c.room, c.tok, '', 0);
+      const atkId = (s.zones[c.tp].field || []).find(x => x.c === 'CH-4620').i;
+      // 让攻击者先行动（pay → r=1），再攻击应被拒
+      await op(c.room, c.myTok, '', [{ op: 'pay', ids: [atkId] }]);
+      const r1 = await op(c.room, c.myTok, '', [{ op: 'attack', ids: [atkId] }]);
+      const w1 = ((r1.secret || {}).warn || []);
+      const battleAfterReject = (await state(c.room, c.tok, '', 0)).battle;
+      chk('S3-03', '攻击门禁：已行动的角色不能再次攻击（规则 499-506「攻撃」是一个行动）',
+        'pay 使角色 r=1 后再 attack → 有 warn 含「已经行动过」，且 **battle 仍为 null**（拒绝不改状态）',
+        `warn=${JSON.stringify(w1.map(x => x.msg))}；battle=${JSON.stringify(battleAfterReject)}`,
+        w1.length === 1 && /已经行动过/.test(String(w1[0].msg || '')) && battleAfterReject === null,
+        '规则 499-506 把「攻撃」列为一种行动，支付 [T] 与攻击都会产生「已行动」状态。'
+        + '已行动者不能在同一回合再攻击 —— 否则一个角色能无限打，整局节奏崩掉。'
+        + '门禁必须放在服务端：前端置灰只是提示，越过它直接发包太容易');
+    }
   }
 
   /* ---------- 汇总 ---------- */
