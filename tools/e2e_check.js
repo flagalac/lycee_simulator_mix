@@ -815,9 +815,22 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const G_OK = ['CH-4426', 'CH-4426B', 'CH-0009', 'CH-0062', 'CH-0067'];   // DECK1 里 G 是红点的成员
   // ⚠️ 必须**先确认场上落成**再读 field[0]，否则任何一次合法拒绝都会把整轮 FATAL 掉
   //    （此前是直接 field[0].i，B-11 一红整轮就崩，后面 270 条全不跑，等于一个用例坏掉全部看不到结果）。
-  const hid = ((st1.zones['1'].hand.find(c => G_OK.includes(String(c.c)))
-    || st1.zones['1'].hand.find(c => !/^IT-/i.test(String(c.c)))
-    || st1.zones['1'].hand[0])).i;
+  // ⚠️ 不能靠「洗牌后手牌里恰好有能放 G 的卡」—— DECK1 里 CH-0062/CH-0067 各只有 1 张，
+  //    open 只给 3 张手牌，抽不到的几率不低，实测过整轮红（B-11 且连带 B-12）。
+  //    这里**主动保证**：手牌里没有就按卡号点名从牌库抽一张 G 可登场的卡。
+  let hid = (st1.zones['1'].hand.find(c => G_OK.includes(String(c.c))))?.i;
+  if (hid === undefined) {
+    // 手牌里没有 → 从牌库抽到有为止（最多 12 次，避免牌库空了死循环）
+    for (let k = 0; k < 12; k++) {
+      const s2 = await state(RID, T1, '', 0);
+      const hitH = (s2.zones['1'].hand || []).find(c => G_OK.includes(String(c.c)));
+      if (hitH) { hid = hitH.i; break; }
+      if (!((s2.zones['1'].deck || []).length)) break;
+      await op(RID, T1, '', [{ op: 'draw', n: 1 }]);
+    }
+  }
+  // 兜底：真是抽不到就用手牌第一张非道具卡（层位判定仍需成立），并让断言如实记录
+  if (hid === undefined) hid = (st1.zones['1'].hand.find(c => !/^IT-/i.test(String(c.c))) || st1.zones['1'].hand[0] || {}).i;
   // 场地已格位化（docs/09）：落点用官方 6 格位字母，不再回填自由 x/y，层级由卡号前缀推导
   st1 = await op(RID, T1, '', [{ op: 'move', ids: [hid], zone: 'field', slot: 'G' }]);
   // ⚠️ 一律用 fld1 取卡，**不要直接 field[0].i**：卡没落成时（合法拒绝）会抛 TypeError，
@@ -4308,12 +4321,20 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       const me = (st.zones['1'].hand || []).find(x => x.c === cardId);
       return { room: rm.room, tok: rm.token, t2, me };
     };
-    // 把一条链走完（付费 → 双方 pass → resolve），让下一次能力对应用得上干净窗口
+    // 把一条链走完（付费 → 双方 pass → resolve），让下一次能力对应用得上干净窗口。
+    // 返回 true 只代表**确实清空了**。
+    // ⚠️ 僵局签名**必须包含 priority**：response 窗口下 pass 会让优先权交替，
+    //    只看 window+条目数会把这个正常交替误判成僵局并提前返回 false（实测 4/4 全红）。
+    //    真僵局的判据是「窗口 + 优先权 + 条目数」三者全都没变。
     const drainK = async (room, tok, t2) => {
       const T = s => (s === '1' ? tok : t2);
-      for (let k = 0; k < 16; k++) {
+      let lastSig = '';
+      for (let k = 0; k < 24; k++) {
         const s = await state(room, tok, '', 0);
         if (!s.chain) return true;
+        const sig = `${s.chain.window}|${s.chain.priority}|${(s.chain.items || []).length}`;
+        if (sig === lastSig && k > 0) return false;
+        lastSig = sig;
         for (const it of s.chain.items) {
           if (!it.needsCost || it.paid === true) continue;
           const ss = await state(room, T(it.seat), '', 0);
@@ -4355,18 +4376,20 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     // ── K-07：次数上限（１ターンに１回）──
     {
       const c = await mkK('CH-0695');
-      let warn1 = [], warn2 = [];
+      let warn1 = [], warn2 = [], opened1 = false, opened2 = false, drained1 = null;
       if (c.me) {
         await op(c.room, c.tok, '', [{ op: 'move', ids: [c.me.i], zone: 'field', slot: 'J' }]);
         const st1 = await state(c.room, c.tok, '', 0);
         const onF = (st1.zones['1'].field || []).find(x => x.c === 'CH-0695');
-        if (onF && await openK(c)) {
+        opened1 = !!(onF && await openK(c));
+        if (opened1) {
           const a1 = await op(c.room, c.tok, '', [{ op: 'respond', ability: { i: onF.i, n: 1 } }]);
           warn1 = (a1.secret && a1.secret.warn) || [];
-          await drainK(c.room, c.tok, c.t2);
+          drained1 = await drainK(c.room, c.tok, c.t2);
           // 同 K-09：上一条链把 P2 手牌吃光 → 补一张再开第二条链
           await refillK(c.room, c.t2);
-          if (await openK(c)) {
+          opened2 = await openK(c);
+          if (opened2) {
             const a2 = await op(c.room, c.tok, '', [{ op: 'respond', ability: { i: onF.i, n: 1 } }]);
             warn2 = (a2.secret && a2.secret.warn) || [];
           }
@@ -4376,8 +4399,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       chk('K-07', '「１ターンに１回まで使用可能」的能力第 2 次被拒（规则 1143-1144 / 1949）',
         'CH-0695 能力 n=1 摆上场；第 1 次 respond ability → 无 warn、进链；走完整条链后再发第 2 次 → '
         + '有 warn 且文案含「本回合已经用过」',
-        `第1次 warn=${JSON.stringify(warn1)}；第2次 warn=${JSON.stringify(warn2)}`,
-        warn1.length === 0 && warn2.length === 1
+        `开链1=${opened1} 开链2=${opened2} 第一次drain=${drained1}；`
+        + `第1次 warn=${JSON.stringify(warn1)}；第2次 warn=${JSON.stringify(warn2)}`,
+        opened1 === true && opened2 === true && drained1 === true
+        && warn1.length === 0 && warn2.length === 1
         && /本回合已经用过/.test(String(warn2[0].msg || '')),
         '规则 1143-1144「使用回数の制限を超えている場合、主要素に指定できません」「１ターンに１回まで等の使用回数は'
         + 'この時点で加算・判定されます」→ 判定点就是能力宣言时；1949「宣言型効果は１ターンに１回まで宣言できます」。'
@@ -4421,24 +4446,26 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     {
       const c = await mkK('CH-1352');   // 能力代偿仅 [T]
       let warnIdle = [], warnActed = [], rBefore = null, rAfter = null;
+      let opened1 = false, opened2 = false, drained1 = null;
       if (c.me) {
         await op(c.room, c.tok, '', [{ op: 'move', ids: [c.me.i], zone: 'field', slot: 'H' }]);
         let st1 = await state(c.room, c.tok, '', 0);
         const onF = (st1.zones['1'].field || []).find(x => x.c === 'CH-1352');
         rBefore = onF && onF.r;
-        if (onF && await openK(c)) {
+        opened1 = !!(onF && await openK(c));
+        if (opened1) {
           const a1 = await op(c.room, c.tok, '', [{ op: 'respond', ability: { i: onF.i, n: 0 } }]);
           warnIdle = (a1.secret && a1.secret.warn) || [];
-          await drainK(c.room, c.tok, c.t2);
+          drained1 = await drainK(c.room, c.tok, c.t2);
         }
         // pay → r=1（已行动）。**必须在链清空之后**再 pay，否则 pay 会进到正在走的链里。
         await op(c.room, c.tok, '', [{ op: 'pay', ids: [onF.i] }]);
         st1 = await state(c.room, c.tok, '', 0);
         rAfter = ((st1.zones['1'].field || []).find(x => x.c === 'CH-1352') || {}).r;
-        // 上一条链把 P2 的手牌当费用吃光了 → 先补一张，否则 openK 开不出第二条链，
-        // 「已行动时应有 warn」会变成空数组（偶发假红）。
+        // 上一条链把 P2 的手牌当费用吃光了 → 先补一张，否则 openK 开不出第二条链。
         await refillK(c.room, c.t2);
-        if (await openK(c)) {
+        opened2 = await openK(c);
+        if (opened2) {
           const a2 = await op(c.room, c.tok, '', [{ op: 'respond', ability: { i: onF.i, n: 0 } }]);
           warnActed = (a2.secret && a2.secret.warn) || [];
         }
@@ -4447,9 +4474,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       chk('K-09', '[T] 代偿要求角色未行动：已行动的角色不能支付 [T]（规则 1289-1290 / 1293）',
         'CH-1352 能力 n=0 的代偿就是 [T]；未行动（r=0）时对应成功、无 warn；'
         + 'pay 把角色变 r=1 后再发同一条能力 → 有 warn 且文案含「已行动」',
-        `r 未行动时=${rBefore}；未行动时 warn=${JSON.stringify(warnIdle)}；`
+        `开链1=${opened1} 开链2=${opened2} 第一次drain=${drained1}；`
+        + `r 未行动时=${rBefore}；未行动时 warn=${JSON.stringify(warnIdle)}；`
         + `pay 后 r=${rAfter}；已行动时 warn=${JSON.stringify(warnActed)}`,
-        rBefore === 0 && warnIdle.length === 0 && rAfter === 1 && warnActed.length === 1
+        opened1 === true && opened2 === true && drained1 === true
+        && rBefore === 0 && warnIdle.length === 0 && rAfter === 1 && warnActed.length === 1
         && /已行动/.test(String(warnActed[0].msg || '')),
         '规则 1289-1290「[T] の支払いの対象に指定できません：未行動状態でないキャラクターカード」+'
         + '1293「未行動状態のキャラ１体を行動済み状態にします」。本项目的「已行动」标记是 field 上的 r=1'
@@ -5066,37 +5095,49 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const rSpec = await op(rmAB.room, rmAB.token, '', [{ op: 'ability', ids: [AAB.i], name: 'Repeat' }]);
     const wSpec = ((rSpec.secret || {}).warn || []);
 
-    // ② B 档（ペナルティ）：规则有定义，但依赖使用回数/予約 → 明确告知
+    // ② 誘発型（ペナルティ）：规则明写「このキャラが場を離れたとき」→ **不是可主动使用的动作**
     const rB = await op(rmAB.room, rmAB.token, '', [{ op: 'ability', ids: [AAB.i], name: 'ペナルティ' }]);
     const wB = ((rB.secret || {}).warn || []);
 
-    // ③ A 档（サポーター）：进实际逻辑 —— 无战斗时被拒（说明真的分发到 supportApply 了，不是笼统拒绝）
-    const rA = await op(rmAB.room, rmAB.token, '', [{ op: 'ability', ids: [AAB.i], name: 'サポーター' }]);
-    const wA = ((rA.secret || {}).warn || []);
+    // ③ 常時型（アグレッシブ）：持续生效、无动作 → 文案必须与②不同
+    //    ⚠️ 这条同时钉住一个曾经的真 bug：アグレッシブ 在 basicAbilityAction 里也留着映射，
+    //       若「先查映射再查类型」，它会绕过类型判断被当成可执行能力。
+    const rT = await op(rmAB.room, rmAB.token, '', [{ op: 'ability', ids: [AAB.i], name: 'アグレッシブ' }]);
+    const wT = ((rT.secret || {}).warn || []);
 
-    // ④ 能力序号越界 → 拒绝（不能靠 name 绕过）
+    // ④ 宣言型但需指定具体卡（コンバート：[構成キャラ]→[登場キャラ] 两个选择都不是能猜的）
+    const rD = await op(rmAB.room, rmAB.token, '', [{ op: 'ability', ids: [AAB.i], name: 'コンバート' }]);
+    const wD = ((rD.secret || {}).warn || []);
+
+    // ⑤ 能力序号越界 → 拒绝（不能靠 name 绕过）
     const rBad = await op(rmAB.room, rmAB.token, '', [{ op: 'ability', ids: [AAB.i], n: 99 }]);
     const wBad = ((rBad.secret || {}).warn || []);
 
-    chk('AB-01', '基本能力按「能力名」分三档分发（规则 1100）；一个 op 覆盖全部 17 种 + 特殊能力',
-      '① 传特殊能力名（Repeat）→ warn 说「是特殊能力，需手动处理」；'
-      + '② 传 B 档基本能力（ペナルティ）→ warn 说「需要额外的对局状态」，与①区分开；'
-      + '③ 传 A 档（サポーター）→ warn 是 **「现在没有进行中的战斗」**（说明真分发到了 supportApply，'
-      + '而不是被笼统拒掉）；④ 能力序号越界 → 拒绝',
-      `特殊能力 warn=${JSON.stringify(wSpec.map(x => x.msg))}；`
-      + `B 档 warn=${JSON.stringify(wB.map(x => x.msg))}；`
-      + `A 档 warn=${JSON.stringify(wA.map(x => x.msg))}；`
-      + `越界 warn=${JSON.stringify(wBad.map(x => x.msg))}`,
+    chk('AB-01', '基本能力按「规则书的 ○効果型」分类分发（规则 1100/2057-2259）',
+      '四类各给不同反馈，**不是同一句「请手动处理」**：'
+      + '① 特殊能力（Repeat，不在 17 条里）→「是特殊能力」；'
+      + '② 誘発型（ペナルティ）→「在特定时机自动触发，不能主动使用」；'
+      + '③ 常時型（アグレッシブ）→「持续生效，不需要主动使用」；'
+      + '④ 宣言型但需指定卡（コンバート）→「需要指定具体的卡」；'
+      + '⑤ 能力序号越界 → 拒绝',
+      `特殊能力=${JSON.stringify(wSpec.map(x => x.msg))}；`
+      + `誘発型=${JSON.stringify(wB.map(x => x.msg))}；`
+      + `常時型=${JSON.stringify(wT.map(x => x.msg))}；`
+      + `宣言需选卡=${JSON.stringify(wD.map(x => x.msg))}；`
+      + `越界=${JSON.stringify(wBad.map(x => x.msg))}`,
       wSpec.length === 1 && /特殊能力/.test(String(wSpec[0].msg || ''))
-      && wB.length === 1 && /额外的对局状态/.test(String(wB[0].msg || ''))
-      && wA.length === 1 && /没有进行中的战斗/.test(String(wA[0].msg || ''))
+      && wB.length === 1 && /诱発型/.test(String(wB[0].msg || '')) && /不能主动使用/.test(String(wB[0].msg || ''))
+      && wT.length === 1 && /常时型/.test(String(wT[0].msg || ''))
+      && wD.length === 1 && /需要指定具体的卡/.test(String(wD[0].msg || ''))
       && wBad.length === 1 && /越界/.test(String(wBad[0].msg || '')),
-      '这是本轮的架构要点。卡池实测：**18 种基本能力覆盖 6676 条目**，'
-      + '而「特殊能力」有 **5361 种**、绝大多数只出现 1-3 次。'
-      + '按卡实现等于把同一套规则写 823 遍，且每加一张卡都要动代码 —— 层级错了。'
-      + '正确切分是「基本能力按能力实现一次（规则书 1100 逐条定义，行为固定）」+「特殊能力走提示原文」。'
-      + '三档分开报告的意义：玩家能立刻知道「这个我能点」还是「这个要我自己处理」，'
-      + '而不是所有能力都得到同一句含糊的「请手动处理」');
+      '本轮的架构要点（修正了我此前用「A/B/C 档」这种自造分法的错误）：'
+      + '规则书对每个 ■基本能力 都明写了 `○効果型`，**那个字段直接决定它能不能被「使用」**。'
+      + '实测 17 种的分布：宣言型 5 / 誘発型 6 / 特殊型 3 / 常時型 1 / コスト型 1。'
+      + '關鍵：「把誘発型搬进可主动调用的能力」在语义上就是错的 ——'
+      + '誘発型只能由时机触发，玩家点一下「使用ペナルティ」在规则里不存在这个动作。'
+      + '它们要的是**诱発引擎**（离场/ダウン/战斗结束/登场 这些时机自动跑），不是 ability op 的分支。'
+      + '顺带修掉一个真 bug：`チャージ`(誘発型) 与 `アグレッシブ`(常時型) 在 basicAbilityAction 里也留着映射，'
+      + '若先查映射就会**绕过类型判断**，让诱発型能力被主动使用成功 —— 已改为**类型检查优先**');
   }
 
   /* ---------- RV 段：予約体系（docs/36 p10，Master 裁决 D7） ----------
