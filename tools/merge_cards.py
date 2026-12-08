@@ -39,6 +39,13 @@ for uid, uv in U.items():
             'cost': [a for a in s['cost'] if a in ATTR],
             'ex': s['ex'],
             'ap': s['ap'], 'dp': s['dp'], 'sp': s['sp'],
+            # DMG（ダメージ）：规则 1874「攻撃キャラのＤＭＧの値がデッキへのダメージ」。
+            # ⚠️ **它是独立字段，不是 ap 的派生副本**（Master 2026-12-08 裁决）：
+            #    · OVERTURE（本作）的卡面不印 DMG，其值恒等于「元のＡＰ」＝ ap；
+            #    · 但**后续导入 LO（旧版 Lycee）卡时会出现 ap != dmg**，所以必须独立存。
+            #    · 初次生成没有独立数据源时，默认取 ap（**只在缺失时兜底，不是恒等式**）。
+            # 数据源优先级：spider 若给了 dmg 就用它 → 否则退回 ap。
+            'dmg': (s['dmg'] if s.get('dmg') is not None else s['ap']),
             'eff': s['eff'],
             'orig': s['orig'], 'ill': s['ill'], 'qa': s['qa'],
             'k': bool(uv['isKira']),
@@ -47,7 +54,7 @@ for uid, uv in U.items():
         stat['unity_only'] += 1
         rec = {'n': uv['cardName'], 't': CT[uv['cardType']], 'a': ua,
                'jp': [JPCN[a] for a in ua], 'cost': [], 'ex': uv['EX'],
-               'ap': None,'dp': None,'sp': None,'eff':'','orig':'','ill':'','qa':'',
+               'ap': None,'dp': None,'sp': None,'dmg': None,'eff':'','orig':'','ill':'','qa':'',
                'k': bool(uv['isKira'])}
     out[uid] = rec
 

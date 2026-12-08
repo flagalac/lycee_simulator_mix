@@ -73,23 +73,15 @@ function cardLayer(string $cid): string {
  * → 返回 0（= 免费）。这是唯一不会把人卡死的退化：免费卡当场 paid=true，付费卡照样等 payCost。
  */
 function cardCostCount(string $cid): int {
-    static $cards = null;
-    if ($cards === null) {
-        $cards = [];
-        $file  = dirname(__DIR__) . '/web/cards.json';   // server/api.php → 仓库根/web/cards.json
-        if (is_file($file)) {
-            $j = json_decode((string)file_get_contents($file), true);
-            if (is_array($j) && isset($j['cards']) && is_array($j['cards'])) $cards = $j['cards'];
-        }
-    }
-    $c = $cards[$cid] ?? null;
-    if (!is_array($c)) return 0;
+    $c = cardRecord($cid);
+    if ($c === null) return 0;
     $cost = $c['cost'] ?? null;
     return is_array($cost) ? count($cost) : 0;
 }
-// 卡号 → cost[] / a[]（P1 费用属性匹配用）。返回 null = 卡不在库（调用方按「数据缺失」处理）。
-// 与 cardCostCount() 读同一份 cards.json、同一个 static 缓存 —— 两处各读一遍文件迟早有一处忘了刷新。
-function cardCostInfo(string $cid): ?array {
+// 卡号 → 整条卡数据（唯一入口：所有需要读 cards.json 字段的函数都走这里，共用同一份 static 缓存）。
+// 为什么统一：cardCostCount / cardCostInfo / cardDmg / cardAbility 各读一遍文件的话，
+// 迟早有一处忘了刷新缓存，或对「字段缺失」的处理口径不一致 —— 那类不一致不会报错，只会静默算错。
+function cardRecord(string $cid): ?array {
     static $cards = null;
     if ($cards === null) {
         $cards = [];
@@ -100,7 +92,31 @@ function cardCostInfo(string $cid): ?array {
         }
     }
     $c = $cards[$cid] ?? null;
-    if (!is_array($c)) return null;
+    return is_array($c) ? $c : null;
+}
+/**
+ * 卡号 → DMG（ダメージ）。返回 null = 数据缺失（调用方按「不猜」处理，绝不默认成 0 或 ap）。
+ *
+ * 规则依据：`1874`「攻撃キャラのＤＭＧの値がデッキへのダメージです」。
+ *
+ * ⚠️ **`dmg` 是独立字段，不是 `ap` 的派生值**（Master 2026-12-08 裁决）：
+ *   · OVERTURE（本作）卡面不印 DMG，其值恒等于「元のＡＰ」，所以当前数据里 `dmg === ap`；
+ *   · 但**导入 LO（旧版）卡时会出现 `ap != dmg`**，所以绝不能在这里写成 `return ap`——
+ *     那样 LO 卡会静默算错伤害，且没有任何报错。
+ *   · 也**不要**退回 `ap` 做兜底：数据缺失就该让调用方走「提示原文」，
+ *     静默顶替 = 替玩家猜一个数值（AGENTS §0）。
+ */
+function cardDmg(string $cid): ?int {
+    $c = cardRecord($cid);
+    if ($c === null) return null;
+    $d = $c['dmg'] ?? null;
+    if ($d === null || !is_numeric($d)) return null;
+    return (int)$d;
+}
+// 卡号 → cost[] / a[]（P1 费用属性匹配用）。返回 null = 卡不在库（调用方按「数据缺失」处理）。
+function cardCostInfo(string $cid): ?array {
+    $c = cardRecord($cid);
+    if ($c === null) return null;
     $cost = isset($c['cost']) && is_array($c['cost']) ? array_values($c['cost']) : [];
     $a    = isset($c['a'])    && is_array($c['a'])    ? array_values($c['a'])    : [];
     return ['cost' => $cost, 'a' => $a];
