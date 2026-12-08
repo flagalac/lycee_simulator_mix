@@ -3637,6 +3637,134 @@ function tapOps(w) {
       await sleep(60);
       dc.n.dom.window.close();
     }
+
+    /* ─────── BE. 战斗 UI（规则 0850）：战斗状态条 + 防御者入口 ───────
+     * 只测**前端能否把服务端状态正确呈现并发出正确的 wire**，
+     * 判定本身由 e2e 的 S3-01~03 覆盖 —— 两层各测各的，不重复也不遗漏。 */
+    {
+      const db = await mkDesk('UI战斗');
+      // 摆一个自己 AF 上的角色（CH-4620 = AP7/DP3，六格全可）+ 一个后卫（CH-1342）
+      await db.w.eval(`
+        me = me || {};
+        S.zones = S.zones || {};
+      `);
+      await sleep(60);
+      // 造一个最小 state：不依赖真实房间流程，直接喂给渲染层
+      const setup = await db.w.eval(`
+        (function(){
+          S.zones['1'] = S.zones['1'] || {};
+          S.zones['1'].field = [
+            { i: 101, c: 'CH-4620', f: true, r: 0, slot: 'G', layer: 'char' },
+            { i: 102, c: 'CH-1342', f: true, r: 0, slot: 'J', layer: 'char' }
+          ];
+          S.zones['1'].hand = []; S.zones['1'].deck = []; S.zones['1'].trash = [];
+          S.zones['1'].exile = []; S.zones['1'].decl = []; S.zones['1'].shield = []; S.zones['1'].tapped = [];
+          S.zones['2'] = S.zones['2'] || {};
+          S.zones['2'].field = []; S.zones['2'].hand = []; S.zones['2'].deck = [];
+          S.zones['2'].trash = []; S.zones['2'].exile = []; S.zones['2'].decl = [];
+          S.zones['2'].shield = []; S.zones['2'].tapped = [];
+          S.turn = { no: 1, tp: '1', phase: 'main', drawn: false };
+          S.chain = null;
+          S.battle = null;
+          renderTable();
+          return { ok: true };
+        })()
+      `);
+      await sleep(80);
+
+      // ① 无战斗时不出现战斗条；且攻击者右键菜单里有「攻击」
+      const noBar = await db.w.eval(`!!document.querySelector('#battleBar')`);
+      // 打开攻击者的场上菜单，确认「⚔ 攻击」出现
+      const hasAttackItem = await db.w.eval(`
+        (function(){
+          fieldCardMenu('1', { i: 101, c: 'CH-4620', f: true, r: 0, slot: 'G', layer: 'char' });
+          const btns = Array.from(document.querySelectorAll('#modal button')).map(b => b.textContent || '');
+          const hit = btns.some(t => t.indexOf('攻击') >= 0);
+          closeModal();
+          return hit;
+        })()
+      `);
+      await sleep(60);
+
+      // ② 进入「等待指定防御者」：战斗条 + 「指定防御者」/「不指定」两个出口
+      const defendUI = await db.w.eval(`
+        (function(){
+          S.battle = { a: 101, d: 0, seat: '2', ph: 'defend', pri: '1' };   // 对方攻击、轮到我（1P）表态
+          renderTable();
+          const bar = document.querySelector('#battleBar');
+          const pick = document.querySelector('#btnDefendPick');
+          const none = document.querySelector('#btnDefendNone');
+          return { hasBar: !!bar, hasPick: !!pick, hasNone: !!none,
+                   txt: bar ? bar.textContent : '',
+                   phase: bar ? bar.dataset.phase : '', pri: bar ? bar.dataset.priority : '' };
+        })()
+      `);
+      await sleep(60);
+
+      // ③ 点「不指定」→ wire 必须发 {op:'defend', ids:[]}（空 ids 是合法的「不指定」，不是非法输入）
+      // ⚠️ 用 mkDesk 返回的 db.sent（tapOps 抓到的 wire 数组），不要引用未定义的全局名 ——
+      //    上一版写成 OPW，直接 ReferenceError 把整轮 159 条全崩掉。
+      const before = db.sent.length;
+      await db.w.eval(`
+        (function(){
+          const b = document.querySelector('#btnDefendNone');
+          if (b) b.click();
+        })()
+      `);
+      await sleep(150);
+      const wireNone = db.sent.slice(before);
+
+      // ④ 结算窗口：给「结算战斗」按钮
+      const resultUI = await db.w.eval(`
+        (function(){
+          S.battle = { a: 101, d: 102, seat: '2', ph: 'result', pri: '1' };
+          renderTable();
+          const btn = document.querySelector('#btnBattleResolve');
+          const bar = document.querySelector('#battleBar');
+          return { hasResolve: !!btn, phase: bar ? bar.dataset.phase : '',
+                   txt: bar ? bar.textContent : '' };
+        })()
+      `);
+      await sleep(60);
+
+      // ⑤ 不是自己表态时不给自己按钮（只在对方那半边画，自己这半边没有按钮）
+      const notMyTurn = await db.w.eval(`
+        (function(){
+          S.battle = { a: 101, d: 0, seat: '2', ph: 'defend', pri: '2' };   // 优先权在对方
+          renderTable();
+          return { hasPick: !!document.querySelector('#btnDefendPick'),
+                   hasNone: !!document.querySelector('#btnDefendNone'),
+                   hasBar: !!document.querySelector('#battleBar') };
+        })()
+      `);
+
+      chk('BE-01', '战斗 UI：无战斗不显示战斗条 / 攻击入口按条件出现 / 状态条随阶段给出正确按钮',
+        '① battle=null 时 #battleBar 不存在；攻击者在 main+自己回合+AF+未行动时右键菜单出现「攻击」；'
+        + '② ph="defend" 且轮到我 → 战斗条存在，且同时有「指定防御者」与「不指定」两个出口'
+        + '（不指定是规则允许的操作，不能只给一个按钮）；'
+        + '③ 点「不指定」发出 {op:"defend", ids:[]}；'
+        + '④ ph="result" 且轮到我 → 出现「结算战斗」；'
+        + '⑤ 优先权在对方时，自己这半边不出现任何战斗按钮（但仍能看到战斗条）',
+        `无战斗时 bar=${noBar} 菜单含攻击=${hasAttackItem}；`
+        + `defend 态 bar=${defendUI.hasBar} pick=${defendUI.hasPick} none=${defendUI.hasNone}`
+        + ` phase=${JSON.stringify(defendUI.phase)} pri=${JSON.stringify(defendUI.pri)} txt=${JSON.stringify(String(defendUI.txt).slice(0, 40))}；`
+        + `点不指定 wire=${JSON.stringify(wireNone.map(o => ({ op: o.op, ids: o.ids })))}；`
+        + `result 态 resolveBtn=${resultUI.hasResolve} phase=${JSON.stringify(resultUI.phase)}；`
+        + `非我优先 pick=${notMyTurn.hasPick} none=${notMyTurn.hasNone} bar=${notMyTurn.hasBar}`,
+        noBar === false && hasAttackItem === true
+        && defendUI.hasBar === true && defendUI.hasPick === true && defendUI.hasNone === true
+        && defendUI.phase === 'defend' && defendUI.pri === '1'
+        && wireNone.length === 1 && wireNone[0].op === 'defend'
+        && Array.isArray(wireNone[0].ids) && wireNone[0].ids.length === 0
+        && resultUI.hasResolve === true && resultUI.phase === 'result'
+        && notMyTurn.hasPick === false && notMyTurn.hasNone === false && notMyTurn.hasBar === true,
+        '规则 0845/1845「防御側プレイヤーは防御の指定を行わないことができます」→ 「不指定」必须是**一等公民按钮**，'
+        + '不能藏在角落或干脆不提供；否则玩家会以为非选不可，而服务端 defend 空 ids 本来就是合法的。'
+        + '另一方面，优先权不在自己时绝不能给按钮 —— 点了只会收到一条拒绝提示，等于先罚玩家一次');
+
+      await sleep(60);
+      db.n.dom.window.close();
+    }
   }
 
   /* ─────── L. 汇总 ─────── */

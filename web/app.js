@@ -62,6 +62,126 @@ const isDone = c => (c.layer === 'char' || c.layer == null) && c.r === 1;
 // ⚠️ 它与「已行动」（r=1）是**两个独立状态**：ダウン 的卡不一定 r=1，反之亦然。
 // 也与「横置」无关 —— 横置只是摆放方向（规则 144-145）。
 const isDowned = c => !!(c && c.dn);
+
+/* ── 战斗 UI（规则 0850）─────────────────────────────────────────────────
+ * 三层入口，各管一段，互不越权：
+ *   ① 右键「⚔ 攻击」 —— 发起战斗（本文件 canAttackWith 控显隐）
+ *   ② 战斗状态条     —— 显示「谁在打谁 / 轮到谁」，并给当前该动的人按钮
+ *   ③ 防御者选择浮层 —— 守方指定防御者（复用 modal()，不造第二套浮层）
+ *
+ * ⚠️ 前端一律只做「提示 + 收集输入」，判据全在服务端：
+ *    battleAttackCheck / battleDefendCheck / battleResolve。
+ *    重复判据不是冗余 —— 前端置灰只是提示，越过它直接发包太容易（AGENTS 里同一条纪律）。
+ */
+
+// 这个角色现在能不能发起攻击？与服务端 battleAttackCheck() 的判据对齐。
+// 返回 '' = 可以；非空 = 为什么不行（用于置灰与 title，**不含规则行号**）。
+function attackBlockedReason(c) {
+  if (!c || !isCharCard(c)) return '只有角色可以攻击';
+  const b = S && S.battle;
+  if (b) return '正在进行一场战斗';
+  if (S && S.chain) return '连锁进行中';
+  if (c.r === 1) return '已经行动过，唤醒后才能再攻击';
+  const slot = String(c.slot || '');
+  if (!['G', 'H', 'I'].includes(slot)) return '只有前卫（AF）的角色可以攻击';
+  const t = (S && S.turn) || {};
+  if (String(t.tp || '1') !== mySeat()) return '只有在自己的回合才能攻击';
+  if (String(t.phase || '') !== 'main') return '只能在主要阶段攻击';
+  return '';
+}
+function canAttackWith(c) { return attackBlockedReason(c) === ''; }
+
+// 战斗状态条：显示在哪、轮到谁、该做什么。
+// 挂在宣言区的区名行上（与 paintChainBar 同一个落点），保证两套状态提示不会各占一块地方。
+function paintBattleBar(dz, p) {
+  if (!dz || p !== mySeat()) return;          // 只画自己那半边
+  const b = S && S.battle;
+  if (!b) return;                             // 没有战斗 ⇒ 静默不画
+  const bar = document.createElement('div');
+  bar.className = 'decl-chain-bar battle-bar';   // 复用链条的样式，只加一个语义 class 便于差异
+  bar.id = 'battleBar';
+  bar.dataset.phase = String(b.ph || '');
+  bar.dataset.priority = String(b.pri || '');
+  const label = document.createElement('span');
+  label.className = 'decl-chain-text';
+  const who = b.seat === '1' ? 'P1' : 'P2';
+  const foeSeatName = b.seat === '1' ? 'P2' : 'P1';
+  // 文案只说「是什么」：不写规则行号（AGENTS §4）
+  label.textContent = b.ph === 'defend'
+    ? `战斗中：${who} 攻击中 · 等待 ${foeSeatName} 指定防御者`
+    : (b.ph === 'battle'
+        ? `战斗中：${who} 攻击中 · ${b.pri === mySeat() ? '轮到你表态' : '等待对方表态'}`
+        : `战斗结果待结算 · ${b.pri === mySeat() ? '轮到你结算' : '等待对方结算'}`);
+  label.title = '战斗流程：攻击宣言 → 防守方指定同列、未行动的后卫（可不指定）→ 双方结束表态 → 结算。'
+    + '不指定防御者时，攻击直接对牌库造成伤害，攻守双方都不会因此倒下';
+  bar.appendChild(label);
+
+  const mkBtn = (id, text, tip, fn) => {
+    const x = document.createElement('button');
+    x.type = 'button'; x.id = id; x.className = 'decl-chain-btn'; x.textContent = text; x.title = tip;
+    x.onpointerdown = e => e.stopPropagation();      // 区容器挂着右键菜单，按钮不能把事件冒上去
+    x.onclick = e => { e.stopPropagation(); fn(); };
+    bar.appendChild(x);
+    return x;
+  };
+
+  const mine = b.pri === mySeat();
+  if (b.ph === 'defend') {
+    // 只有守方能动作；且**必须给「不指定」这个出口**（规则 1845 明确允许不指定）
+    if (mine && mySeat() !== b.seat) {
+      mkBtn('btnDefendPick', '指定防御者', '选一个与自己后卫（DF）、与攻击者同列、且未行动的角色来挡',
+        () => battleDefendMenu());
+      mkBtn('btnDefendNone', '不指定', '不指定防御者：这次攻击会直接对牌库造成伤害，但你场上的角色不会因此倒下',
+        () => op({ op: 'defend', ids: [] }));
+    }
+  } else if (b.ph === 'battle') {
+    if (mine) {
+      mkBtn('btnBattlePass', '结束表态', '结束你在这次战斗中的表态。双方都结束后进入结算窗口',
+        () => op({ op: 'battlePass' }));
+    }
+  } else if (b.ph === 'result') {
+    if (mine) {
+      mkBtn('btnBattleResolve', '结算战斗', '按 AP / DP 判定胜负，并按攻击者的伤害值打对方牌库；结果由服务端逐条写进日志',
+        () => op({ op: 'battleResolve' }));
+    }
+  }
+  dz.appendChild(bar);
+}
+
+// 守方选防御者：列出「自己 DF 上、与攻击者同列、未行动」的角色。
+// 复用 modal()；一条都没有时不弹，改为 toast 说明原因（比弹一个空列表好）。
+function battleDefendMenu() {
+  const b = S && S.battle;
+  if (!b) return toast('当前没有进行中的战斗');
+  if (b.ph !== 'defend') return toast('现在不是指定防御者的时机');
+  const zs = (S.zones && S.zones[mySeat()]) || {};
+  const field = Array.isArray(zs.field) ? zs.field : [];
+  // 攻击者的列 → 我需要同列的 DF 格
+  const atk = ((S.zones || {})[b.seat] || {}).field || [];
+  const atkCard = atk.find(x => x && x.i === b.a);
+  const colMap = { G: 'J', H: 'K', I: 'L' };
+  const needSlot = atkCard ? (colMap[String(atkCard.slot || '')] || '') : '';
+  if (!needSlot) return toast('攻击者已不在场上，这场战斗无法继续');
+  const cand = field.filter(x => x && isCharCard(x) && String(x.slot || '') === needSlot && x.r !== 1);
+  if (!cand.length) {
+    return toast(`你在 ${needSlot} 格没有未行动的角色可以防御：可以选择「不指定」`);
+  }
+  modal(`<h3>指定防御者</h3>
+    <div class="hint">只能选 <b>${esc(needSlot)}</b> 格（与攻击者同列）、且未行动的角色</div>
+    <div class="rowwrap" style="max-height:52vh;overflow:auto"></div>`, bx => {
+    const wrap = bx.querySelector('.rowwrap');
+    wrap.style.display = 'block';
+    for (const c of cand) {
+      const x = document.createElement('button');
+      x.className = 'mitem';
+      x.textContent = `${cname(c.c)}（${c.slot} · 卡 ${c.i}）`;
+      x.title = '指定它作为防御者：会与攻击者比较 AP / DP，可能因此倒下';
+      x.onclick = () => { closeModal(); op({ op: 'defend', ids: [c.i] }); };
+      wrap.appendChild(x);
+    }
+  });
+  return true;
+}
 const isCharCard = c => c.layer === 'char' || c.layer == null;   // 无 layer 的旧数据按角色处理
 // 场容器里「属于某张卡」的 DOM（卡图 + 各类角标）：右键落在这些上面一律交给卡自己的菜单，
 // 只写 .cardimg 会漏掉角标（角标是 .cardimg 的**兄弟**节点，不是子节点）
@@ -1415,6 +1535,7 @@ function renderTable() {
     const dz = window.LyceeDecl?.render?.(t, p, zs.decl || [], ZR[slotOf(p)].decl) || null;   // 第 2 参仍是真实 seat
     bindDeclZone(dz, p, zs.decl || []);
     paintChainBar(dz, p);   // v4.0 自动结算：区名那一行显示「当前窗口 + 谁有优先权」（chain 空则什么都不画）
+    paintBattleBar(dz, p);  // v4.0 战斗：显示「谁在打谁 / 轮到谁」并给出当前该做的动作（无战斗则什么都不画）
   }
   for (const tk of S.tokensUi||[]) renderToken(t, tk);
   // labels：放在两个场地区之间那条 430–470 的空白横带里，避免压住新布局下左/右两侧的个人竖栏
@@ -2346,6 +2467,16 @@ function fieldCardMenu(p, c) {
       // 角色的 r=1 是规则状态，服务端会拒绝 rotate（提示走唤醒），所以对角色隐藏这一项。
       if (c.r === 1 && !isCharCard(c)) {
         mk('取消横置', ()=>op({op:'rotate', ids:[c.i]}), '横置只是摆放方向，转回来不影响任何「已行动」状态');
+      }
+      // ── 攻击宣言（规则 0850 / 1801-1805）──
+      // 只有「自己 AF 上、未行动、自己回合的主要阶段」才显示。
+      // ⚠️ 前端只做**能不能点**的提示，服务端 battleAttackCheck() 仍独立判一次 ——
+      //    越过前端直接发包太容易，门禁必须在服务端。
+      if (isCharCard(c) && canAttackWith(c)) {
+        mk('⚔ 攻击（宣言）',
+          ()=>op({op:'attack', ids:[c.i]}),
+          '宣言攻击：由你选中的这个角色发起。对方接下来可以指定同列的防御者，也可以不指定（不指定则直接对你方牌库造成伤害）。'
+          + '攻击后该角色会转为「已行动」，务必确认它还没行动过');
       }
       // 手动横放：给「卡效要求把卡横出去」这类场景留的口子（任意 layer 都能放，横置区不挑层）。
       // 已行动（r=1）的卡不给这一项：[T] 代償的状态不能靠搬运来「伪装解除」，也不能顺手把它扔进横置区。
