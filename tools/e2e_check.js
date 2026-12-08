@@ -4798,9 +4798,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       //    找手牌里**任意一张角色卡**放到 J（CH-1342 的值是 ap4/dp0，而 J 的防御者判定只看「有没有」，
       //    具体数值由 S3-01 的双方互穿断言覆盖，这里只要一个合法防御者）。
       const sFoe = await state(c.room, c.foeTok, '', 0);
-      // 优先找 CH-1342（AP4/DP0，双方必互穿）；找不到就退回任意角色卡（S3-01 的断言会因此变弱，所以下面只断言守方ダウン）
-      const dfCard = (sFoe.zones[c.foeSeat].hand || []).find(x => x.c === 'CH-1342')
-        || (sFoe.zones[c.foeSeat].hand || []).find(x => /^CH-/i.test(String(x.c)));
+      // ⚠️ 必须**明确锁定 CH-1342**（AP4/DP0）：S3-01 断言「双方都被破坏」要求守方 AP > 攻方 DP3。
+      //    之前用「手牌里第一张 CH」，洗完可能是 CH-0009（AP2）→ 击不穿 → 断言假红。
+      //    这里如果找不到 CH-1342 就直接让断言失败（而不是退回别的卡），因为换成别的卡会静默弱化断言。
+      const dfCard = (sFoe.zones[c.foeSeat].hand || []).find(x => x.c === 'CH-1342');
       let defOk = false, b2 = {}, dfPicked = null;
       if (dfCard) {
         await op(c.room, c.foeTok, '', [{ op: 'move', ids: [dfCard.i], zone: 'field', slot: 'J' }]);
@@ -4903,6 +4904,116 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         '规则 499-506 把「攻撃」列为一种行动，支付 [T] 与攻击都会产生「已行动」状态。'
         + '已行动者不能在同一回合再攻击 —— 否则一个角色能无限打，整局节奏崩掉。'
         + '门禁必须放在服务端：前端置灰只是提示，越过它直接发包太容易');
+    }
+  }
+
+  /* ---------- S4 段：战斗中的宣言与 chain 嵌套（规则 1826-1830 / 1850） ---------- */
+  {
+    // 造一个「已进入 battle 阶段、无防御者」的局面：攻方 CH-4620 打空，守方不指定。
+    const mkS4 = async (foeCards) => {
+      const rm = await mkRoom('s4-nest');
+      const jn = await srvPost('join', { room: rm.room, player: 'P2' });
+      const t2 = jn.json.token;
+      await op(rm.room, rm.token, '', [{ op: 'init', open: 4, cards: ['CH-4620', 'CH-1342', 'CH-0009', 'CH-0005'] }]);
+      await op(rm.room, t2, '', [{ op: 'init', open: 4, cards: foeCards }]);
+      let s = await state(rm.room, rm.token, '', 0);
+      const A = (s.zones['1'].hand || []).find(x => x.c === 'CH-4620');
+      await op(rm.room, rm.token, '', [{ op: 'move', ids: [A.i], zone: 'field', slot: 'G' }]);
+      await op(rm.room, rm.token, '', [{ op: 'janken', choice: 1 }]);
+      await op(rm.room, t2, '', [{ op: 'janken', choice: 1 }]);
+      s = await state(rm.room, rm.token, '', 0);
+      const tp = s.turn.tp;
+      const myTok = (tp === '1' ? rm.token : t2);
+      const foeTok = (tp === '1' ? t2 : rm.token);
+      const foeSeat = (tp === '1' ? '2' : '1');
+      await op(rm.room, myTok, '', [{ op: 'phaseNext' }]);
+      const atk = ((await state(rm.room, rm.token, '', 0)).zones[tp].field || []).find(x => x.c === 'CH-4620');
+      await op(rm.room, myTok, '', [{ op: 'attack', ids: [atk.i] }]);
+      await op(rm.room, foeTok, '', [{ op: 'defend', ids: [] }]);
+      s = await state(rm.room, rm.token, '', 0);
+      const priSeat = s.battle.pri;
+      const priTok = (priSeat === '1' ? rm.token : t2);
+      const foeTok2 = (priSeat === '1' ? t2 : rm.token);
+      return { room: rm.room, tok: rm.token, priSeat, priTok, foeTok2, tp, foeSeat };
+    };
+
+    // ── S4-01：战斗中可宣言事件卡 → 开出一条 chain ──
+    {
+      const c = await mkS4(['CH-1342', 'CH-0009', 'EV-0639', 'CH-0011']);
+      let s = await state(c.room, c.priTok, '', 0);
+      const ev = (s.zones[c.priSeat].hand || []).find(x => /^EV-/i.test(String(x.c)));
+      let warnDecl = [], chainAfter = null;
+      if (ev) {
+        const r = await op(c.room, c.priTok, '', [{ op: 'declare', ids: [ev.i] }]);
+        warnDecl = ((r.secret || {}).warn || []);
+        s = await state(c.room, c.tok, '', 0);
+        chainAfter = s.chain;
+      }
+      chk('S4-01', '战斗中允许宣言事件卡，并开出 chain（规则 1826-1830 / 1850）',
+        'battle.ph==="battle" 且轮到自己时，declare 一张 EV → 无 warn，chain 出现且 items>=1；'
+        + 'chain 的 priority 转向对方（对应宣言后优先权交接）',
+        `有 EV=${!!ev} warn=${JSON.stringify(warnDecl.map(x => x.msg))}；`
+        + `chain=${JSON.stringify(chainAfter ? { window: chainAfter.window, pri: chainAfter.priority, n: (chainAfter.items || []).length } : null)}`,
+        !!ev && warnDecl.length === 0
+        && !!chainAfter && (chainAfter.items || []).length >= 1,
+        '规则 1850「バトル中の宣言タイミングに、メインフェイズ中の宣言タイミングは提供されません。'
+        + '通常、サポート・特殊能力・イベント・基本能力…のみです」→ 战斗中**允许**事件卡宣言，'
+        + '所以这里必须能开链；否则「战斗中用一张事件卡」这条最常见的操作在界面上做不出来');
+    }
+
+    // ── S4-02：chain 未结算完时，battlePass 必须被拒 ──
+    {
+      const c = await mkS4(['CH-1342', 'CH-0009', 'EV-0639', 'CH-0011']);
+      let s = await state(c.room, c.priTok, '', 0);
+      const ev = (s.zones[c.priSeat].hand || []).find(x => /^EV-/i.test(String(x.c)));
+      let warnPass = [], battlePhBefore = null, battlePhAfter = null, chainStill = null;
+      if (ev) {
+        await op(c.room, c.priTok, '', [{ op: 'declare', ids: [ev.i] }]);
+        s = await state(c.room, c.tok, '', 0);
+        battlePhBefore = (s.battle || {}).ph;
+        // 此时 chain.priority 已在对方；由持优先权者去点 battlePass，应被「链还没结算完」拒
+        const priSeatNow = (s.chain || {}).priority;
+        const tokNow = (priSeatNow === '1' ? c.tok : c.foeTok2);
+        const r = await op(c.room, tokNow, '', [{ op: 'battlePass' }]);
+        warnPass = ((r.secret || {}).warn || []);
+        s = await state(c.room, c.tok, '', 0);
+        battlePhAfter = (s.battle || {}).ph;
+        chainStill = !!s.chain;
+      }
+      chk('S4-02', '战斗中的连锁未结算完时，不能结束战斗表态（chain 与 battle 的嵌套闸）',
+        '战斗中宣言 EV 后（chain 非空）尝试 battlePass → 有 warn 且文案含「连锁还没结算完」；'
+        + 'battle.ph 仍是 "battle"（没有被推进到 result），chain 仍然存在（没被吞掉）',
+        `battle.ph ${battlePhBefore}→${battlePhAfter}；warn=${JSON.stringify(warnPass.map(x => x.msg))}；`
+        + `chain 仍在=${chainStill}`,
+        warnPass.length === 1 && /连锁/.test(String(warnPass[0].msg || ''))
+        && battlePhBefore === 'battle' && battlePhAfter === 'battle' && chainStill === true,
+        '这是 S4 的核心闸门。没有它，玩家宣言一张事件卡后急着点「结束表态」，'
+        + '那条链就会被静默跳过 —— 事件卡付了费却没结算，是最难查的一类错。'
+        + '真实对局里这个误操作极其常见（战斗中的时点感觉比主阶段更「赶」）');
+    }
+
+    // ── S4-03：战斗中禁止宣言手牌角色卡（规则 1850 的收窄） ──
+    {
+      const c = await mkS4(['CH-1342', 'CH-0009', 'CH-0011', 'CH-0012']);
+      let s = await state(c.room, c.priTok, '', 0);
+      const ch = (s.zones[c.priSeat].hand || []).find(x => /^CH-/i.test(String(x.c)));
+      let warn = [], chainAfter = null;
+      if (ch) {
+        const r = await op(c.room, c.priTok, '', [{ op: 'declare', ids: [ch.i] }]);
+        warn = ((r.secret || {}).warn || []);
+        s = await state(c.room, c.tok, '', 0);
+        chainAfter = s.chain;
+      }
+      chk('S4-03', '战斗中禁止宣言手牌角色卡（登场属主要阶段行动，规则 1850）',
+        'battle.ph==="battle" 且轮到自己时，declare 一张 CH → 有 warn 且文案点名'
+        + '「只能宣言事件卡或角色能力」，且 **chain 仍为 null**（被拒的操作不留下半截链）',
+        `有 CH=${!!ch} warn=${JSON.stringify(warn.map(x => x.msg))}；chain=${JSON.stringify(chainAfter)}`,
+        !!ch && warn.length === 1
+        && /事件卡或角色能力/.test(String(warn[0].msg || ''))
+        && chainAfter === null,
+        '规则 1850 明确「バトル中の宣言タイミングに、メインフェイズ中の宣言タイミングは提供されません」。'
+        + '角色登场 / 道具 / 场地都是主要阶段的行动，战斗里宣言它们等于凭空多出一个登场时点。'
+        + '⚠️ 不判「サポーター vs ステップ」这种细分：那属卡效语义，本期不猜（AGENTS §0）');
     }
   }
 

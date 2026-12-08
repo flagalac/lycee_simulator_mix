@@ -1709,6 +1709,30 @@ function chainPrecheck(array $r, string $seat, array $op): string {
             $src = $cid > 0 ? chainInHand($r, $seat, $cid) : null;   // 能力宣言没有卡，$cid=0
             if ($cid > 0 && $src === null) return '卡 ' . $cid . ' 不在自己的手牌，不能宣言';
             if ($ch !== null && $cid > 0 && chainHasCard($ch, $cid)) return '卡 ' . $cid . ' 已经在连锁里了';
+            /* ── S4：战斗中专有宣言（规则 1826-1830 / 1850）────────────────────
+               战斗中也会提供宣言时点（バトル中宣言タイミング），此时能宣言的东西**比主阶段窄得多**：
+               规则 1850「バトル中の宣言タイミングに、メインフェイズ中の宣言タイミングは提供されません。
+               通常、サポート・特殊能力・イベント・基本能力（サポーター等が使用可能。ステップ等は不可）のみです。」
+               → 收窄为：**EV（事件卡）+ 角色能力宣言**。
+                 手牌角色卡（登場）/ 道具 / 场地 在战斗中都不许宣言 —— 那些是主阶段专属行动。
+               ⚠️ 不判「サポーター vs ステップ」这个细分：那取决于能力名（`abilities.php` 已有条目），
+                  但「哪些基本能力能在战斗中宣言」属卡效语义，本期不猜（AGENTS §0），统一放行能力宣言。
+            */
+            $battle = battleOf($r);
+            if ($battle !== null) {
+                if ($battle['ph'] !== 'battle')
+                    return $battle['ph'] === 'defend'
+                        ? '还在等对方指定防御者，现在不能宣言'
+                        : '战斗已进入结算窗口，不能再宣言';
+                if ($battle['pri'] !== $seat) return '现在不是自己的战斗宣言时机（优先权在 P' . $battle['pri'] . '）';
+                // 能力宣言（$cid=0）放行；有卡时必须是非角色层（EV）
+                if ($cid > 0) {
+                    $lay = sstr($src['layer'] ?? '');
+                    if (!in_array($lay, ['char', 'area', 'item', 'other'], true)) $lay = cardLayer(sstr($src['c'] ?? ''));
+                    if ($lay !== 'other')
+                        return '战斗中只能宣言事件卡或角色能力（角色登场 / 道具 / 场地属于主要阶段的行动）';
+                }
+            }
             // dst 在 declare 时一次算死（docs/28 §3.1）。null = 给定了但判定不合法（道具 host 指错）→ 拒绝；
             // 「没给 slot/host」不算错：dst 里留 null，结算时卡留在宣言区（不替玩家决定登场到哪）。
             if ($src !== null) {
@@ -2367,7 +2391,13 @@ function applyOps(array &$r, string $seat, array $ops): array {
             case 'battlePass': {
                 /* 结束自己在「バトル中宣言タイミング」的表态（规则 1827-1830 的 4/5/7 手顺）。
                    双方都表态结束 → 战斗进入结算窗口（ph='result'），由 battleResolve 结算。
-                   ⚠️ S4 会把 chain 嵌进来：那时这个 op 的含义不变，只是中间多出 chain 的窗口。 */
+
+                   ── S4：与 chain 的嵌套（规则 1826-1830 / 1850）──────────────────
+                   战斗中的宣言会开出一条 chain（见 chainPrecheck 里 $battle !== null 那段）。
+                   那条链**必须先走完**，才能继续战斗的表态 —— 否则等于「宣言还没结算就跳过时点」，
+                   在真实对局里这是最典型的误操作：玩家宣言了一张事件，急着点「结束表态」把链丢了。
+                   所以这里多一道闸：chain 非空 → 拒绝，并说明「先把这条连锁结算完」。
+                   这条闸**不改变 chain 自身语义**：chain 的 pass/resolve 仍然照旧工作。 */
                 $b = battleOf($r);
                 if ($b === null) { $secret['warn'][] = ['op' => 'battlePass', 'ids' => [], 'msg' => '当前没有进行中的战斗']; break; }
                 if ($b['ph'] !== 'battle') {
@@ -2376,8 +2406,22 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     break;
                 }
                 if ($seat !== $b['pri']) {
+                    // ⚠️ 顺序要求：chain 检查必须**先于**优先权检查。
+                    //    两者同时不满足时，优先报「链还没结算完」—— 那才是玩家当前真正要处理的事；
+                    //    报「不是你的表态时机」会让人去等对方，而对方其实也在等这条链。
+                    //    （实测踩到：链开着、优先权在对方，结果收到「不是自己的表态时机」，等于误导。）
+                    if (!empty($r['chain'])) {
+                        $secret['warn'][] = ['op' => 'battlePass', 'ids' => [],
+                            'msg' => '战斗中的连锁还没结算完，先把它走完再结束表态'];
+                        break;
+                    }
                     $secret['warn'][] = ['op' => 'battlePass', 'ids' => [],
                         'msg' => '现在不是自己的表态时机（优先权在 P' . $b['pri'] . '）'];
+                    break;
+                }
+                if (!empty($r['chain'])) {
+                    $secret['warn'][] = ['op' => 'battlePass', 'ids' => [],
+                        'msg' => '战斗中的连锁还没结算完，先把它走完再结束表态'];
                     break;
                 }
                 if (!isset($r['battle']['passes']) || !is_array($r['battle']['passes']))
