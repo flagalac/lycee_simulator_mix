@@ -4268,6 +4268,148 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       + '「随便丢个角色就算应了」的老漏洞就会从另一道门重新开张');
   }
 
+  /* ---------- K-07~K-09：能力宣言的对局状态条件（规则 1143-1144 / 1289-1293 / 1949） ---------- */
+  {
+    // 两张真卡分别验两个条件：
+    //   CH-0695 能力 n=1「弟子入り」= 「１ターンに１回まで使用可能」，无 [T] → 单独验次数
+    //   CH-1352 能力 n=0「真夏の雪」= 能力代偿仅 [T] → 单独验 [T] 要求未行动
+    const mkK = async (cardId) => {
+      const rm = await mkRoom('k-state');
+      await op(rm.room, rm.token, '', [{ op: 'init', open: 1, cards: [cardId] }]);
+      const jn = await srvPost('join', { room: rm.room, player: 'P2' });
+      const t2 = jn.json.token;
+      await op(rm.room, t2, '', [{ op: 'init', open: 6, cards: ['CH-3814', 'CH-1010A', 'CH-5436B', 'CH-2113', 'CH-1126', 'CH-0009'] }]);
+      const st = await state(rm.room, rm.token, '', 0);
+      const me = (st.zones['1'].hand || []).find(x => x.c === cardId);
+      return { room: rm.room, tok: rm.token, t2, me };
+    };
+    // 把一条链走完（付费 → 双方 pass → resolve），让下一次能力对应用得上干净窗口
+    const drainK = async (room, tok, t2) => {
+      const T = s => (s === '1' ? tok : t2);
+      for (let k = 0; k < 16; k++) {
+        const s = await state(room, tok, '', 0);
+        if (!s.chain) return true;
+        for (const it of s.chain.items) {
+          if (!it.needsCost || it.paid === true) continue;
+          const ss = await state(room, T(it.seat), '', 0);
+          const pool = ((ss.zones[it.seat] || {}).hand || []).map(x => x.i);
+          if (pool.length) await op(room, T(it.seat), '', [{ op: 'payCost', ids: pool, seq: it.seq }]);
+        }
+        const s2 = await state(room, tok, '', 0);
+        if (!s2.chain) return true;
+        const o = s2.chain.window === 'resolve' ? { op: 'resolve' } : { op: 'pass' };
+        await op(room, T(s2.chain.priority), '', [o]);
+      }
+      return (await state(room, tok, '', 0)).chain === null;
+    };
+    const openK = async (c) => {
+      const st = await state(c.room, c.t2, '', 0);
+      const h = (((st.zones['2'] || {}).hand) || [])[0];
+      if (!h) return false;
+      await op(c.room, c.t2, '', [{ op: 'declare', ids: [h.i] }]);
+      return true;
+    };
+
+    // ── K-07：次数上限（１ターンに１回）──
+    {
+      const c = await mkK('CH-0695');
+      let warn1 = [], warn2 = [];
+      if (c.me) {
+        await op(c.room, c.tok, '', [{ op: 'move', ids: [c.me.i], zone: 'field', slot: 'J' }]);
+        const st1 = await state(c.room, c.tok, '', 0);
+        const onF = (st1.zones['1'].field || []).find(x => x.c === 'CH-0695');
+        if (onF && await openK(c)) {
+          const a1 = await op(c.room, c.tok, '', [{ op: 'respond', ability: { i: onF.i, n: 1 } }]);
+          warn1 = (a1.secret && a1.secret.warn) || [];
+          await drainK(c.room, c.tok, c.t2);
+          if (await openK(c)) {
+            const a2 = await op(c.room, c.tok, '', [{ op: 'respond', ability: { i: onF.i, n: 1 } }]);
+            warn2 = (a2.secret && a2.secret.warn) || [];
+          }
+        }
+        await drainK(c.room, c.tok, c.t2);
+      }
+      chk('K-07', '「１ターンに１回まで使用可能」的能力第 2 次被拒（规则 1143-1144 / 1949）',
+        'CH-0695 能力 n=1 摆上场；第 1 次 respond ability → 无 warn、进链；走完整条链后再发第 2 次 → '
+        + '有 warn 且文案含「本回合已经用过」',
+        `第1次 warn=${JSON.stringify(warn1)}；第2次 warn=${JSON.stringify(warn2)}`,
+        warn1.length === 0 && warn2.length === 1
+        && /本回合已经用过/.test(String(warn2[0].msg || '')),
+        '规则 1143-1144「使用回数の制限を超えている場合、主要素に指定できません」「１ターンに１回まで等の使用回数は'
+        + 'この時点で加算・判定されます」→ 判定点就是能力宣言时；1949「宣言型効果は１ターンに１回まで宣言できます」。'
+        + '加算必须落在预检**通过之后**：被拒的操作若也加算，玩家点两次被拒的能力第三次真用就成了「已超限」');
+    }
+
+    // ── K-08：undo 回滚使用次数 ──
+    {
+      const c = await mkK('CH-0695');
+      let beforeUse = null, afterUndo = null, warnAfterUndo = [];
+      if (c.me) {
+        await op(c.room, c.tok, '', [{ op: 'move', ids: [c.me.i], zone: 'field', slot: 'J' }]);
+        const st1 = await state(c.room, c.tok, '', 0);
+        const onF = (st1.zones['1'].field || []).find(x => x.c === 'CH-0695');
+        if (onF && await openK(c)) {
+          await op(c.room, c.tok, '', [{ op: 'respond', ability: { i: onF.i, n: 1 } }]);
+          const m1 = await state(c.room, c.tok, '', 0);
+          beforeUse = JSON.stringify(m1.abilityUse || {});
+          await op(c.room, c.tok, '', [{ op: 'undo' }]);
+          const m2 = await state(c.room, c.tok, '', 0);
+          afterUndo = JSON.stringify(m2.abilityUse || {});
+          if (m2.chain) {
+            const a3 = await op(c.room, c.tok, '', [{ op: 'respond', ability: { i: onF.i, n: 1 } }]);
+            warnAfterUndo = (a3.secret && a3.secret.warn) || [];
+          }
+        }
+        await drainK(c.room, c.tok, c.t2);
+      }
+      chk('K-08', 'undo 回滚能力使用次数：撤销一次能力宣言后那条「1 回合 1 次」的能力重新可用',
+        '用一次能力 → abilityUse 非空；undo → abilityUse 归空；undo 后链仍在，再发同一条能力 → 无 warn',
+        `undo 前 abilityUse=${beforeUse}；undo 后=${afterUndo}；undo 后再用 warn=${JSON.stringify(warnAfterUndo)}`,
+        // 空表可能序列化成 {} 或 []（php 空数组 encode 成 []）—— 两种都算「归空」
+        beforeUse !== '{}' && beforeUse !== '[]'
+        && (afterUndo === '{}' || afterUndo === '[]')
+        && warnAfterUndo.length === 0,
+        'undo 若只回滚 chain 不回滚次数，玩家撤销一次能力宣言后那条能力仍算「本回合已用」——'
+        + '等于「撤销了却用不了」。所以 abilityUse 必须与 chain/wakeup/turn 一起进快照（同一帧）');
+    }
+
+    // ── K-09：[T] 要求角色未行动 ──
+    {
+      const c = await mkK('CH-1352');   // 能力代偿仅 [T]
+      let warnIdle = [], warnActed = [], rBefore = null, rAfter = null;
+      if (c.me) {
+        await op(c.room, c.tok, '', [{ op: 'move', ids: [c.me.i], zone: 'field', slot: 'H' }]);
+        let st1 = await state(c.room, c.tok, '', 0);
+        const onF = (st1.zones['1'].field || []).find(x => x.c === 'CH-1352');
+        rBefore = onF && onF.r;
+        if (onF && await openK(c)) {
+          const a1 = await op(c.room, c.tok, '', [{ op: 'respond', ability: { i: onF.i, n: 0 } }]);
+          warnIdle = (a1.secret && a1.secret.warn) || [];
+          await drainK(c.room, c.tok, c.t2);
+        }
+        // pay → r=1（已行动）。**必须在链清空之后**再 pay，否则 pay 会进到正在走的链里。
+        await op(c.room, c.tok, '', [{ op: 'pay', ids: [onF.i] }]);
+        st1 = await state(c.room, c.tok, '', 0);
+        rAfter = ((st1.zones['1'].field || []).find(x => x.c === 'CH-1352') || {}).r;
+        if (await openK(c)) {
+          const a2 = await op(c.room, c.tok, '', [{ op: 'respond', ability: { i: onF.i, n: 0 } }]);
+          warnActed = (a2.secret && a2.secret.warn) || [];
+        }
+        await drainK(c.room, c.tok, c.t2);
+      }
+      chk('K-09', '[T] 代偿要求角色未行动：已行动的角色不能支付 [T]（规则 1289-1290 / 1293）',
+        'CH-1352 能力 n=0 的代偿就是 [T]；未行动（r=0）时对应成功、无 warn；'
+        + 'pay 把角色变 r=1 后再发同一条能力 → 有 warn 且文案含「已行动」',
+        `r 未行动时=${rBefore}；未行动时 warn=${JSON.stringify(warnIdle)}；`
+        + `pay 后 r=${rAfter}；已行动时 warn=${JSON.stringify(warnActed)}`,
+        rBefore === 0 && warnIdle.length === 0 && rAfter === 1 && warnActed.length === 1
+        && /已行动/.test(String(warnActed[0].msg || '')),
+        '规则 1289-1290「[T] の支払いの対象に指定できません：未行動状態でないキャラクターカード」+'
+        + '1293「未行動状態のキャラ１体を行動済み状態にします」。本项目的「已行动」标记是 field 上的 r=1'
+        + '（AGENTS §5 第 5 条：行動済み 不离场、不搬家），所以判据就是 (card.r === 1)');
+    }
+  }
+
   /* ---------- 汇总 ---------- */
   console.log('\n══════════ 汇总 ══════════');
   const pass = R.filter(x => x.ok).length, fail = R.filter(x => !x.ok);

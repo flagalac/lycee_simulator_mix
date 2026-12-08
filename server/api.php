@@ -877,6 +877,51 @@ function chainHasCard(array $ch, int $cid): bool {
    两份解析器必然漂移，而漂移的表现是「UI 里能点、服务端拒」这种无从排查的死键。
    能力条目的 `declarable` 语义见 docs/32 §9.1：true 才允许走这条支路；
    false 的语义是「未解析到图标代偿行」，消费方按 unknown 处理 —— 这里按「无法确认 → 拒绝」收口（少放行、不猜）。 */
+// ─────────────────────────────────────────────────────────────
+// 能力宣言的对局状态条件（docs/32 §9.2 原先划给后续的三条）
+// 规则依据：
+//   · 次数：1143-1144「使用回数の制限を超えている場合、主要素に指定できません」＋
+//           「１ターンに１回まで等の使用回数はこの時点で加算・判定されます」→ 在**主要素指定**时判定并加算；
+//           1949「宣言型効果は１ターンに１回まで宣言することができます」。
+//   · [T]：1289-1290「[T] の支払いの対象に指定できません：未行動状態でないキャラクターカード」＋
+//           1293「未行動状態のキャラ１体を行動済み状態にします」→ 已行动的角色不能作为 [T] 的支付对象。
+//   · 时机：1389-1397 / 1850（バトル中の宣言タイミングにメインフェイズ中の宣言タイミングは提供されません）。
+//     ⚠️ 时机**只做提示不拦截**：本项目的对应窗口本身不区分 battle/main 子时机，
+//        硬判会把合法操作变成死键（软辅助纪律，docs/19 §3.4）。
+// ─────────────────────────────────────────────────────────────
+
+// 「１ターンに N 回まで使用可能」→ N。没有该措辞返回 0（= 不限次）。
+// 只认「１ターンに」+ 数字 + 「回まで使用可能」；`１ターンに１回のみ` 等其他措辞不收（宁可当不限次，少报不误拦）。
+function abilityTurnLimit(string $text): int
+{
+    if (preg_match('/１ターンに([０-９0-9]+)回まで使用可能/u', $text, $m)) {
+        $n = str_replace(
+            ['０', '１', '２', '３', '４', '５', '６', '７', '８', '９'],
+            ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'],
+            $m[1]
+        );
+        return ctype_digit($n) ? (int)$n : 0;
+    }
+    return 0;
+}
+
+// 该能力在本回合已用次数（按 turn.no 隔离，换回合自然归零）。
+function abilityUsedCount(array $r, string $seat, int $i, int $n): int
+{
+    $no = (int)($r['turn']['no'] ?? 1);
+    $k  = $no . '|' . $seat . '|' . $i . '|' . $n;
+    return (int)(($r['abilityUse'][$k] ?? 0));
+}
+
+// 记一次使用（只在**预检通过之后**调用，被拒的操作绝不能加算）。
+function abilityMarkUsed(array &$r, string $seat, int $i, int $n): void
+{
+    $no = (int)($r['turn']['no'] ?? 1);
+    $k  = $no . '|' . $seat . '|' . $i . '|' . $n;
+    if (!isset($r['abilityUse']) || !is_array($r['abilityUse'])) $r['abilityUse'] = [];
+    $r['abilityUse'][$k] = (int)($r['abilityUse'][$k] ?? 0) + 1;
+}
+
 // 解析请求里的 ability 字段。返回 null = 这个 op 没带能力字段（老路径，一字不动）。
 // 返回 ['err'=>...] = 带了但形状不合法：**直接拒绝**，绝不静默退回「从手牌选卡」那条路 ——
 // 那样玩家点的是一次能力宣言，服务端却当成别的东西处理，比拒绝更难查。
@@ -911,8 +956,25 @@ function chainAbilityEntry(array $r, string $seat, int $i, int $n): array {
     $e = $list[$n];
     if (!is_array($e) || ($e['declarable'] ?? false) !== true)
         return ['ok' => false, 'msg' => '这条能力无法宣言：卡面没有解析到使用代偿，不能确认它的使用条件'];
+
+    // ⑤ [T] 要求角色未行动（规则 1289-1290 / 1293）：已行动的角色不能作为 [T] 的支付对象。
+    //    `r=1` 是本项目的「已行动」标记（AGENTS §5 第 5 条：行动済み 在 field 上，不离场）。
+    $cost = (isset($e['cost']) && is_array($e['cost'])) ? $e['cost'] : [];
+    if (in_array('T', $cost, true) && (int)($card['r'] ?? 0) === 1)
+        return ['ok' => false, 'msg' => '这个角色已行动，不能支付 [T]：请先唤醒它'];
+
+    // ⑥ 次数上限（规则 1143-1144 / 1949）：在主要素指定时判定。
+    //    只认「１ターンに N 回まで使用可能」这一种措辞；认不出就当不限次（少报，不误拦）。
+    $limit = abilityTurnLimit(sstr($e['text'] ?? ''));
+    if ($limit > 0) {
+        $used = abilityUsedCount($r, $seat, $i, $n);
+        if ($used >= $limit)
+            return ['ok' => false, 'msg' => '这条能力本回合已经用过 ' . $used . ' 次（上限 ' . $limit . ' 次）'];
+    }
+
     return ['ok' => true, 'i' => $i, 'n' => $n, 'cid' => $cid,
-            'name' => sstr($e['name'] ?? ''), 'text' => sstr($e['text'] ?? '')];
+            'name' => sstr($e['name'] ?? ''), 'text' => sstr($e['text'] ?? ''),
+            'limit' => $limit, 'used' => $limit > 0 ? abilityUsedCount($r, $seat, $i, $n) : 0];
 }
 // 能力对应的 chain item。形状与「有卡的宣言」保持一致，只是**卡字段全部为空**：
 //   i=0 / card='' / cards=[] / dst=null（卡不移动，所以没有落点）
@@ -1478,6 +1540,9 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 // v4.0：chain 也要进快照。resolve 会真的改 zones（抽/弃/进墓），
                 // 而 undo 若只回滚 zones 不回滚 chain，那条宣言就还躺在链上等着再结算一次 —— 一张卡结算两遍。
                 'ch' => $r['chain'] ?? null,
+                // v4.0 P2：能力使用次数也要进快照。undo 若只回滚 chain 不回滚次数，
+                // 玩家撤销一次能力宣言后，那条「1 回合 1 次」的能力仍然算用过了 —— 等于撤销了却用不了。
+                'au' => $r['abilityUse'] ?? [],
                 's1' => $r['opSeq']['1'],
                 's2' => $r['opSeq']['2'],
             ]), true);
@@ -1847,6 +1912,9 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 // chain 同理：v4.0 之前压的快照没有 'ch'，那种情况下**不动**当前链
                 // （退回 null 会把玩家正在走的链凭空清空）；有 'ch' 就整块还原。
                 if (array_key_exists('ch', $snap)) $r['chain'] = $snap['ch'];
+                // 能力使用次数同理：v4.0 P2 之前压的快照没有 'au'，那时**不动**当前计数
+                // （退回空表会把玩家本回合已用的次数凭空清零 → 可以无限用「1 回合 1 次」的能力）。
+                if (array_key_exists('au', $snap)) $r['abilityUse'] = is_array($snap['au']) ? $snap['au'] : [];
                 $r['opSeq'][$seat]--;               // 回退本座位操作计数，支持连续 undo
                 addLog($r, $seat, '撤销上一步');
                 break;
@@ -2225,6 +2293,9 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     if (isset($abil['err'])) break;
                     $hit = chainAbilityEntry($r, $seat, (int)$abil['i'], (int)$abil['n']);
                     if (($hit['ok'] ?? false) !== true) break;
+                    // 次数加算必须落在**预检通过之后**（规则 1143-1144：在主要素指定时加算）。
+                    // 被拒的操作绝不能加算 —— 否则玩家点两次被拒的能力，第三次真用就成了「已超限」。
+                    abilityMarkUsed($r, $seat, (int)$abil['i'], (int)$abil['n']);
                     $r['chain']['items'][] = chainAbilityItem($seat, $seqNext, $hit);
                     $r['chain']['priority'] = chainSeat($seat);
                     // passes 重置：新的对应宣言出现 = 所有人都要重新表态一次（与有卡的对应同一口径）
