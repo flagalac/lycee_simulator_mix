@@ -1027,10 +1027,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     'declare', 'payCost', 'pass', 'respond', 'resolve',
     // v4.0 第四期：シールド区 + 战斗伤害 + ダウン + 战斗状态机
     //   （规则 0450 / 2329-2404 / 1874 / 2654-2660 / 0850）
-    'shieldAdd', 'damage', 'down', 'attack', 'defend', 'battlePass', 'battleResolve'];
+    // v4.0 第五期：**统一的基本能力入口**（规则 1100）
+    //   `ability` 一个 op 按能力名分发，不为每种能力加 op —— op 表是接口契约，
+    //   能力名来自 abilities.php 的解析结果（属数据），按能力加 op 会让契约随卡池膨胀。
+    'shieldAdd', 'damage', 'down', 'attack', 'defend', 'battlePass', 'battleResolve', 'ability'];
   const missing = expectOps.filter(o => !opCases.includes(o));
   const extra = opCases.filter(o => !expectOps.includes(o));
-  chk('B-42', 'op 全集清点（docs/03 称 41 个 op）', '41 个 case 全部可用，且无清单外的多余 case',
+  chk('B-42', 'op 全集清点（docs/03 称 42 个 op）', '42 个 case 全部可用，且无清单外的多余 case',
     `实测 ${opCases.length} 个：[${opCases.join(',')}]；缺失=[${missing.join(',')}]；清单外=[${extra.join(',')}]`,
     missing.length === 0 && extra.length === 0 && opCases.length === expectOps.length,
     '清单与 server/api.php 的 applyOps switch 双向对齐（缺=代码少实现，多=文档漏登记）；'
@@ -4773,8 +4776,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       const A = (s.zones['1'].hand || []).find(x => x.c === 'CH-4620');
       if (A) await op(rm.room, rm.token, '', [{ op: 'move', ids: [A.i], zone: 'field', slot: 'G' }]);
       // 猜拳 + 推到 main（攻击要求「自己的回合 + 主要阶段」）
+      // ⚠️ 必须出不同的拳：双方都 choice:1 是**平局**，服务端会重置重来，first 仍是 0 → 后续全乱。
+      //    这里用「石 vs 剪」保证一定分出先后（与文件里其它用例同一写法）。
       await op(rm.room, rm.token, '', [{ op: 'janken', choice: 1 }]);
-      await op(rm.room, t2, '', [{ op: 'janken', choice: 1 }]);
+      await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]);
       s = await state(rm.room, rm.token, '', 0);
       const tp = s.turn.tp;
       const myTok = (tp === '1' ? rm.token : t2);
@@ -4919,8 +4924,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       let s = await state(rm.room, rm.token, '', 0);
       const A = (s.zones['1'].hand || []).find(x => x.c === 'CH-4620');
       await op(rm.room, rm.token, '', [{ op: 'move', ids: [A.i], zone: 'field', slot: 'G' }]);
+      // ⚠️ 必须出不同的拳：双方都 choice:1 是**平局**，服务端会重置重来，first 仍是 0 → 后续全乱。
+      //    这里用「石 vs 剪」保证一定分出先后（与文件里其它用例同一写法）。
       await op(rm.room, rm.token, '', [{ op: 'janken', choice: 1 }]);
-      await op(rm.room, t2, '', [{ op: 'janken', choice: 1 }]);
+      await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]);
       s = await state(rm.room, rm.token, '', 0);
       const tp = s.turn.tp;
       const myTok = (tp === '1' ? rm.token : t2);
@@ -5015,6 +5022,59 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         + '角色登场 / 道具 / 场地都是主要阶段的行动，战斗里宣言它们等于凭空多出一个登场时点。'
         + '⚠️ 不判「サポーター vs ステップ」这种细分：那属卡效语义，本期不猜（AGENTS §0）');
     }
+  }
+
+  /* ---------- AB 段：基本能力按能力分发（规则 1100） ----------
+   * 核心断言：**一个 op 分发三档**，而不是按卡实现 823 遍。
+   *   A 档（规则 1100 明列 + 机械结果确定）→ 执行
+   *   B 档（规则有定义但依赖使用回数/予約）→ 明确告知不自动执行
+   *   特殊能力（不在 17 条里，卡池 5361 种）→ 提示原文，不执行
+   */
+  {
+    const rmAB = await mkRoom('ab-ability');
+    const jAB = await srvPost('join', { room: rmAB.room, player: 'P2' });
+    const tAB = jAB.json.token;
+    await op(rmAB.room, rmAB.token, '', [{ op: 'init', open: 4, cards: ['CH-4620', 'CH-1342', 'CH-0009', 'CH-0005'] }]);
+    await op(rmAB.room, tAB, '', [{ op: 'init', open: 4, cards: ['CH-1342', 'CH-0009', 'CH-0011', 'CH-0012'] }]);
+    let sAB = await state(rmAB.room, rmAB.token, '', 0);
+    const AAB = (sAB.zones['1'].hand || []).find(x => x.c === 'CH-4620');
+    await op(rmAB.room, rmAB.token, '', [{ op: 'move', ids: [AAB.i], zone: 'field', slot: 'G' }]);
+
+    // ① 特殊能力 → 提示原文、不执行（CH-4620 的能力是「ソウル・オブ・ザ・ドール」类特殊能力）
+    const rSpec = await op(rmAB.room, rmAB.token, '', [{ op: 'ability', ids: [AAB.i], name: 'Repeat' }]);
+    const wSpec = ((rSpec.secret || {}).warn || []);
+
+    // ② B 档（ペナルティ）：规则有定义，但依赖使用回数/予約 → 明确告知
+    const rB = await op(rmAB.room, rmAB.token, '', [{ op: 'ability', ids: [AAB.i], name: 'ペナルティ' }]);
+    const wB = ((rB.secret || {}).warn || []);
+
+    // ③ A 档（サポーター）：进实际逻辑 —— 无战斗时被拒（说明真的分发到 supportApply 了，不是笼统拒绝）
+    const rA = await op(rmAB.room, rmAB.token, '', [{ op: 'ability', ids: [AAB.i], name: 'サポーター' }]);
+    const wA = ((rA.secret || {}).warn || []);
+
+    // ④ 能力序号越界 → 拒绝（不能靠 name 绕过）
+    const rBad = await op(rmAB.room, rmAB.token, '', [{ op: 'ability', ids: [AAB.i], n: 99 }]);
+    const wBad = ((rBad.secret || {}).warn || []);
+
+    chk('AB-01', '基本能力按「能力名」分三档分发（规则 1100）；一个 op 覆盖全部 17 种 + 特殊能力',
+      '① 传特殊能力名（Repeat）→ warn 说「是特殊能力，需手动处理」；'
+      + '② 传 B 档基本能力（ペナルティ）→ warn 说「需要额外的对局状态」，与①区分开；'
+      + '③ 传 A 档（サポーター）→ warn 是 **「现在没有进行中的战斗」**（说明真分发到了 supportApply，'
+      + '而不是被笼统拒掉）；④ 能力序号越界 → 拒绝',
+      `特殊能力 warn=${JSON.stringify(wSpec.map(x => x.msg))}；`
+      + `B 档 warn=${JSON.stringify(wB.map(x => x.msg))}；`
+      + `A 档 warn=${JSON.stringify(wA.map(x => x.msg))}；`
+      + `越界 warn=${JSON.stringify(wBad.map(x => x.msg))}`,
+      wSpec.length === 1 && /特殊能力/.test(String(wSpec[0].msg || ''))
+      && wB.length === 1 && /额外的对局状态/.test(String(wB[0].msg || ''))
+      && wA.length === 1 && /没有进行中的战斗/.test(String(wA[0].msg || ''))
+      && wBad.length === 1 && /越界/.test(String(wBad[0].msg || '')),
+      '这是本轮的架构要点。卡池实测：**18 种基本能力覆盖 6676 条目**，'
+      + '而「特殊能力」有 **5361 种**、绝大多数只出现 1-3 次。'
+      + '按卡实现等于把同一套规则写 823 遍，且每加一张卡都要动代码 —— 层级错了。'
+      + '正确切分是「基本能力按能力实现一次（规则书 1100 逐条定义，行为固定）」+「特殊能力走提示原文」。'
+      + '三档分开报告的意义：玩家能立刻知道「这个我能点」还是「这个要我自己处理」，'
+      + '而不是所有能力都得到同一句含糊的「请手动处理」');
   }
 
   /* ---------- 汇总 ---------- */

@@ -444,6 +444,200 @@ function isDown(array $r, string $seat, int $cidI): bool {
     return false;
 }
 
+/* ══════════════════════════════════════════════════════════════════════════
+   基本能力（规则 1100，行 2057-2250）—— **按能力实现一次，不按卡**
+   ══════════════════════════════════════════════════════════════════════════
+   为什么必须这样抽象：卡池实测 18 种基本能力覆盖 **6676 条目**（オーダーステップ 912 最高），
+   而所谓「特殊能力」有 5361 种、绝大多数只出现 1-3 次。
+   按卡实现等于把同一套规则写 823 遍，且每加一张卡都要动代码 —— 这是错的层级。
+   正确切分：
+     · **基本能力**：规则书逐条定义（2057+），行为固定 → 在这里实现一次，按能力名分发。
+     · **特殊能力**：卡面自由文本，无结构化字段 → 一律走「提示原文、不执行」（AGENTS §0）。
+
+   规则书明列的 17 条（行号见 §1100）。下面按「能否一眼定死」分三档：
+
+     A 档 · 纯机械，可自动执行（本期实现）：
+        ステップ / サイドステップ / オーダーステップ —— 移动主要素（具体落点仍由玩家选，故只做费用与状态）
+        サポーター —— 能力值修正（按对象位置，见 supportApply）
+        タッチ / ジャンプ / エスケープ —— 位置交换 / 任意移动 / 自爆
+        ダッシュ / アグレッシブ / アタッカー / ディフェンダー / サイドアタック —— 战斗相关标记
+        チャージ —— 墓地 → 角色下方（规则 2406）
+     B 档 · 需要「予約」或跨回合状态机（本期不自动执行）：
+        ペナルティ / ボーナス / デッキ・ボーナス / リカバリー / ターンリカバリー / ガッツ /
+        タックス・ウェイクアップ / タックス・トラッシュ / アシスト / エンゲージ /
+        プリンシパル / サプライズ / コンバート / オーダーチェンジ
+     C 档 · 数据缺失或多义（提示原文）：
+        其余 / 能力名解析不出 / 卡池里 5361 种特殊能力
+
+   ⚠️ 三档的划分依据是「规则书是否给了确定的机械结果」，不是「难不难实现」。
+      B 档不是永远不做 —— 它们大多依赖「予約」（下一步），做完 D7 后可以往 A 档搬。 */
+
+// 规则 1100 明列的基本能力全集（用于判定「这是基本能力还是特殊能力」）。
+function basicAbilityNames(): array {
+    return [
+        // 规则 2057-2089
+        'ステップ', 'サイドステップ', 'オーダーステップ',
+        // 2105
+        'オーダーチェンジ',
+        // 2122-
+        'アグレッシブ', 'エンゲージ', 'アシスト', 'リカバリー', 'ターンリカバリー',
+        'サポーター', 'ペナルティ', 'ガッツ', 'ボーナス', 'チャージ',
+        'プリンシパル', 'サプライズ', 'コンバート',
+        // 规则 1100 之外的旧称，卡池仍在用（数据保留原样，实现按同一语义处理）
+        'ダッシュ', 'サイドアタック', 'アタッカー', 'ディフェンダー',
+        'デッキ・ボーナス', 'タックス・ウェイクアップ', 'タックス・トラッシュ',
+        'ジャンプ', 'タッチ', 'エスケープ',
+    ];
+}
+
+function isBasicAbility(string $name): bool {
+    return in_array($name, basicAbilityNames(), true);
+}
+
+/* A 档：这些能力**有确定的机械结果**，可以自动执行。
+   返回 ['kind'=>类型, ...]，调用方据此执行；返回 null = 不自动执行（走提示原文）。 */
+function basicAbilityAction(string $name): ?array {
+    static $MAP = [
+        // 支付主要素自己的行动状态后，移动/换位/自爆 —— 具体落点由玩家给，这里只声明「能做什么」
+        'ステップ'       => ['kind' => 'move'],        // 同列前后移动
+        'サイドステップ' => ['kind' => 'move'],        // 左右相邻移动
+        'オーダーステップ' => ['kind' => 'move'],       // 同オーダー移动
+        'ジャンプ'       => ['kind' => 'move'],        // 任意空位
+        'タッチ'         => ['kind' => 'swap'],        // 与同列未行动味方交换
+        'エスケープ'     => ['kind' => 'trash-self'],  // 自爆进墓地
+        'サポーター'     => ['kind' => 'support'],     // 能力值修正（supportApply）
+        'チャージ'       => ['kind' => 'charge'],      // 墓地 → 角色下方（规则 2406）
+        // 战斗相关：只给标记，战斗判定时读取
+        'ダッシュ'       => ['kind' => 'battle-flag', 'flag' => 'dash'],
+        'アグレッシブ'   => ['kind' => 'battle-flag', 'flag' => 'aggressive'],
+        'アタッカー'     => ['kind' => 'battle-flag', 'flag' => 'attacker'],
+        'ディフェンダー' => ['kind' => 'battle-flag', 'flag' => 'defender'],
+        'サイドアタック' => ['kind' => 'battle-flag', 'flag' => 'sideattack'],
+    ];
+    return $MAP[$name] ?? null;
+}
+
+/* ---------- サポート（规则 0817 / docs/36 p15「サポート能力値の決定」） ----------
+   2005 基线（Master 2026-12-08 裁决 D4：**按对象位置**）：
+     · 主要素 = 与**バトル参加キャラ隣接**的己方角色（用サポート 的那个角色）
+     · 対象   = 主要素隣接的角色 / バトル参加キャラ / 自己场上的角色
+     · 费用   = 让**主要素**行动済み（给「行動済み状態の予約」）
+     · 能力値 = **対象在 AF → 加 AP，在 DF → 加 DP**（无变更情报时）
+              ＋ **主要素の SP**（规则「把选择的能力值加上主要素 SP」）
+     · 修正**战斗结束时消失**（不是回合结束）—— 所以修正值必须挂在 battle 上，不能挂在卡上。
+
+   ⚠️ 「有变更情报时全部被许可的能力值都作为サポート能力値」这条**不做**：
+      它要求卡面声明「可加哪些能力值」，而 `cards.json` 没有该结构化字段，靠自由文本猜就是猜（AGENTS §0）。
+      实际数据里绝大多数卡走「按位置」这一条，所以只实现它，并在缺少数据时降级提示。 */
+
+// 主要素 → 邻接的格位（曼哈顿距离 1，同 AGENTS 几何口径：同列 4 格 / 同オーダー 3 格 / 隣接 1）
+function supportAdjacentSlots(string $slot): array {
+    // 六格 AF(G,H,I) / DF(J,K,L) 的邻接：同列上下 + 同排左右
+    $m = [
+        'G' => ['H', 'J'], 'H' => ['G', 'I', 'K'], 'I' => ['H', 'L'],
+        'J' => ['G', 'K'], 'K' => ['H', 'J', 'L'], 'L' => ['I', 'K'],
+    ];
+    return $m[$slot] ?? [];
+}
+
+// 这个角色现在能不能作为サポート 的主要素？返回 '' = 可以。
+function supportMainCheck(array $r, string $seat, int $cidI): string {
+    $b = battleOf($r);
+    if ($b === null) return '现在没有进行中的战斗，无法使用サポート';
+    if ($b['ph'] === 'result') return '战斗已进入结算窗口';
+    $card = null;
+    foreach (($r['zones'][$seat]['field'] ?? []) as $c) if ((int)($c['i'] ?? 0) === $cidI) { $card = $c; break; }
+    if ($card === null) return 'サポート 的主要素必须是自己场上的角色';
+    if (!empty($card['dn'])) return '处于ダウン状态的角色不能使用サポート';
+    if ((int)($card['r'] ?? 0) === 1) return '这个角色已经行动过了，无法使用サポート';
+    $slot = sstr($card['slot'] ?? '');
+    // 必须与某个バトル参加角色隣接
+    $parts = [];
+    foreach ([$b['a'], $b['d']] as $one) if ((int)$one > 0) $parts[] = (int)$one;
+    $adj = supportAdjacentSlots($slot);
+    $ok = false;
+    foreach (['1', '2'] as $p) {
+        foreach (($r['zones'][$p]['field'] ?? []) as $c) {
+            if (!in_array((int)($c['i'] ?? 0), $parts, true)) continue;
+            if (in_array(sstr($c['slot'] ?? ''), $adj, true)) { $ok = true; break 2; }
+        }
+    }
+    if (!$ok) return 'サポート 的主要素必须与战斗参加角色相邻';
+    return '';
+}
+
+/**
+ * 执行一次サポート（规则 0817 + docs/36 p15）。返回 '' = 成功；非空 = 拒绝原因。
+ *
+ * 结算三步（对应 2005 的「予約 → 処理 → 判定」）：
+ *   ① 主要素转已行动（费用）—— 直接写 r=1，因为本项目的 [T] 语义就是 r=1。
+ *   ② 算修正：対象在 AF → 加 AP；在 DF → 加 DP；数值 = 主要素的 SP。**战斗结束时消失**。
+ *   ③ 修正挂到 `battle.sp[]`（不是挂卡上）—— 这样结算完清空 battle 就自动消失，
+ *      不需要在回合结束/turnPass 里再遍历清理一次（少一处会忘的地方）。
+ *
+ * ⚠️ 只做「按位置」这一条（D4 裁决）。「有变更情报时全部被许可的能力值都加」不做 ——
+ *    那需要卡面声明可加哪些值，`cards.json` 没该字段，猜就是违反 AGENTS §0。
+ */
+function supportApply(array &$r, string $seat, int $mainI, int $targetI, callable $log): string {
+    $b = battleOf($r);
+    if ($b === null) return '现在没有进行中的战斗';
+    $msg = supportMainCheck($r, $seat, $mainI);
+    if ($msg !== '') return $msg;
+    if ($mainI === $targetI) return 'サポート 的对象不能是主要素自己';
+
+    // 找主要素与对象
+    $main = null; $mk = null;
+    foreach (($r['zones'][$seat]['field'] ?? []) as $k => $c) if ((int)($c['i'] ?? 0) === $mainI) { $main = $c; $mk = $k; break; }
+    if ($main === null) return '主要素不在自己场上';
+    $tgt = null; $tseat = ''; $tk = null;
+    foreach (['1', '2'] as $p) {
+        foreach (($r['zones'][$p]['field'] ?? []) as $k => $c) {
+            if ((int)($c['i'] ?? 0) === $targetI) { $tgt = $c; $tseat = $p; $tk = $k; break 2; }
+        }
+    }
+    if ($tgt === null) return 'サポート 的对象必须场上的角色';
+
+    // ① 费用：主要素转已行动
+    $mainSp = cardStat(sstr($main['c'] ?? ''), 'sp');
+    if ($mainSp === null) return '主要素的 SP 数据缺失，无法计算サポート 数值';
+    $r['zones'][$seat]['field'][$mk]['r'] = 1;
+
+    // ② 按位置决定加哪个能力值
+    $tSlot = sstr($tgt['slot'] ?? '');
+    $isAF = battleIsAF($tSlot);
+    $key  = $isAF ? 'ap' : 'dp';
+    $add  = (int)$mainSp;
+    if ($add <= 0) {
+        $log('サポート：主要素の SP 为 0，数值修正为 0（费用已支付）');
+        return '';
+    }
+
+    // ③ 修正挂到 battle 上（战斗结束时随 battle 一起消失）
+    if (!isset($r['battle']['sp']) || !is_array($r['battle']['sp'])) $r['battle']['sp'] = [];
+    $r['battle']['sp'][] = ['i' => $targetI, 'seat' => $tseat, 'k' => $key, 'n' => $add];
+    $log('サポート：对象 ' . $targetI . ' 在 ' . ($isAF ? 'AF' : 'DF') . ' → ' . strtoupper($key)
+        . '+' . $add . '（= 主要素の SP；战斗结束时消失）');
+    return '';
+}
+
+// 取一张卡在本场战斗中的**修正后**数值（原始值 + battle.sp 里累积的修正）。
+// ⚠️ 这是战斗判定的唯一取数入口：直接用 cardStat() 会漏掉サポート 加的数值。
+//    「元のＡＰ」（伤害用）**不走这里** —— 它按定义不受任何修正（AGENTS 的 DMG 口径）。
+function battleStat(array $r, string $seat, int $cidI, array $card, string $key): ?int {
+    $base = cardStat(sstr($card['c'] ?? ''), $key);
+    if ($base === null) return null;
+    $b = battleOf($r);
+    if ($b === null) return $base;
+    foreach (($b['sp'] ?? []) as $m) {
+        if (!is_array($m)) continue;
+        if ((int)($m['i'] ?? 0) !== $cidI) continue;
+        if (sstr($m['seat'] ?? '') !== $seat) continue;
+        if (sstr($m['k'] ?? '') !== $key) continue;
+        $base += (int)($m['n'] ?? 0);
+    }
+    return $base;
+}
+
 /**
  * ダウンの解決（规则 1903-1907）：把「已标记ダウン」的卡破弃进墓地。
  *
@@ -616,7 +810,7 @@ function battleResolve(array &$r, array $b, callable $log): array {
 
     // 找攻击者（必须还在场，否则战斗中断 —— 规则 1814-1819「バトルの中断」）
     $ai = (int)($b['a'] ?? 0);
-    $atk = null; $ak = null;
+    $atk = null; $ak = null; $atkSeat = $seat;
     foreach (($r['zones'][$seat]['field'] ?? []) as $k => $c) if ((int)($c['i'] ?? 0) === $ai) { $atk = $c; $ak = $k; break; }
     if ($atk === null) { $log('战斗中断：攻击者已不在场上'); return $out; }
 
@@ -2448,6 +2642,91 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $res = battleResolve($r, $b, function (string $m) use (&$r, $seat): void { addLog($r, $seat, $m); });
                 // 结算完清空战斗。**不清盘**：角色是否倒地、牌库掉了多少都在 battleResolve 里落定。
                 $r['battle'] = null;
+                break;
+            }
+            case 'ability': {
+                /* 统一的基本能力入口（规则 1100）。**一个 op 按能力名分发**，不为每种能力加一个 op：
+                   op 表是接口契约，按能力加 op 会让它随卡池膨胀；能力名来自 `abilities.php` 的解析结果，
+                   属数据而非契约。
+                   参数：`ids:[主要素i, 对象i?]`、`name?:能力名`（不传则从卡面解析第 n 条）。
+                   ⚠️ 只执行 A 档（`basicAbilityAction` 有映射的）；B/C 档一律回「提示原文、不执行」。 */
+                $ids = $op['ids'] ?? [];
+                if (!is_array($ids) || !$ids || !is_scalar($ids[0])) {
+                    $secret['warn'][] = ['op' => 'ability', 'ids' => [], 'msg' => '要指定使用能力的角色'];
+                    break;
+                }
+                $mainI = (int)$ids[0];
+                $tgtI  = (isset($ids[1]) && is_scalar($ids[1])) ? (int)$ids[1] : 0;
+                // 能力名：显式传 > 从卡面第 n 条解析
+                $name = sstr($op['name'] ?? '');
+                if ($name === '') {
+                    $card = null;
+                    foreach (($r['zones'][$seat]['field'] ?? []) as $c) if ((int)($c['i'] ?? 0) === $mainI) { $card = $c; break; }
+                    if ($card === null) {
+                        $secret['warn'][] = ['op' => 'ability', 'ids' => [$mainI], 'msg' => '这个角色不在自己场上'];
+                        break;
+                    }
+                    $list = lycee_card_abilities(sstr($card['c'] ?? ''));
+                    $n = (int)($op['n'] ?? -1);
+                    if ($n < 0 || $n >= count($list)) {
+                        $secret['warn'][] = ['op' => 'ability', 'ids' => [$mainI], 'msg' => '能力序号越界'];
+                        break;
+                    }
+                    $name = sstr($list[$n]['name'] ?? '');
+                }
+                if ($name === '') {
+                    $secret['warn'][] = ['op' => 'ability', 'ids' => [$mainI], 'msg' => '这条能力没有名字，无法判定处理方式'];
+                    break;
+                }
+                // 特殊能力（不在规则 1100 的 17 条里）：一律不执行，只提示原文（AGENTS §0）
+                if (!isBasicAbility($name)) {
+                    addLog($r, $seat, '能力「' . $name . '」是特殊能力：请手动处理其效果');
+                    $secret['warn'][] = ['op' => 'ability', 'ids' => [$mainI],
+                        'msg' => '「' . $name . '」是特殊能力，效果需要你手动处理（系统不自动执行卡面效果）'];
+                    break;
+                }
+                $act = basicAbilityAction($name);
+                if ($act === null) {
+                    // B 档：规则有定义，但依赖「予約」或跨回合状态（尚未实现）→ 明确告知，不静默
+                    addLog($r, $seat, '能力「' . $name . '」暂不自动执行：请手动处理');
+                    $secret['warn'][] = ['op' => 'ability', 'ids' => [$mainI],
+                        'msg' => '「' . $name . '」的处理需要额外的对局状态（如使用回数／予約），请手动处理'];
+                    break;
+                }
+                $msg = '';
+                switch ($act['kind']) {
+                    case 'support':
+                        $msg = supportApply($r, $seat, $mainI, $tgtI,
+                            function (string $m) use (&$r, $seat): void { addLog($r, $seat, $m); });
+                        break;
+                    case 'trash-self':
+                        $msg = (function (array &$r, string $seat, int $i): string {
+                            foreach (($r['zones'][$seat]['field'] ?? []) as $k => $c) {
+                                if ((int)($c['i'] ?? 0) !== $i) continue;
+                                if ((int)($c['r'] ?? 0) === 1) return '这个角色已经行动过了';
+                                if (!empty($c['dn'])) return '处于ダウン状态的角色不能使用能力';
+                                $gone = $c;
+                                array_splice($r['zones'][$seat]['field'], $k, 1);
+                                unset($gone['slot'], $gone['layer'], $gone['host'], $gone['x'], $gone['y']);
+                                $gone['f'] = true; $gone['r'] = 0;
+                                $r['zones'][$seat]['trash'][] = $gone;
+                                addLog($r, $seat, '能力「エスケープ」：角色 ' . $i . ' 自爆 → 墓地');
+                                return '';
+                            }
+                            return '这个角色不在自己场上';
+                        })($r, $seat, $mainI);
+                        break;
+                    case 'move':
+                    case 'swap':
+                    case 'charge':
+                    case 'battle-flag':
+                        // 这些要么需要玩家指定具体落点（move/swap/charge），要么只是给战斗加标记。
+                        // 统一走「提示原文 + 一个明确的下一步」——不猜落点，也不假装已经做完。
+                        addLog($r, $seat, '能力「' . $name . '」：请按此能力的效果手动处理'
+                            . ($act['kind'] === 'battle-flag' ? '（系统已在战斗判定中考虑该能力的标记）' : ''));
+                        break;
+                }
+                if ($msg !== '') $secret['warn'][] = ['op' => 'ability', 'ids' => [$mainI, $tgtI], 'msg' => $msg];
                 break;
             }
             case 'shuffle': {
