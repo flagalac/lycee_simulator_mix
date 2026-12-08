@@ -53,5 +53,9 @@ server/store_data/*
 tmp_*.log
 # 子代理/临时探针的临时脚本（曾用 .tmp_probe.js / .tmp_chain.js 落根目录，别被 git add -A 带走）
 .tmp_*.js
+# 根目录临时产物（OCR / PDF 渲染 / 分析中间态等）。
+# 为什么用 `/.tmp_*` 而不是 `.tmp_*`：只忽略**仓库根**的临时物，
+# 不去碰 tools/ 或 web/ 下可能真需要入库的东西；带斜杠锚定，避免误伤深层同名文件。
+/.tmp_*
 # 提交信息暂存（PowerShell 传中文长消息会被编码毁掉，一律写文件再 git commit -F）
 .collab/commit_msg.txt
