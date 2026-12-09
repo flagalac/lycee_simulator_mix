@@ -2674,6 +2674,10 @@ function fieldCardMenu(p, c) {
       // —— M2 新 op（仅自己的牌可操作，服务端亦校验座位）——
       mk('叠放其他卡到此…', ()=>stackMenu(p, c));
       mk('加标记…', ()=>markerMenu(p, c));
+      /* 能力值修正（规则 0910 / 406）：服务端 `modify` op 只存**修正值**（卡上 `md`），
+         原始 AP 永不改 —— 因为战斗判定用当前值、伤害用原始值，两者必须分开。
+         这里给 ±1 快捷键 + 手输框：`AP＋１`/`AP－４` 这类效果很常见，点两下就完事。 */
+      mk('能力值修正…', ()=>modifyMenu(p, c));
       /* ダウン（规则 2654-2660）：**标记 / 解除 / 兑现** 是规则上的三个不同时点，所以分成三项。
          2026-12-09 发现：界面一直能**显示** ダウン（`addDownBadge` / `.dn` 角标），
          却**没有任何入口设置或解除它**（服务端有 `down` op，前端从不发送）——
@@ -2749,6 +2753,34 @@ function stackMenu(p, onto) {
     });
     b.querySelector('#stackCancel').onclick = closeModal;
     b.querySelector('#stackGo').onclick = () => { closeModal(); const ids=[...pick]; if (ids.length) op({op:'stack', ids, onto:onto.i}); };
+  });
+}
+// 能力值修正（规则 0910 / 406）：只改「修正值」，原始 AP 不动 —— 判定与伤害取的不是同一个量
+function modifyMenu(p, c) {
+  const md = (c && typeof c.md === 'object' && c.md) || {};
+  modal(`<h3>能力值修正：${c.c?esc(cname(c.c)):'??'}</h3>
+    <div class="hint">这里改的是**修正值**（叠加在卡面原始 AP/DP 上）。
+    战斗判定用「原始 + 修正 + 支援」，而**伤害仍取原始 AP** —— 两者是分开的，不会互相污染。</div>
+    <div class="row">当前修正：<b>AP ${md.ap>0?'+':''}${md.ap||0} · DP ${md.dp>0?'+':''}${md.dp||0}</b></div>
+    <div class="row">AP：
+      <button class="mitem" id="mdApP" style="width:auto;display:inline-block">+1</button>
+      <button class="mitem" id="mdApM" style="width:auto;display:inline-block">-1</button>
+      <button class="mitem" id="mdApR" style="width:auto;display:inline-block">清零</button>
+    </div>
+    <div class="row">DP：
+      <button class="mitem" id="mdDpP" style="width:auto;display:inline-block">+1</button>
+      <button class="mitem" id="mdDpM" style="width:auto;display:inline-block">-1</button>
+      <button class="mitem" id="mdDpR" style="width:auto;display:inline-block">清零</button>
+    </div>
+    <div class="row"><button id="mdCancel">取消</button></div>`, b=>{
+    const send = (ap, dp) => { closeModal(); op({op:'modify', ids:[c.i], ap, dp}); };
+    b.querySelector('#mdCancel').onclick = closeModal;
+    b.querySelector('#mdApP').onclick = () => send(1, 0);
+    b.querySelector('#mdApM').onclick = () => send(-1, 0);
+    b.querySelector('#mdApR').onclick = () => send(-(md.ap || 0), 0);
+    b.querySelector('#mdDpP').onclick = () => send(0, 1);
+    b.querySelector('#mdDpM').onclick = () => send(0, -1);
+    b.querySelector('#mdDpR').onclick = () => send(0, -(md.dp || 0));
   });
 }
 // 加标记：文字 + 预设 + delta ±1

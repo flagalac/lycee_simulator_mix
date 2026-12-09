@@ -801,8 +801,16 @@ function supportApply(array &$r, string $seat, int $mainI, int $targetI, callabl
 function battleStat(array $r, string $seat, int $cidI, array $card, string $key): ?int {
     $base = cardStat(sstr($card['c'] ?? ''), $key);
     if ($base === null) return null;
+    /* ① 卡上自己的能力值修正（`modify` op 写入的 md）。
+       这是「当前值 vs 原始值」的分离点：`cardStat` 永远给**原始值**（伤害要用它），
+       这里才叠加修正（判定要用它）。见 docs/34 §3.4 / §4 第 1 批 1a。 */
+    $md = $card['md'] ?? null;
+    if (is_array($md) && isset($md[$key]) && is_numeric($md[$key])) $base += (int)$md[$key];
+    /* ② サポート 修正（战斗中临时加值，战斗结束随 battle 消失） */
     $b = battleOf($r);
-    if ($b === null) return $base;
+    if ($b === null) {
+        return min(127, $base);           // 规则 406：能力值上限 127
+    }
     foreach (($b['sp'] ?? []) as $m) {
         if (!is_array($m)) continue;
         if ((int)($m['i'] ?? 0) !== $cidI) continue;
@@ -810,7 +818,7 @@ function battleStat(array $r, string $seat, int $cidI, array $card, string $key)
         if (sstr($m['k'] ?? '') !== $key) continue;
         $base += (int)($m['n'] ?? 0);
     }
-    return $base;
+    return min(127, $base);               // 规则 406：上限 127（超过就夹，不报错）
 }
 
 /**
@@ -1039,7 +1047,6 @@ function battleResolve(array &$r, array $b, callable $log): array {
        语义（docs/36 p15 / Master 裁决 D4）：支援把「主要素的 SP」加到目标的 AF→AP / DF→DP，
        战斗结束随 battle 一起消失，所以叠加必须发生在结算这一刻。 */
     $aAp = battleStat($r, $seat, $ai, $atk, 'ap');
-    $aDmg = cardDmg(sstr($atk['c'] ?? ''));
     $dAp = battleStat($r, $foe, $di, $df, 'ap');
     $dDp = battleStat($r, $foe, $di, $df, 'dp');
     $aDp = battleStat($r, $seat, $ai, $atk, 'dp');
@@ -3827,6 +3834,54 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     $moved++;
                 }
                 if ($moved) addLog($r, $seat, "叠放 $moved 张到卡 $onto");
+                break;
+            }
+            case 'modify': {
+                /* 能力值修正（规则 0910 / 406「上限 127」/ docs/34 §4 第 1 批 1a）。
+                   为什么必须有这一层（docs/34 §3.4 的结论）：
+                     战斗判定是 `curAP > 对方 curDP`，伤害取 `元のＡＰ`（= cards.json 的 ap）。
+                     两者**不是同一个量** —— 没有当前值/原始值的分离，
+                     「AP＋１ 之后就打死对方」会被判错，「AP－４ 之后不会被打死」也会判错。
+                   所以这里只存**修正值**（叠加在原始值上），原始 `ap` 永不改：
+                     · 卡上 `md:{ap:+1,dp:-2}`，只存非零项，归零即删键
+                     · 当前值 = cardStat(原始) + md + サポート 修正（battleStat 里统一算）
+                     · 为什么不用 `m`：`m` 已经是「计数标记」（marker op / addMarkerBadges），
+                       两者语义完全不同（一个是展示用文字计数，一个是能力值），不能共用一个键
+                   参数：ids（自己的卡）+ ap/dp 增量；给 0 表示不动。
+                   规则 406：能力值上限 127 —— 当前值超过就夹到 127，不报错（官方就是夹）。 */
+                $ids = $op['ids'] ?? [];
+                $dap = isset($op['ap']) ? (int)$op['ap'] : 0;
+                $ddp = isset($op['dp']) ? (int)$op['dp'] : 0;
+                if (!is_array($ids) || !$ids || ($dap === 0 && $ddp === 0)) break;
+                $n = 0;
+                foreach ($ids as $cid) {
+                    $cid = (int)$cid;
+                    foreach (array_merge(ZONES, [TAPPED]) as $zn) foreach ($r['zones'][$seat][$zn] as $k => $c) {
+                        if ((int)($c['i'] ?? 0) !== $cid) continue;
+                        if (!isset($r['zones'][$seat][$zn][$k]['md']) || !is_array($r['zones'][$seat][$zn][$k]['md'])) {
+                            $r['zones'][$seat][$zn][$k]['md'] = [];
+                        }
+                        $md = &$r['zones'][$seat][$zn][$k]['md'];
+                        if ($dap !== 0) {
+                            $v = (int)($md['ap'] ?? 0) + $dap;
+                            if ($v === 0) unset($md['ap']); else $md['ap'] = $v;
+                        }
+                        if ($ddp !== 0) {
+                            $v = (int)($md['dp'] ?? 0) + $ddp;
+                            if ($v === 0) unset($md['dp']); else $md['dp'] = $v;
+                        }
+                        if (!$md) unset($r['zones'][$seat][$zn][$k]['md']);   // 归零 → 连键一起删（state 干净）
+                        unset($md);
+                        $n++;
+                    }
+                }
+                if ($n) {
+                    $parts = [];
+                    if ($dap !== 0) $parts[] = 'AP' . ($dap > 0 ? '+' : '') . $dap;
+                    if ($ddp !== 0) $parts[] = 'DP' . ($ddp > 0 ? '+' : '') . $ddp;
+                    addLog($r, $seat, '能力值修正 ' . implode(' ', $parts) . ' ×' . $n
+                        . '（叠加在原始值上；伤害仍取「元のＡＰ」）');
+                }
                 break;
             }
             case 'marker': { // 卡实例加计数标记 m:{text:count}，count 归零时移除（仅限自己的卡）

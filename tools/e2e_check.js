@@ -1070,10 +1070,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     'recover',
     // v4.0 第六期：マリガン 引き直し（规则 934-935 / 开局手順 908 第 5 步）
     //   手牌全部回卡组→洗牌→抽回同数；每人 1 次；只在开局、未动过牌时可用
-    'mulligan'];
+    'mulligan',
+    // docs/34 §4 第 1 批 1a：能力值修正（规则 0910 / 406）—— 当前值与原始值分离
+    'modify'];
   const missing = expectOps.filter(o => !opCases.includes(o));
   const extra = opCases.filter(o => !expectOps.includes(o));
-  chk('B-42', 'op 全集清点（docs/03 称 45 个 op）', '45 个 case 全部可用，且无清单外的多余 case',
+  chk('B-42', 'op 全集清点（docs/03 称 46 个 op）', '46 个 case 全部可用，且无清单外的多余 case',
     `实测 ${opCases.length} 个：[${opCases.join(',')}]；缺失=[${missing.join(',')}]；清单外=[${extra.join(',')}]`,
     missing.length === 0 && extra.length === 0 && opCases.length === expectOps.length,
     '清单与 server/api.php 的 applyOps switch 双向对齐（缺=代码少实现，多=文档漏登记）；'
@@ -1673,6 +1675,122 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       `命中=${JSON.stringify(plainLeak)}`,
       plainLeak.length === 0,
       'token 是身份凭证：一旦下发给对手，就能代替对方操作');
+  }
+
+  /* ---------- MD. 能力值修正（规则 0910）——「当前值」与「原始值」必须分开 ----------
+     这是 docs/34 §4 第 1 批 1a，也是战斗判定的硬前置：
+       战斗判定  用 **当前值**（baseAP + 修正 + サポート）
+       战斗伤害  用 **原始值**（＝ cards.json 的 ap，＝ 元のＡＰ）
+     两者混为一谈就会错两次：「AP＋１ 之后打不死对方」判错、「AP＋１ 之后伤害多 1 张」也错。
+     2026-12-09 之前项目里**整个修正层不存在**（cardStat 直接读 cards.json），
+     所以 docs/34 自己写的这个前置一直没落地。 */
+  section('MD · 能力值修正：判定用当前值、伤害用元のＡＰ（两者不许混）');
+  {
+    const DECK_MD = ['CH-4426B', 'CH-4630', 'CH-0009', 'CH-0006', 'CH-1126', 'CH-0062',
+      'CH-0067', 'CH-0404B', 'CH-4020', 'CH-2041', 'CH-0736', 'CH-1600A'];
+
+    const mkMD = async () => {
+      const rm = await mkRoom('md-modify', '');
+      const jn = await srvPost('join', { player: 'P2md', room: rm.room, pass: '' });
+      const t2 = jn.json.token;
+      for (const tk of [rm.token, t2]) {
+        /* 只抽 2 张 → 牌库留 **10 张**。这个数字是被两条约束夹出来的：
+           · MD-01 要打两次「无防御者」战斗，各破弃 4 张 → 至少要有 8 张可分；
+           · 而且两次的破弃数必须**可区分**：若实现错成「用当前 AP=6」，
+             第二次会破弃 6 而不是 4。牌库只剩 4 张时两种实现都只掉 4 张，
+             断言就分不出来（实测踩过：负向测试通过，说明断言无效）。
+           · 抽 2 张时双方手牌 = DECK_MD 前 2 张（CH-4426B / CH-4630），本源所需的两张都在。 */
+        await op(rm.room, tk, '', [{ op: 'init', open: 0, cards: DECK_MD, noshuffle: 1 }, { op: 'draw', n: 2 }]);
+      }
+      await op(rm.room, rm.token, '', [{ op: 'janken', choice: 1 }]);
+      await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]);
+      const s = await state(rm.room, rm.token, '', 0);
+      const tp = s.turn.tp;
+      const myTok = (tp === '1' ? rm.token : t2), foeTok = (tp === '1' ? t2 : rm.token);
+      const me = tp, foe = (tp === '1' ? '2' : '1');
+      await op(rm.room, myTok, '', [{ op: 'phaseNext' }]);
+      const st = await state(rm.room, myTok, '', 0);
+      const atk = (st.zones[me].hand || []).find(c => c.c === 'CH-4426B');
+      await op(rm.room, myTok, '', [{ op: 'move', ids: [atk.i], zone: 'field', slot: 'G' }]);
+      /* 驱动一场战斗走到结算。三个阶段各自的推进 op 不同：
+           ph=defend  → 守方发 `defend`（**不带 ids** = 不指定防御者，规则 1845）
+           ph=battle  → 当前优先方 `battlePass`
+           ph=result  → 当前优先方 `battleResolve`
+         ⚠️ 踩过：以为 defend 阶段可以 battlePass 跳过，服务端会正当拒绝
+         「还在等对方指定防御者」，于是循环空转、牌库一张没掉 —— 断言看到的是「伤害 0 张」的假象。 */
+      const driveBattle = async (room, t1, t2) => {
+        for (let k = 0; k < 8; k++) {
+          const sb = await state(room, t1, '', 0);
+          if (!sb.battle) return;
+          const bt = sb.battle;
+          const btTok = (bt.pri === '1' ? t1 : t2);
+          const o = bt.ph === 'defend' ? { op: 'defend' }
+            : bt.ph === 'result' ? { op: 'battleResolve' }
+              : { op: 'battlePass' };
+          await op(room, btTok, '', [o]);
+          if (bt.ph === 'result') return;
+        }
+      };
+      return { room: rm.room, myTok, foeTok, me, foe, atk, driveBattle };
+    };
+
+    // MD-01 分离性：给攻击者 AP+2 后，**判定**变强但**伤害张数**不变
+    {
+      const c = await mkMD();
+      // 先打一次「无防御者」的：伤害 = 元のＡＰ = 4，牌库 -4
+      const st0 = await state(c.room, c.myTok, '', 0);
+      const deck0 = (st0.zones[c.foe].deck || []).length;
+      await op(c.room, c.myTok, '', [{ op: 'attack', ids: [c.atk.i] }]);
+      await c.driveBattle(c.room, c.myTok, c.foeTok);
+      const st1 = await state(c.room, c.myTok, '', 0);
+      const deck1 = (st1.zones[c.foe].deck || []).length;
+      const loss1 = deck0 - deck1;
+
+      // 给攻击者 AP+2（当前 AP 变 6），再打一次：伤害**必须仍是 4**
+      await op(c.room, c.myTok, '', [{ op: 'modify', ids: [c.atk.i], ap: 2 }]);
+      const st2 = await state(c.room, c.myTok, '', 0);
+      const mdCell = (st2.zones[c.me].field || []).find(x => x.i === c.atk.i) || {};
+      const deck2 = (st2.zones[c.foe].deck || []).length;
+      /* ⚠️ 必须先唤醒：第一场战斗会把攻击者置为「已行动」（r=1），
+         已行动的角色不能再宣言攻击 —— 不唤醒的话第二次 `attack` 会被正当拒绝，
+         牌库纹丝不动，断言就变成「AP 修正把伤害变成 0」的假象（实测踩过一次）。 */
+      await op(c.room, c.myTok, '', [{ op: 'wakeup', ids: [c.atk.i] }]);
+      await op(c.room, c.myTok, '', [{ op: 'attack', ids: [c.atk.i] }]);
+      await c.driveBattle(c.room, c.myTok, c.foeTok);
+      const st3 = await state(c.room, c.myTok, '', 0);
+      const deck3 = (st3.zones[c.foe].deck || []).length;
+      const loss3 = deck2 - deck3;
+
+      chk('MD-01', 'AP 修正**不影响伤害张数**（伤害永远取元のＡＰ），但修正确实写到了卡上',
+        '卡上出现 md.ap=+2；两次「无防御者」战斗各破弃 4 张（CH-4426B 的原始 AP=4），不是 6 张',
+        `md=${JSON.stringify(mdCell.md)}；第一次破弃=${loss1} 张；AP+2 后破弃=${loss3} 张；`
+        + `牌库 ${deck0}→${deck1}→${deck3}`,
+        Number((mdCell.md || {}).ap) === 2 && loss1 === 4 && loss3 === 4,
+        '这正是「元のＡＰ」与「当前ＡＰ」必须分开的原因：'
+        + 'FAQ 1681「元のＡＰ为０则不能造成伤害」、399-400「DMG 的数值 = AP 的数值」——'
+        + '伤害看的是卡面原始 AP，AP 修正只影响判定');
+    }
+
+    // MD-02 判定性：守方 DP+3 → 攻方 4 点打不穿（原本会打倒）
+    {
+      const c = await mkMD();
+      const stF = await state(c.room, c.foeTok, '', 0);
+      const dfd = (stF.zones[c.foe].hand || []).find(x => x.c === 'CH-4630');   // AP2/DP2
+      await op(c.room, c.foeTok, '', [{ op: 'move', ids: [dfd.i], zone: 'field', slot: 'J' }]);
+      await op(c.room, c.myTok, '', [{ op: 'attack', ids: [c.atk.i] }]);
+      await op(c.room, c.foeTok, '', [{ op: 'defend', ids: [dfd.i] }]);
+      await op(c.room, c.foeTok, '', [{ op: 'modify', ids: [dfd.i], dp: 3 }]);   // DP 2 → 5
+      await c.driveBattle(c.room, c.myTok, c.foeTok);
+      const fin = await state(c.room, c.myTok, '', 0);
+      const logs = (fin.log || []).map(l => l.m || '').join('\n');
+      const still = (fin.zones[c.foe].field || []).some(x => x.i === dfd.i);
+      chk('MD-02', '守方 DP+3 后攻方 AP4 打不穿（战斗判定用**当前值** DP 5，不是原始值 2）',
+        '日志含「vs CH-4630（AP2/DP5）」与「未击穿守方 DP5」；守方仍在场上',
+        `守方仍在场=${still}；含DP5=${/DP5/.test(logs)}；含未击穿=${/未击穿守方 DP/.test(logs)}`,
+        still && /未击穿守方 DP5/.test(logs),
+        '修之前 cardStat 直接读 cards.json，改动无处存 → 判定永远用原始值；'
+        + 'docs/34 §4 明确写了这一层是战斗的硬前置，但一直没落地');
+    }
   }
 
   section('SP · サポート 数值修正影响战斗结果（同一组卡跑两遍作对照）');
