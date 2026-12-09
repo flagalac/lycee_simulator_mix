@@ -441,6 +441,60 @@ function lycee_ast_parse_text(string $raw): array
  */
 function lycee_ast_parse(string $cid): array
 {
+    /* ⚠️ 关键：**必须先试「拆分后的单个能力文本」**（2026-12-09 实测修正）。
+       原因：`cards.json` 的 `eff` 字段是**多能力混杂的一段文本**，例如 CH-4052Z：
+         「サポーター ⏎ 自分のデッキを２枚破棄する。 ⏎ デッキ・ボーナス ⏎ 相手のデッキを１枚破棄する。 ⏎ 総統 ⏎ …」
+       直接拿这段去解析，能力名/费用行/多段效果会全部搅在一起 —— 实测 **88.5% 的卡因此解析不出**。
+       而 `abilities.php`（`lycee_card_abilities`）**已经正确拆分**出「能力名 + 费用 + 该能力的 text」。
+       实测对比（12044 条带文本的能力条目）：
+         · 解析原始混杂 eff   → 完整解析 1.6%
+         · 解析拆分后的 text  → 完整解析 **15.4%**（近 10 倍）
+       所以顺序是：先逐条试拆分文本，任一成功就用它；全都失败才退回原来整段解析（保持旧行为兜底）。 */
+    $best = null;
+    if (function_exists('lycee_card_abilities')) {
+        $abilities = lycee_card_abilities($cid);
+        if (is_array($abilities) && $abilities) {
+            foreach ($abilities as $a) {
+                $text = trim((string)($a['text'] ?? ''));
+                if ($text === '') continue;             // 纯能力名（无效果文本）不参与
+                $one = lycee_ast_parse_text($text);
+                $t = isset($one['type']) && is_scalar($one['type']) ? (string)$one['type'] : 'unknown';
+                // 只要不是 unknown/choice，且没有残留子句，就算「这个能力能整条结算」
+                if ($t !== 'unknown' && $t !== 'choice' && empty($one['unparsed'])) {
+                    /* ⚠️ **必须补回这条能力的费用信息**（2026-12-09 实测回归修正）。
+                       拆分后的 text 是「效果正文」，**不含该能力的费用行**（费用在 `$a['cost']` 里）。
+                       若只返回 text 解析结果，`requires` 会丢失 —— 带 [T] 的卡就会**绕过代价直接执行**，
+                       那是规则错误（实测 Y-07 立刻变红：CH-0004 应 type=costed/requires=[tap]，却变成了裸 draw）。
+                       处理：能力有费用时，把结果包成 costed 并把 requires 拼回去。 */
+                    $costList = is_array($a['cost'] ?? null) ? $a['cost'] : [];
+                    if ($costList) {
+                        $req = [];
+                        foreach ($costList as $c) {
+                            $cs = is_scalar($c) ? strtolower((string)$c) : '';
+                            if ($cs === '') continue;
+                            // 「T」= 支付行动状态（[T]）；其余属性代偿走通用 cost 标记
+                            $req[] = ($cs === 't') ? 'tap' : 'cost-attr';
+                        }
+                        if ($req) {
+                            // text 解析结果若本身已是 costed，取其 steps；否则它自己就是一个 step
+                            $stepsIn = ($one['type'] === 'costed')
+                                ? (is_array($one['steps'] ?? null) ? $one['steps'] : [])
+                                : [$one];
+                            // 把外层已有的 requires（若有）与费用合并，去重
+                            $reqOut = array_values(array_unique(array_merge(
+                                is_array($one['requires'] ?? null) ? $one['requires'] : [], $req)));
+                            $one = ['type' => 'costed', 'requires' => $reqOut, 'steps' => $stepsIn];
+                        }
+                    }
+                    $best = $one;
+                    break;
+                }
+            }
+        }
+    }
+    if ($best !== null) return $best;
+
+    // 回退：整段解析（与旧行为一致，保证不倒退）
     $ast = lycee_ast_parse_text(ast_card_text($cid));
     $type = isset($ast['type']) && is_scalar($ast['type']) ? (string)$ast['type'] : 'unknown';
     if ($type === 'unknown' || $type === 'choice') {

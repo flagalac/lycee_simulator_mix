@@ -2651,6 +2651,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       //   雪 2 点 → 两张 a=[Snow] 的免费卡（CH-2859A / CH-1532，cost=[] 不会自己还要钱）
       //   花 2 点 → 两张 a=[Flower] 的免费卡（CH-4020 / CH-2041）
       // CH-5002/5003/5005/5007 退成「属性对不上」的反面样本，留在副牌里给 P1 的断言用。
+      /* ⚠️ 卡数**不能改**：CH-01~CH-10 的多处断言依赖手牌张数（`draw n=DECK_CH.length` 全抽进手）。
+         实测：多加 2 张垫卡 → CH-01/02/03/05/06 全红（280/288）。垫卡不足的问题要从
+         payFlex 的**取卡优先级**解决，不要动卡组构成。 */
       const DECK_CH = ['CH-0009', 'CH-5002', 'CH-5003', 'CH-0006', 'CH-5005', 'CH-5006', 'CH-5007', 'CH-5008', 'CH-5009',
         'CH-1126', 'EV-0639', 'AR-0077', 'EV-9101', 'EV-9102',
         'CH-2859A', 'CH-1532', 'CH-5395', 'CH-5224', 'CH-4020', 'CH-2041'];
@@ -2663,6 +2666,41 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       for (const c of dc.zones['1'].hand) CI[c.c] = c.i;
       for (const c of d2ch.zones['2'].hand) C2[c.c] = c.i;
       const chOf = st => st.chain || null;
+      /* 付费用：**动态且属性感知**地从当前手牌找能付清的卡。
+         两个坑都必须踩过才知道（实测确认）：
+           ① **不能用 CI 里的实例 id** —— 那是开局快照，前面的用例可能已把那张卡消耗掉，
+              用旧 id 调 payCost 会静默失败 → resolve 被拒 → 断言假红。
+           ② **必须按属性逐个尝试** —— CH-5009 要求 1 点 Flower，而占位卡 EV-9101/9102
+              不在 cards.json 里、没有属性，拿它们付会得到「支付的属性不足：还需要 1 点（Flower）」。
+              payCost 失败时不消耗卡，所以可以安全地逐个试到成功为止。
+         优先用专门的费用垫卡（属性齐全，且不是其它断言要用的卡）。 */
+      const payFlex = async (seq, st) => {
+        const hand = handOf(st, '1');
+        /* 取卡优先级（顺序有讲究，实测得出）：
+             ① **EV-9101 / EV-9102 最先** —— 它们是不在 cards.json 的占位卡，
+                「查不到数据 → 保守放行」使它们成为**万能垫卡**，而且不消耗任何有属性的真卡，
+                不会影响后续用例的属性需求。
+             ② 然后才是属性垫卡（花 / 雪）—— 真被逼到这一步说明占位卡已经用光了。
+             ⚠️ 绝不动受保护的卡（见下），否则会把后面要断言的卡烧掉。 */
+        const PROTECT = new Set(['CH-0009', 'CH-5002', 'CH-5003', 'CH-5005', 'CH-5006', 'CH-5007',
+          'CH-5008', 'CH-5009', 'CH-0006', 'CH-1126', 'EV-0639', 'AR-0077']);
+        const PREFER = ['EV-9101', 'EV-9102',
+          'CH-4020', 'CH-2041', 'CH-2859A', 'CH-1532', 'CH-5395', 'CH-5224'];
+        const ordered = [];
+        for (const cid of PREFER) { const h = hand.find(x => x.c === cid); if (h) ordered.push(h); }
+        for (const h of hand) {
+          if (PROTECT.has(String(h.c))) continue;
+          if (!ordered.some(x => x.i === h.i)) ordered.push(h);
+        }
+        let last = null;
+        for (const h of ordered) {
+          const r = await O1([{ op: 'payCost', seq, ids: [h.i] }]);
+          const w = (((r || {}).secret || {}).warn) || [];
+          if (!w.length) return r;          // 付清 → 收工
+          last = r;                          // 属性不够 → 试下一张（失败不消耗卡）
+        }
+        return last || { secret: { warn: [{ msg: '手牌里没有能付清这次费用的卡（受保护的卡不会被烧）' }] } };
+      };
       const handOf = (st, p) => ((st.zones || {})[p] || {}).hand || [];
       const trashOf = (st, p) => ((st.zones || {})[p] || {}).trash || [];
       const declOf = (st, p) => ((st.zones || {})[p] || {}).decl || [];
@@ -2942,7 +2980,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       const rev11 = r10.rev;
       const d11 = await O1([{ op: 'declare', ids: [CI['CH-5008']] }]);    // 刻意不传 slot
       const it11 = ((chOf(d11) || { items: [{}] }).items[0] || {});
-      await O1([{ op: 'payCost', seq: 1, ids: [CI['EV-9101']] }]);
+      const pay11 = await payFlex(1, d11);   // 动态取费用卡，见 payFlex 注释
       await O2([{ op: 'pass' }]);
       const r11 = await O1([{ op: 'resolve' }]);
       const kept11 = declOf(r11, '1').find(c => c.i === CI['CH-5008']) || null;
@@ -2952,7 +2990,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         'dst={zone:"field", slot:null}；resolve 后 chain 清空，但该卡仍在 1P 的 decl（dq 保留）、不在 field；'
         + '日志含「请手动登场」',
         `dst=${JSON.stringify(it11.dst)}；结算后仍在 decl=${!!kept11}、进 field=${f11}；`
-        + `日志尾=${JSON.stringify(log11.slice(-2))}；rev 起点=${rev11}`,
+        + `日志尾=${JSON.stringify(log11.slice(-2))}；付费 warn=${JSON.stringify((((pay11 || {}).secret || {}).warn || []).map(x => x.msg))}；rev 起点=${rev11}`,
         (it11.dst || {}).zone === 'field' && (it11.dst || {}).slot === null
         && !!kept11 && !f11 && chOf(r11) === null
         && log11.some(m => m.indexOf('请手动登场') >= 0),
@@ -2964,7 +3002,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       const rev12 = r11.rev;
       const d12 = await O1([{ op: 'declare', ids: [CI['CH-5009']], slot: 'G' }]);
       const it12 = ((chOf(d12) || { items: [{}] }).items[0] || {});
-      await O1([{ op: 'payCost', seq: 1, ids: [CI['EV-9102']] }]);
+      const pay12 = await payFlex(1, d12);   // 动态取费用卡，见 payFlex 注释
       await O2([{ op: 'pass' }]);
       const r12 = await O1([{ op: 'resolve' }]);
       const inTrash12 = trashOf(r12, '1').some(c => c.i === CI['CH-5009']);
@@ -2972,7 +3010,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       chk('CH-12', 'char 落进已有角色的格位 → 新卡进墓地（与 move 共用 fieldPlacement）',
         'declare 时显式 slot:"G" 被原样写进 dst；结算后新卡在 trash、不在 field；'
         + 'G 上仍然只有原来那张角色（1 张、仍是 CH-0009），没有任何一张被顶掉',
-        `dst=${JSON.stringify(it12.dst)}；结算后 trash 含新卡=${inTrash12}；G 上的卡=${JSON.stringify(gAfter12.map(c => c.c))}；rev 起点=${rev12}`,
+        `dst=${JSON.stringify(it12.dst)}；结算后 trash 含新卡=${inTrash12}；G 上的卡=${JSON.stringify(gAfter12.map(c => c.c))}；`
+        + `付费 warn=${JSON.stringify((((pay12 || {}).secret || {}).warn || []).map(x => x.msg))}；rev 起点=${rev12}`,
         (it12.dst || {}).slot === 'G' && (it12.dst || {}).zone === 'field'
         && inTrash12 && gAfter12.length === 1 && gAfter12[0].c === 'CH-0009'
         && chOf(r12) === null,
@@ -3253,12 +3292,39 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const bx = await boot({});
     bx.window.eval(`me={seat:'1',token:'${rmX.token}',room:'${rmX.room}',pass:''}; setDeck([]); deckBackfillKey=''; needFullSync=true; $('#lobby').hidden=true; $('#tableScreen').hidden=false; startPolling();`);
     await sleep(1000);
+    const roomDeckCount = (await state(rmX.room, rmX.token, '')).zones['1'].deck.length;
+    /* ⚠️ 必须**等回填真正完成**再数格子（这是本条曾经的假红根因，实测诊断确认）：
+       回填走的是「轮询 → 拿到 state.zones → backfillDeckFromRoom() → setDeck+deckChanged」，
+       而轮询间隔 700ms，`sleep(1000)` 之后仍可能只跑完一轮、state 还没进 zones。
+       此时 #deckList 只有「卡组为空」占位 → 计数 0，但再等一次 await 后就变成 5 个格子。
+       旧写法把计数放在 await 之前、把 stats 放在 await 之后，于是出现
+       「deckList=0 而 stats=6」这种自相矛盾的证据。修法：用条件轮询等到位再数。 */
+    {
+      const deadline = Date.now() + 4000;
+      while (Date.now() < deadline) {
+        const cur = Number(bx.window.eval(`(function(){try{return myDeck().length}catch(e){return -1}})()`));
+        if (cur === roomDeckCount && cur > 0) break;
+        await sleep(200);
+      }
+    }
     const backfillCount = Array.from(bx.window.document.querySelectorAll('#deckList .dtile .dcnt'))
       .reduce((n, el) => n + Number((el.textContent.match(/\d+/) || [0])[0]), 0);
-    const roomDeckCount = (await state(rmX.room, rmX.token, '')).zones['1'].deck.length;
     const statsTotal = Number(((bx.window.document.querySelector('#stats b') || {}).textContent) || -1);
+    // 诊断字段：回填失败时要能一眼看出「是没回填成功」还是「回填了但没渲染」
+    const diagX05 = bx.window.eval(`(function(){
+      const el = document.querySelector('#deckList');
+      return {
+        myDeckLen: (typeof myDeck === 'function' ? myDeck().length : -1),
+        backfillKey: (typeof deckBackfillKey === 'string' ? deckBackfillKey : '?'),
+        listExists: !!el,
+        listChilds: el ? el.children.length : -1,
+        listHTML: el ? String(el.innerHTML).slice(0, 60) : '',
+        seat: (typeof mySeat === 'function' ? mySeat() : '?'),
+        isSeatPlayer: (typeof isSeatPlayer === 'function' ? isSeatPlayer() : '?')
+      };
+    })()`);
     chk('X-05', '进入房间后构筑器从自己座位牌堆回填', '#deckList 汇总张数与房间 deck 张数一致，stats 总数同步',
-      `deckList=${backfillCount}；stats=${statsTotal}；room.deck=${roomDeckCount}`,
+      `deckList=${backfillCount}；stats=${statsTotal}；room.deck=${roomDeckCount}；诊断=${JSON.stringify(diagX05)}`,
       roomDeckCount > 0 && backfillCount === roomDeckCount && statsTotal === roomDeckCount);
     bx.dom.window.close();
   }
@@ -4310,17 +4376,16 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     //   CH-1352 能力 n=0「真夏の雪」= 能力代偿仅 [T] → 单独验 [T] 要求未行动
     const mkK = async (cardId) => {
       const rm = await mkRoom('k-state');
-      // ⚠️ 1P 的 open 必须 = 牌数：`open:1` 只给 1 张手牌，被指定的卡有概率被洗进牌库，
-      //    于是 `me` 变成 undefined，K-07/K-09 就偶发假红。测试不该依赖洗牌结果。
-      await op(rm.room, rm.token, '', [{ op: 'init', open: 1, cards: [cardId] }]);
+      /* ⚠️ 两处 `noshuffle:1` 是本条**去偶发**的关键（服务端 init 的测试开关，见 api.php 注释）。
+         不洗牌时 deck 顺序 = 传入顺序、open:N 取前 N 张 → 手牌内容完全确定：
+           1P：只有 cardId 一张，open:1 → 必然在手（`me` 不会是 undefined）
+           2P：前 6 张进手牌（足够多次付费），后 4 张留牌库（牌库不为 0 → 不会触发 0502 判负）
+         之前这里靠概率：P2 抽到需 2 点 Snow 的卡而手牌不够 → payCost 一直报「属性不足」→
+         链停在未付清 → drainK 死循环 → K-07/K-09「约 1/4」假红。 */
+      await op(rm.room, rm.token, '', [{ op: 'init', open: 1, cards: [cardId], noshuffle: 1 }]);
       const jn = await srvPost('join', { room: rm.room, player: 'P2' });
       const t2 = jn.json.token;
-      // ⚠️ P2 的手牌要**够付得起费**，同时**留牌库**（牌库为 0 会触发 0502 立即判负）。
-      //    诊断实测：原本 open=2，若 P2 抽到的第一张是「需 2 点 Snow」的卡而手牌只有 1 张，
-      //    payCost 会一直报「支付的属性不足」，链停在未付清 → drain 死循环 → K-07/K-09 假红。
-      //    那正是「约 1/4 概率」的真实来源（取决于抽到免费卡还是有费卡）。
-      //    现在：手牌给 6 张（够付多次费），牌库留 4 张（不判负），并且 openK 会优先挑免费卡。
-      await op(rm.room, t2, '', [{ op: 'init', open: 6, cards: [
+      await op(rm.room, t2, '', [{ op: 'init', open: 6, noshuffle: 1, cards: [
         'CH-3814', 'CH-1010A', 'CH-5436B', 'CH-2113', 'CH-1126', 'CH-0009',
         'CH-0005', 'CH-0011', 'CH-0012', 'CH-0013'] }]);
       const st = await state(rm.room, rm.token, '', 0);
@@ -4849,7 +4914,14 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       const rm = await mkRoom('s3-battle');
       const jn = await srvPost('join', { room: rm.room, player: 'P2' });
       const t2 = jn.json.token;
-      await op(rm.room, rm.token, '', [{ op: 'init', open: 2, cards: ['CH-4620', 'CH-1342'] }]);
+      /* ⚠️ `noshuffle:1` 让本段完全确定（服务端 init 的测试开关，见 api.php 注释）：
+         deck 顺序 = 传入顺序，open:2 就取**前两张** → 手牌必含 CH-4620，牌库留 8 张（不触发 0502）。
+         之前靠洗牌运气：CH-4620 可能被洗进牌库 → `find(...)` 返回 undefined → `.i` 抛 TypeError
+         **中断整轮测试**（表现为随机几条失败，极难定位）；牌库太小时又会立刻判负。
+         两条坑都是 setup 问题，靠固定顺序一次解决，不需要再「抽到有为止」。 */
+      await op(rm.room, rm.token, '', [{ op: 'init', open: 2, noshuffle: 1, cards: [
+        'CH-4620', 'CH-1342', 'CH-0009', 'CH-0005', 'CH-0011', 'CH-0012',
+        'CH-0013', 'CH-0014', 'CH-0015', 'CH-0016'] }]);
       // 守方手牌：**open 由调用方决定**
       //   S3-01/S3-03 要「确定能抽到 CH-1342」→ open=8（全进手牌，杜绝洗牌不确定性）
       //   S3-02 要「牌库里有卡可打」     → open=2（留 6 张在牌库）
@@ -4857,7 +4929,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       // 若 open 太小，洗完可能只剩 AP0/DP1 的卡，反击击不穿 → 断言偶发假红。
       // **测试不该依赖洗牌结果** —— 偶发红会让人误判成产品坏了。
       // CH-1342 = AP4 / DP0：其 DP0 < 攻方 AP7（必被击穿）；其 AP4 > 攻方 DP3（必击穿攻方）。
-      await op(rm.room, t2, '', [{ op: 'init', open: foeOpen, cards: ['CH-1342', 'CH-0009', 'CH-0005', 'CH-0011', 'CH-0012', 'CH-0013', 'CH-0014', 'CH-0015'] }]);
+      // 同样加 `noshuffle:1`：open=N 取前 N 张，S3-01/03 要 CH-1342 在手 → 它排第一位即必得；
+      // S3-02 要牌库有卡 → foeOpen=2 时前 2 张进手牌、其余 6 张留牌库。
+      await op(rm.room, t2, '', [{ op: 'init', open: foeOpen, noshuffle: 1, cards: ['CH-1342', 'CH-0009', 'CH-0005', 'CH-0011', 'CH-0012', 'CH-0013', 'CH-0014', 'CH-0015'] }]);
       let s = await state(rm.room, rm.token, '', 0);
       const A = (s.zones['1'].hand || []).find(x => x.c === 'CH-4620');
       if (A) await op(rm.room, rm.token, '', [{ op: 'move', ids: [A.i], zone: 'field', slot: 'G' }]);
@@ -4879,7 +4953,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     {
       const c = await mkB();
       let s = await state(c.room, c.tok, '', 0);
-      const atkId = (s.zones[c.tp].field || []).find(x => x.c === 'CH-4620').i;
+      // ⚠️ 安全取值：卡找不到时给 -1，让断言如实失败，**不要抛 TypeError 中断整轮测试**。
+            //    一个 crash 会让后面所有断言都不跑，表现成「随机几条失败」，极难定位。
+            const atkId = ((s.zones[c.tp].field || []).find(x => x.c === 'CH-4620') || {}).i || -1;
       // 攻击宣言
       await op(c.room, c.myTok, '', [{ op: 'attack', ids: [atkId] }]);
       s = await state(c.room, c.tok, '', 0);
@@ -4939,7 +5015,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     {
       const c = await mkB(2);   // open=2 → 牌库里留 6 张可打
       let s = await state(c.room, c.tok, '', 0);
-      const atkId = (s.zones[c.tp].field || []).find(x => x.c === 'CH-4620').i;
+      // ⚠️ 安全取值：卡找不到时给 -1，让断言如实失败，**不要抛 TypeError 中断整轮测试**。
+            //    一个 crash 会让后面所有断言都不跑，表现成「随机几条失败」，极难定位。
+            const atkId = ((s.zones[c.tp].field || []).find(x => x.c === 'CH-4620') || {}).i || -1;
       const deck0 = (s.zones[c.foeSeat].deck || []).length;
       await op(c.room, c.myTok, '', [{ op: 'attack', ids: [atkId] }]);
       // 守方**不指定**防御者（ids 为空）
@@ -4982,7 +5060,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     {
       const c = await mkB();
       let s = await state(c.room, c.tok, '', 0);
-      const atkId = (s.zones[c.tp].field || []).find(x => x.c === 'CH-4620').i;
+      // ⚠️ 安全取值：卡找不到时给 -1，让断言如实失败，**不要抛 TypeError 中断整轮测试**。
+            //    一个 crash 会让后面所有断言都不跑，表现成「随机几条失败」，极难定位。
+            const atkId = ((s.zones[c.tp].field || []).find(x => x.c === 'CH-4620') || {}).i || -1;
       // 让攻击者先行动（pay → r=1），再攻击应被拒
       await op(c.room, c.myTok, '', [{ op: 'pay', ids: [atkId] }]);
       const r1 = await op(c.room, c.myTok, '', [{ op: 'attack', ids: [atkId] }]);

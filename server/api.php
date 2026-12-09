@@ -3004,7 +3004,15 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     $r['zones'][$target]['deck'][] = mkcard($r, $cid);
                     $n++;
                 }
-                shuffle($r['zones'][$target]['deck']);
+                /* ⚠️ `noshuffle:true` 可跳过洗牌 —— **仅测试用**（与 open:0 同一类测试开关）。
+                   存在的理由：e2e 里大量用例必须「确定某张卡在手牌」。洗牌是随机的，
+                   于是断言只能靠概率，偶发假红极难定位（本项目为此反复踩坑：
+                   K-07/K-09「付不起费」、S3-01「CH-4620 被洗进牌库」、CH-11/12「费用卡属性不对」，
+                   根子都是「抽到哪张不确定」）。
+                   不洗牌时，deck 顺序 = 传入 cards 的顺序，open:N 就取前 N 张 → 完全确定。
+                   生产调用方不会传这个参数，行为不变。 */
+                $noShuffle = !empty($op['noshuffle']);
+                if (!$noShuffle) shuffle($r['zones'][$target]['deck']);
                 // 规则 928-930：ゲーム開始準備で自分のデッキから 7 枚ドロー
                 // （含 Leader 则 6 枚 + Leader 入手 = 7；本作无 Leader 层，统一 7）。
                 // 卡组不足 7 张时按实际张数抽，如实记录，不谎报。
@@ -3016,7 +3024,8 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 foreach ($st as $k => $c) $st[$k]['f'] = true;   // 抽到手牌即正面
                 $r['zones'][$target]['hand'] = array_merge($r['zones'][$target]['hand'], $st);
                 addLog($r, $seat, ($target === $seat ? '' : "P$target ")
-                    . "装载卡组（$n 张）并洗牌" . ($sn > 0 ? "，起始手牌 $sn 张" : '')
+                    . "装载卡组（$n 张）" . ($noShuffle ? '（测试模式：未洗牌）' : '并洗牌')
+                    . ($sn > 0 ? "，起始手牌 $sn 张" : '')
                     . ($bad ? "，忽略 $bad 张非法卡号" : ''));
                 break;
             }
