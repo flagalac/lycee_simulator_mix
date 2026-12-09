@@ -174,8 +174,7 @@ const CONTRACTS = [
   },
   {
     where: 'docs/29 §3',
-    label: 'AST 分级是四档（auto/costed/choice/unknown）',
-    run() {
+    label: 'AST 分级是四档（auto/costed/choice/unknown）',    run() {
       const AST = fs.readFileSync(path.join(ROOT, 'server', 'rules', 'ast.php'), 'utf8');
       const i = AST.indexOf('function ast_pool_stats');
       if (i < 0) return { ok: false, detail: '找不到 ast_pool_stats' };
@@ -189,6 +188,26 @@ const CONTRACTS = [
     why: 'docs/29 §3 自称「效果分级的**唯一口径**」，原文却只写了三档（漏 costed）。'
       + '漏掉它会让「非 auto 就是 choice/unknown」看起来成立，'
       + '但 costed 的处置与 unknown 不同（costed+cost-declare 可执行 steps，unknown 永远不执行）',
+  },
+  {
+    where: 'docs/36 §3 D4',
+    label: 'サポート 加值按**回合**（不是 2005 的按位置）',
+    run() {
+      const i = API.indexOf('function supportApply');
+      if (i < 0) return { ok: false, detail: '找不到 supportApply' };
+      const seg = API.slice(i, i + 2600);
+      /* 逐行看「决定 key 的那一行」——
+         不要用跨括号的大正则：`(sstr($r['turn']['tp'] ?? '') === $seat) ? 'ap' : 'dp'`
+         里有两个 `)`，`[^)]*` 过不去（第一版守门就是这么误报的）。 */
+      const keyLine = (seg.split('\n').find((l) => /\$key\s*=/.test(l)) || '');
+      const byTurn = /turn/.test(keyLine) && /'ap'/.test(keyLine) && /'dp'/.test(keyLine);
+      const byPos = /battleIsAF/.test(keyLine);
+      return { ok: byTurn && !byPos, detail: '行: ' + keyLine.trim().slice(0, 70) };
+    },
+    why: 'OVERTURE 规则书「▽サポート能力値の決定」明写「自ターン中 → ＡＰ / 相手ターン中 → ＤＰ」；'
+      + '而 2005 旧版是「按目标位置 AF→AP / DF→DP」（docs/36 D4）。'
+      + '本项目目标是 OVERTURE，**曾经实现的是旧口径**（2026-12-09 修正）。'
+      + '行为由 e2e SP-03/SP-04 钉住（两条的取值让两种口径给出相反结果）',
   },
 ];
 

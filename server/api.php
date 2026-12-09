@@ -777,10 +777,17 @@ function supportApply(array &$r, string $seat, int $mainI, int $targetI, callabl
     if ($mainSp === null) return '主要素的 SP 数据缺失，无法计算サポート 数值';
     $r['zones'][$seat]['field'][$mk]['r'] = 1;
 
-    // ② 按位置决定加哪个能力值
-    $tSlot = sstr($tgt['slot'] ?? '');
-    $isAF = battleIsAF($tSlot);
-    $key  = $isAF ? 'ap' : 'dp';
+    /* ② 决定加哪个能力值：**按回合，不按位置**（OVERTURE 规则书「▽サポート能力値の決定」原文）：
+          Ａ．サポート能力値を変更する情報を得ていない場合
+           　自ターン中の場合、ＡＰがサポート能力値です。
+           　相手ターン中の場合、ＤＰがサポート能力値です。
+        ⚠️ 2026-12-09 修正：这里原来写的是「按目标位置」（AF→AP / DF→DP）——
+        那是 **2005 旧版**的口径（`docs/36` D4 记过两者不同），而本项目目标是 OVERTURE。
+        规则书是唯一权威（AGENTS §0/§5），所以按回合走。
+        战术上也自洽：自己的回合用支援强化 AP（打死对方），对方回合用支援强化 DP（活下来）。
+        「自ターン」= **使用支援这位玩家**的回合，不是目标所有者的回合。 */
+    $key  = (sstr($r['turn']['tp'] ?? '') === $seat) ? 'ap' : 'dp';
+    $byTurn = ($key === 'ap') ? '自ターン → 加ＡＰ' : '相手ターン → 加ＤＰ';
     $add  = (int)$mainSp;
     if ($add <= 0) {
         $log('サポート：主要素の SP 为 0，数值修正为 0（费用已支付）');
@@ -790,7 +797,7 @@ function supportApply(array &$r, string $seat, int $mainI, int $targetI, callabl
     // ③ 修正挂到 battle 上（战斗结束时随 battle 一起消失）
     if (!isset($r['battle']['sp']) || !is_array($r['battle']['sp'])) $r['battle']['sp'] = [];
     $r['battle']['sp'][] = ['i' => $targetI, 'seat' => $tseat, 'k' => $key, 'n' => $add];
-    $log('サポート：对象 ' . $targetI . ' 在 ' . ($isAF ? 'AF' : 'DF') . ' → ' . strtoupper($key)
+    $log('サポート：对象 ' . $targetI . '（' . $byTurn . '）→ ' . strtoupper($key)
         . '+' . $add . '（= 主要素の SP；战斗结束时消失）');
     return '';
 }

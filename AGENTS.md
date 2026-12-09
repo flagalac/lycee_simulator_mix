@@ -47,16 +47,16 @@ php -S 127.0.0.1:8642 server/router.php      # 入口 http://127.0.0.1:8642/web/
 ```bash
 node tools/engine_check.js      # 57 条（P-01~P-12 位置记法 · 契约 v4 / V-07a~c 同名与换装同名），纯 Node，零浏览器零服务器
 node tools/ui_flow_check.js     # 164 条，需要 8642 在跑（S-U07/U08 同名登场拦截；S-U09 墓地单击直达；L-U55 事件卡二选一=手动模式；A-U01~A-U09 自动结算开关/窗口/declare 拖拽/付费手势/链卡隔离旧菜单；B-U01~B-U04 格位 declare/多张 declare/needsCost 付费提示；C-U01~C-U03 站位限制公开接口/AF 拦截/DF 放行；BE-01 战斗 UI 状态条与防御者入口；SB-01 シールド区数量角标；H-11 マリガン按钮出现/消失；DN-01 ダウン 写入口接线；SB-02 受伤/盾代受入口）
-node tools/e2e_check.js         # 314 条，需要 8642 在跑（自建自清测试房间；N-01 起始手牌 7 张；CH-01~CH-12 chain 五 op 全流程；X-08/X-09 响应序列化永不空 body；Y-01~Y-08 respond 类型限制/paid 校验/同批挂载/ast 接入；Z-01~Z-05 服务端权威站位校验；P-01~P-05 费用属性匹配；K-01~K-09 能力对应无卡支路 + 对局状态条件；W2-01~W2-04 胜负判定 + 除外区不可回收；W3-01~W3-03 dmg 字段 + 卡实例不携带数值/盖伏不泄露 + 可对战角色卡 AP/DP/SP 完备；S2-01~S2-02 シールド区 + 战斗伤害代受 + ダウン标记；S3-01~S3-03 战斗状态机（攻击/防御/表态/结算）；S4-01~S4-03 战斗中宣言与 chain 嵌套；AB-01 基本能力按 ○効果型 分类分发；RV-01 予約六类判定；TR-01~TR-06 诱発引擎 8 种能力/5 类时机/两阶段/undo/隐藏/降级；RC-01 回復到牌库最底；MU-01~MU-04 マリガン引き直し；JT-01~JT-04 登場ターン制限；SP-01~02 サポート 修正影响战果；SEC-00~04 信息隐藏原文泄漏测试；TXT-01 服务端文案铁律守门；OPS-01 前端 op 名守门；SH-01 盾区搬运与公开性；MD-01~02 能力值修正（判定用当前值/伤害用原始值）；FG-01~03 完整对局冒烟；DAT-01~03 卡池数据完整性）
+node tools/e2e_check.js         # 316 条，需要 8642 在跑（自建自清测试房间；N-01 起始手牌 7 张；CH-01~CH-12 chain 五 op 全流程；X-08/X-09 响应序列化永不空 body；Y-01~Y-08 respond 类型限制/paid 校验/同批挂载/ast 接入；Z-01~Z-05 服务端权威站位校验；P-01~P-05 费用属性匹配；K-01~K-09 能力对应无卡支路 + 对局状态条件；W2-01~W2-04 胜负判定 + 除外区不可回收；W3-01~W3-03 dmg 字段 + 卡实例不携带数值/盖伏不泄露 + 可对战角色卡 AP/DP/SP 完备；S2-01~S2-02 シールド区 + 战斗伤害代受 + ダウン标记；S3-01~S3-03 战斗状态机（攻击/防御/表态/结算）；S4-01~S4-03 战斗中宣言与 chain 嵌套；AB-01 基本能力按 ○効果型 分类分发；RV-01 予約六类判定；TR-01~TR-06 诱発引擎 8 种能力/5 类时机/两阶段/undo/隐藏/降级；RC-01 回復到牌库最底；MU-01~MU-04 マリガン引き直し；JT-01~JT-04 登場ターン制限；SP-01~04 サポート 修正影响战果 + 加值口径按回合；SEC-00~04 信息隐藏原文泄漏测试；TXT-01 服务端文案铁律守门；OPS-01 前端 op 名守门；SH-01 盾区搬运与公开性；MD-01~02 能力值修正（判定用当前值/伤害用原始值）；FG-01~03 完整对局冒烟；DAT-01~03 卡池数据完整性）
 node tools/store_json_check.php # 37 条，**不依赖 MySQL**：JsonFileStore 的往返契约 + 并发抢注（TOCTOU）
                                 #   ⚠️ tools/store_conformance.php 是「文件 ⇄ MySQL 对撞」，没有 MySQL 会 exit 2；
                                 #   而 JsonFileStore 才是**默认生产后端**，所以它需要这份独立覆盖。已挂进 collab verify
 node tools/store_parity_check.php # 19 条，**不需要 MySQL**：两后端的结构对等（方法集/签名/ID 字符表/用户名正则）
                                 #   与上一行互补：上一行测「文件后端自己行为对不对」，这一行测「切后端那天会不会炸」
-node tools/docs_claims_check.js # 19 条（10 条卡池数字 + 9 条契约结构），纯读 cards.json：核对 docs 里「卡池实测 N 张」类声明
+node tools/docs_claims_check.js # 20 条（10 条卡池数字 + 10 条契约结构），纯读 cards.json：核对 docs 里「卡池实测 N 张」类声明
                                 #   ⚠️ 这些数字是**决策依据**（如「チャージ 0 张 → 不立项」）。卡池一变，
                                 #   决策的根据就失效，而文档不会自己变红 —— 所以要锁进代码。已挂进 collab verify
-                                #   另有 9 条**契约结构**检查（docs/28 的 chain.window 取值 / 条目 card+cards 并存 /
+                                #   另有 10 条**契约结构**检查（docs/28 的 chain.window 取值 / 条目 card+cards 并存 /
                                 #   多张宣言是否还在），专门防「文档字段名与实现漂移」这类会写出死分支的错
 node tools/ast_check.js         # 485 条，纯 Node + php CLI，零服务器（AST v1 定档与守门断言，docs/29；含 AST v2 结构切分/trigger/数量句式；**已进 collab verify**）
 ```
@@ -125,7 +125,7 @@ node tools/ast_check.js         # 485 条，纯 Node + php CLI，零服务器（
 - 🚨 **`ui_flow` 与 `e2e` 绝不能并行跑**：两者共用 8642，并发会互相清房间 → 双双假红（实测 `ui_flow` 156/159 而单跑 159/159）。串行跑，别据此判断产品坏了。
 - ✅ **全量验收现在可以直接跑 `node tools/collab.js verify --full`**：2026-12-08 权限放开为 `danger-full-access` 之后，
   `spawnSync` 不再被拦，`collab verify`、`ast_check`（`spawnSync php`）、e2e 的 `A-00-*`/`X-01`/`X-02`/`X-09`（`spawnSync curl/php`）
-  **全部真实执行、全绿**（e2e 314/314、ast_check 485/485）。
+  **全部真实执行、全绿**（e2e 316/316、ast_check 485/485）。
   > 📌 历史说明（**已失效，别再照做**）：此前在 `workspace-write` 沙箱下这些都会 EPERM 假红，
   > 曾用「逐个直跑 + `cmd /c "php ... > file"` 绕过」的办法。若以后又回到受限沙箱，那套绕过法仍然可用。
 - 🚨 **信息隐藏要用「响应原文搜索」验证，不能只按字段断言**：

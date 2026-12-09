@@ -1791,6 +1791,99 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         '修之前 cardStat 直接读 cards.json，改动无处存 → 判定永远用原始值；'
         + 'docs/34 §4 明确写了这一层是战斗的硬前置，但一直没落地');
     }
+    // SP-03 口径判别：**按回合**（OVERTURE）还是**按位置**（2005）
+    {
+      /* 规则书原文（`▽サポート能力値の決定`）：
+           「Ａ．サポート能力値を変更する情報を得ていない場合
+             　自ターン中の場合、ＡＰがサポート能力値です。
+             　相手ターン中の場合、ＤＰがサポート能力値です。」
+         而 2005 旧版是「按目标位置」：AF→AP / DF→DP（`docs/36` D4 记过两者不同）。
+         2026-12-09 之前实现用的是**旧口径**（`$isAF ? 'ap' : 'dp'`），与项目目标 OVERTURE 矛盾。
+         这两条断言的取值**恰好能让两种口径给出不同结果**，所以能真正判开：
+           SP-03 自ターン + 目标是 DF → 按回合=AP，按位置=DP
+           SP-04 相手ターン + 目标是 AF → 按回合=DP，按位置=AP
+         `battle.sp` 没有被 sanitize() 剔除，所以能直接读 `k` 是 ap 还是 dp。 */
+      // CH-4885（RRR/wRw，SP1）放在牌组里给 SP-04 用：G 可放。
+      // CH-1899 的点阵是 wRw/RRR —— **G 是白点**，摆不上去（SP-04 第一版就是这么失败的）。
+      const DECK_SP3 = ['CH-4426B', 'CH-1899', 'CH-1899', 'CH-4885', 'CH-0404B', 'CH-4630', 'CH-0009',
+        'CH-0006', 'CH-1126', 'CH-4020', 'CH-2041', 'CH-0736', 'CH-1600A'];
+
+      const mkSP3 = async () => {
+        const rm = await mkRoom('sp-by-turn', '');
+        const jn = await srvPost('join', { player: 'P2sp3', room: rm.room, pass: '' });
+        const t2 = jn.json.token;
+        for (const tk of [rm.token, t2]) {
+          await op(rm.room, tk, '', [{ op: 'init', open: 0, cards: DECK_SP3, noshuffle: 1 }, { op: 'draw', n: 8 }]);
+        }
+        await op(rm.room, rm.token, '', [{ op: 'janken', choice: 1 }]);
+        await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]);
+        const s = await state(rm.room, rm.token, '', 0);
+        const tp = s.turn.tp;
+        const t1 = (tp === '1' ? rm.token : t2), tf = (tp === '1' ? t2 : rm.token);
+        const me = tp, foe = (tp === '1' ? '2' : '1');
+        await op(rm.room, t1, '', [{ op: 'phaseNext' }]);
+        return { room: rm.room, t1, tf, me, foe };
+      };
+
+      // SP-03：自己回合，支援对象在**自己 DF(J)** → 按回合应加 AP
+      {
+        const c = await mkSP3();
+        const stMe = await state(c.room, c.t1, '', 0);
+        const stFoe = await state(c.room, c.tf, '', 0);
+        const atk = (stMe.zones[c.me].hand || []).find(x => x.c === 'CH-4426B');
+        const mains = (stMe.zones[c.me].hand || []).filter(x => x.c === 'CH-1899');
+        const tgt = mains[1] || mains[0];
+        const main = mains[0];
+        const dfd = (stFoe.zones[c.foe].hand || []).find(x => x.c === 'CH-4630');
+        await op(c.room, c.t1, '', [{ op: 'move', ids: [atk.i], zone: 'field', slot: 'G' }]);
+        await op(c.room, c.t1, '', [{ op: 'move', ids: [main.i], zone: 'field', slot: 'H' }]);
+        await op(c.room, c.t1, '', [{ op: 'move', ids: [tgt.i], zone: 'field', slot: 'J' }]);
+        await op(c.room, c.tf, '', [{ op: 'move', ids: [dfd.i], zone: 'field', slot: 'J' }]);
+        await op(c.room, c.t1, '', [{ op: 'attack', ids: [atk.i] }]);
+        await op(c.room, c.tf, '', [{ op: 'defend', ids: [dfd.i] }]);
+        const r = await op(c.room, c.t1, '', [{ op: 'ability', name: 'サポーター', ids: [main.i, tgt.i] }]);
+        const sb = await state(c.room, c.t1, '', 0);
+        const sps = ((sb.battle || {}).sp || []);
+        const mine = sps.find(x => Number(x.i) === Number(tgt.i)) || {};
+        chk('SP-03', 'サポート 加哪个能力值**按回合**：自己回合里支援自己 DF 的角色 → 加 **AP**（不是 DP）',
+          'battle.sp 里这条修正的 k === "ap"；warn 为空',
+          `warn=${JSON.stringify(((r.secret || {}).warn || []).map(x => x.msg))}；`
+          + `sp=${JSON.stringify(sps)}；目标是 J（DF）但 k=${JSON.stringify(mine.k)}`,
+          mine.k === 'ap',
+          '2005 旧版是「按位置」：目标在 DF 就加 DP。两种口径在这一步给出**不同结果**，'
+          + '所以这条能真正判开。规则书 `▽サポート能力値の決定` 明写「自ターン中 → ＡＰ」');
+      }
+
+      // SP-04：对手回合，支援对象在**自己 AF(G)** → 按回合应加 DP
+      {
+        const c = await mkSP3();
+        const stMe = await state(c.room, c.t1, '', 0);
+        const stFoe = await state(c.room, c.tf, '', 0);
+        const atk = (stMe.zones[c.me].hand || []).find(x => x.c === 'CH-4426B');
+        const dfd = (stFoe.zones[c.foe].hand || []).find(x => x.c === 'CH-4630');
+        const main = (stFoe.zones[c.foe].hand || []).find(x => x.c === 'CH-1899');   // K 可放（SP1）
+        const tgt = (stFoe.zones[c.foe].hand || []).find(x => x.c === 'CH-4885');    // G 可放（SP1）
+        await op(c.room, c.t1, '', [{ op: 'move', ids: [atk.i], zone: 'field', slot: 'G' }]);
+        await op(c.room, c.t1, '', [{ op: 'move', ids: [atk.i], zone: 'field', slot: 'G' }]);
+        await op(c.room, c.tf, '', [{ op: 'move', ids: [dfd.i], zone: 'field', slot: 'J' }]);
+        await op(c.room, c.tf, '', [{ op: 'move', ids: [tgt.i], zone: 'field', slot: 'G' }]);
+        await op(c.room, c.tf, '', [{ op: 'move', ids: [main.i], zone: 'field', slot: 'K' }]);
+        await op(c.room, c.t1, '', [{ op: 'attack', ids: [atk.i] }]);
+        await op(c.room, c.tf, '', [{ op: 'defend', ids: [dfd.i] }]);
+        const r = await op(c.room, c.tf, '', [{ op: 'ability', name: 'サポーター', ids: [main.i, tgt.i] }]);
+        const sb = await state(c.room, c.t1, '', 0);
+        const sps = ((sb.battle || {}).sp || []);
+        const mine = sps.find(x => Number(x.i) === Number(tgt.i)) || {};
+        chk('SP-04', 'サポート 加哪个能力值**按回合**：对手回合里支援自己 AF 的角色 → 加 **DP**（不是 AP）',
+          'battle.sp 里这条修正的 k === "dp"；warn 为空',
+          `warn=${JSON.stringify(((r.secret || {}).warn || []).map(x => x.msg))}；`
+          + `sp=${JSON.stringify(sps)}；目标是 G（AF）但 k=${JSON.stringify(mine.k)}`,
+          mine.k === 'dp',
+          '按位置口径会加 AP（目标在 AF）—— 这条是从另一个方向判开口径；'
+          + '规则书「相手ターン中 → ＤＰ」');
+      }
+    }
+
   }
 
   section('SP · サポート 数值修正影响战斗结果（同一组卡跑两遍作对照）');
