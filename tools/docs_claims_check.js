@@ -209,6 +209,32 @@ const CONTRACTS = [
       + '本项目目标是 OVERTURE，**曾经实现的是旧口径**（2026-12-09 修正）。'
       + '行为由 e2e SP-03/SP-04 钉住（两条的取值让两种口径给出相反结果）',
   },
+  {
+    where: 'docs/38 §1',
+    label: '卡级 auto 仍是 51 张（0.52%）',
+    run() {
+      /* docs/38 是「特殊能力要不要做」这个待决事项的唯一依据。
+         它的 auto 数字有两个口径：条目级 1,857/12,044（15.4%）与卡级 51/9,728（0.52%）。
+         卡级要跑 `php ast.php --csv` 再汇总（较慢），但它是**玩家体感**口径，
+         一旦 parser 有回退、或卡池变化，这个数会动 —— 那正是要重新评估决策的时刻。 */
+      const { spawnSync } = require('child_process');
+      const tmp = path.join(ROOT, '.collab', '.tmp_ast_pool.csv');
+      const r = spawnSync('php', [path.join(ROOT, 'server', 'rules', 'ast.php'), '--csv', tmp], { encoding: 'utf8' });
+      if (r.status !== 0 || !fs.existsSync(tmp)) return { ok: false, detail: 'ast --csv 执行失败' };
+      const lines = fs.readFileSync(tmp, 'utf8').split(/\r?\n/).filter(Boolean);
+      fs.unlinkSync(tmp);
+      const head = lines[0].split(',');
+      const ti = head.indexOf('tier');
+      const cnt = {};
+      for (const l of lines.slice(1)) { const c = l.split(','); cnt[c[ti]] = (cnt[c[ti]] || 0) + 1; }
+      const auto = cnt.auto || 0;
+      return { ok: auto === 51, detail: `auto=${auto} 分布=${JSON.stringify(cnt)}` };
+    },
+    why: 'docs/38 建议「特殊能力自动化不做」，依据是覆盖率极低。'
+      + '卡级 auto=51（0.52%）是**玩家体感**口径：只有 51 张卡的整体效果能自动跑。'
+      + '若这个数显著变大（比如 >300），说明 parser 能力有实质提升，'
+      + '「不做」的结论就该重新评估 —— 反之若变小，说明有回退',
+  },
 ];
 
 console.log('\n── 契约结构声明（docs/28 chain 等）──');
