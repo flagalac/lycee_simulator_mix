@@ -134,6 +134,24 @@ async function boot(o) {
     await sleep(30);
   }
   await sleep(80);
+  /* ⚠️ 统一给「move → field」注入 `testNoTurnLimit:1`（测试专用旁路，与 e2e 同一口径）。
+     原因：2026-12-09 起服务端实现了**登場ターン制限**（规则 1428-1438：刚登场角色本回合
+     不能攻击、不能付 [T]，到自回合开始解除）。本文件里大量用例是「摆一张角色上去，然后
+     测 [T] 支付 / 战斗 / 右键菜单」，它们验的是那些功能，不是登场限制。
+     不注入的话，这些用例会全部因为「角色刚登场」而红，把真正的断言埋掉。
+     真实规则由 e2e 的 `JT-01~04` 专门钉住（那边显式传 testNoTurnLimit:0）。 */
+  try {
+    if (w.LyceeApp && typeof w.LyceeApp.op === 'function') {
+      const origOp = w.LyceeApp.op;
+      w.LyceeApp.op = function (one) {
+        let arg = one;
+        if (one && one.op === 'move' && one.zone === 'field' && one.testNoTurnLimit === undefined) {
+          arg = Object.assign({}, one, { testNoTurnLimit: 1 });
+        }
+        return origOp.call(w.LyceeApp, arg);
+      };
+    }
+  } catch (e) { }
   return { dom, w, errors, dialogs };
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));

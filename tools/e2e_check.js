@@ -74,7 +74,21 @@ async function mkRoom(name, pass) {
   return j;
 }
 async function op(room, token, pass, ops) {
-  return (await srvPost('op', { room, token, pass: pass || '', ops })).json;
+  /* ⚠️ 全局注入 `testNoTurnLimit:1` 到「move → field」这一类 op 上。
+     原因：2026-12-09 起服务端实现了**登場ターン制限**（规则 1428-1438：刚登场的角色
+     本回合不能攻击、不能付 [T]，到自回合开始解除）。而本文件里有 14 条用例是
+     「登场后立刻攻击/付 [T]」，它们验的是**战斗数值与 [T] 语义**，不是登场限制。
+     让它们每次都要空转两个回合，只会把真正的断言埋进一堆铺垫里。
+     所以：默认旁路（等价于「这个角色不是本回合登场的」），
+     真实规则由专门的 `JT-01~04` 用 `testNoTurnLimit: 0` 显式钉住。
+     生产前端不会传这个参数，服务端行为不受影响。 */
+  const patched = (Array.isArray(ops) ? ops : []).map(o => {
+    if (o && o.op === 'move' && o.zone === 'field' && o.testNoTurnLimit === undefined) {
+      return Object.assign({}, o, { testNoTurnLimit: 1 });
+    }
+    return o;
+  });
+  return (await srvPost('op', { room, token, pass: pass || '', ops: patched })).json;
 }
 async function state(room, token, pass, rev) {
   return (await srvGet('state', { room, token, pass: pass || '', rev: rev || 0 })).json;
@@ -1346,7 +1360,112 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       && (b.hand || []).length === 7 && (b.deck || []).length === 0 && /起始手牌 7 张/.test(bLog));
   }
 
-  /* ---------- MU. マリガン（引き直し，规则 934-935 / 开局手順 908 第 5 步） ---------- */
+  /* ---------- JT. 登場ターン制限（规则 1428-1438）----------
+     这部分**刻意不注入测试旁路**（显式传 testNoTurnLimit:0），验的是真实规则：
+       登场 → 本回合不能攻击、不能付 [T] → 自己回合开始时解除。
+     其余用例默认旁路，见 op() 的注释。 */
+  section('JT · 登場ターン制限（真实规则，不注入旁路）');
+  {
+    // CH-4630：六格全可的角色（无 アグレッシブ）
+    // CH-0079：带 アグレッシブ（常時型「失掉登場ターン制限」）→ 登场即不受限
+    const DECK_JT = ['CH-4630', 'CH-0079', 'CH-0062', 'CH-0067', 'CH-0009', 'CH-0006',
+      'CH-1126', 'CH-4020', 'CH-2041', 'CH-2859A', 'CH-1532', 'CH-5395'];
+    const mkJT = async () => {
+      const rm = await mkRoom('jt-turnlimit', '');
+      const jn = await srvPost('join', { player: 'P2jt', room: rm.room, pass: '' });
+      const t2 = jn.json.token;
+      // P1：CH-4630 排第一（普通角色）；P2：一套同样的牌用于猜拳后不必用到
+      await op(rm.room, rm.token, '', [{ op: 'init', open: 0, cards: DECK_JT, noshuffle: 1 }, { op: 'draw', n: 8 }]);
+      await op(rm.room, t2, '', [{ op: 'init', open: 0, cards: DECK_JT, noshuffle: 1 }, { op: 'draw', n: 2 }]);
+      await op(rm.room, rm.token, '', [{ op: 'janken', choice: 1 }]);
+      await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]);
+      let s = await state(rm.room, rm.token, '', 0);
+      const tp = s.turn.tp;
+      const myTok = (tp === '1' ? rm.token : t2);
+      await op(rm.room, myTok, '', [{ op: 'phaseNext' }]);      // start → main
+      return { room: rm.room, tok: rm.token, t2, myTok, tp };
+    };
+    const place = async (c, cardId, slot) => {
+      const s = await state(c.room, c.myTok, '', 0);
+      const h = (s.zones[c.tp].hand || []).find(x => x.c === cardId);
+      if (!h) return { s, i: null };
+      // ⚠️ 显式 testNoTurnLimit:0 → 走真实规则，拿到 jt 标记
+      const r = await op(c.room, c.myTok, '', [{ op: 'move', ids: [h.i], zone: 'field', slot, testNoTurnLimit: 0 }]);
+      return { s: r, i: h.i };
+    };
+
+    // JT-01 刚登场 → 不能攻击
+    {
+      const c = await mkJT();
+      const { s, i } = await place(c, 'CH-4630', 'G');
+      const onField = ((s.zones || {}).zones ? null : null);
+      const st = await state(c.room, c.tok, '', 0);
+      const card = (st.zones[c.tp].field || []).find(x => x.i === i) || {};
+      const atk = await op(c.room, c.myTok, '', [{ op: 'attack', ids: [i] }]);
+      const w = ((atk.secret || {}).warn || []).map(x => x.msg);
+      chk('JT-01', '刚登场的角色不能攻击（规则 1435「・攻撃」）',
+        '场上卡带 jt 标记；attack 被拒且日志/警告含「刚登场」；battle 未开始',
+        `场上 jt=${JSON.stringify(card.jt)}；warn=${JSON.stringify(w)}；battle=${atk.battle ? '已开始' : '无'}`,
+        card.jt === 1 && w.some(m => m.indexOf('刚登场') >= 0) && !atk.battle,
+        '这条是核心节奏规则：没有它，玩家可以把刚登场的角色立刻打出去，'
+        + '回合结构与卡池设计（アグレッシブ 的价值）都会变形');
+    }
+
+    // JT-02 刚登场 → 不能付 [T]
+    {
+      const c = await mkJT();
+      const { i } = await place(c, 'CH-4630', 'G');
+      const pay = await op(c.room, c.myTok, '', [{ op: 'pay', ids: [i] }]);
+      const w = ((pay.secret || {}).warn || []).map(x => x.msg);
+      const st = await state(c.room, c.tok, '', 0);
+      const card = (st.zones[c.tp].field || []).find(x => x.i === i) || {};
+      chk('JT-02', '刚登场的角色不能支付 [T]（规则 1436「・[T]の支払い」）',
+        'pay 被拒且警告含「刚登场」；角色仍是未行动（r 未被改成 1）',
+        `warn=${JSON.stringify(w)}；r=${card.r}`,
+        w.some(m => m.indexOf('刚登场') >= 0) && Number(card.r) === 0,
+        '被拒时**不能**顺手把 r 改成 1 —— 那会让玩家「付了也没行动，却变成已行动」，白亏一次');
+    }
+
+    // JT-03 アグレッシブ 的角色登场即不受限
+    {
+      const c = await mkJT();
+      const { s, i } = await place(c, 'CH-0079', 'H');   // H = AF 之一
+      const st = await state(c.room, c.tok, '', 0);
+      const card = (st.zones[c.tp].field || []).find(x => x.i === i) || {};
+      const atk = await op(c.room, c.myTok, '', [{ op: 'attack', ids: [i] }]);
+      const w = ((atk.secret || {}).warn || []).map(x => x.msg);
+      chk('JT-03', 'アグレッシブ 的角色登场当回合即可攻击（常時型「失掉登場ターン制限」）',
+        '该卡**不带** jt 标记；attack 不被「刚登场」拦下',
+        `场上 jt=${JSON.stringify(card.jt)}；warn=${JSON.stringify(w)}；battle=${atk.battle ? '已开始' : '无'}`,
+        card.jt === undefined && !w.some(m => m.indexOf('刚登场') >= 0),
+        'アグレッシブ 的全部价值就在这一条：它让角色登场即能攻击。'
+        + '如果这里也被拦，那这张基本能力等于没实现');
+    }
+
+    // JT-04 自己回合开始时解除
+    {
+      const c = await mkJT();
+      const { i } = await place(c, 'CH-4630', 'G');
+      // 交棒两次回到自己回合（P1 → P2 → P1）
+      const st0 = await state(c.room, c.tok, '', 0);
+      const otherTok = (st0.turn.tp === '1' ? c.t2 : c.tok);
+      await op(c.room, c.myTok, '', [{ op: 'turnPass' }]);          // 交给对手
+      await op(c.room, otherTok, '', [{ op: 'turnPass' }]);         // 再交回自己 → 自己的新回合开始
+      const st1 = await state(c.room, c.tok, '', 0);
+      const card = (st1.zones[c.tp].field || []).find(x => x.i === i) || {};
+      await op(c.room, c.myTok, '', [{ op: 'phaseNext' }]);          // 新回合的 start → main
+      const atk = await op(c.room, c.myTok, '', [{ op: 'attack', ids: [i] }]);
+      const w = ((atk.secret || {}).warn || []).map(x => x.msg);
+      chk('JT-04', '登场回合结束时解除：转过一轮后同一角色可以攻击（规则 1438 NOTES）',
+        '转一圈后 jt 标记消失；attack 不再被「刚登场」拦下',
+        `转圈后 jt=${JSON.stringify(card.jt)}；warn=${JSON.stringify(w)}；battle=${atk.battle ? '已开始' : '无'}`,
+        card.jt === undefined && !w.some(m => m.indexOf('刚登场') >= 0),
+        '解除时机是「自回合开始」而不是「唤醒」：拿唤醒当解除条件的话，'
+        + '玩家只要先付一次 [T] 再唤醒就能让新角色立刻攻击，规则就被绕过去了');
+    }
+  }
+
+
   section('MU · マリガン 引き直し（真实 HTTP 双座位）');
   {
     const DECK_MU = ['CH-0003', 'CH-0062', 'CH-0067', 'CH-0009', 'CH-0006', 'CH-1126',

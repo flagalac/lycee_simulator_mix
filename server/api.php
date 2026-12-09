@@ -929,6 +929,10 @@ function battleAttackCheck(array $r, string $seat, int $cidI): string {
     // 未行动才能攻击：攻击会把角色转成已行动（规则 1836 的「未行動状態」是防御侧条件，
     // 攻击侧由 499-506 的「攻撃」行动本身产生已行动。已行动者再攻击 = 同一回合打两次，必须拦）
     if ((int)($card['r'] ?? 0) === 1) return '这个角色已经行动过了，唤醒后才能再攻击';
+    // 登場ターン制限（规则 1435-1436）：刚登场的角色本回合不能攻击，到自己回合开始才解除。
+    // 放在「已行动」检查之后：两个是不同的拦截理由，文案必须能区分，否则玩家不知道该等什么。
+    $jtDeny = turnLimitDeny($card, '攻击');
+    if ($jtDeny !== '') return $jtDeny;
     // 攻击者必须在自己 AF；且行动权在当前 TP 且处于主要阶段（规则 1400-1401「自分がＴＰのメインフェイズ」）
     if (sstr($r['turn']['tp'] ?? '1') !== $seat) return '只有在自己的回合才能攻击';
     if (sstr($r['turn']['phase'] ?? 'start') !== 'main') return '只能在主要阶段攻击';
@@ -1848,6 +1852,11 @@ function paySplit(array $r, string $seat, array $op): array {
         }
         // ⑤ 格位必须定得下来：支付后卡**仍要占据原格**（docs/13 §3.1），没有格位就没有「占哪一格」可言。
         if (!in_array(sstr($card['slot'] ?? ''), SLOTS, true)) { $blocked[] = [$cid, "卡 $cid 不在正式格位上（支付后仍要占据原格）"]; continue; }
+        /* ⑥ 登場ターン制限（规则 1435-1436）：刚登场的角色本回合不能支付 [T]。
+           与 ④「已行动」是两条不同的拦截理由 —— 文案必须能区分，否则玩家会去唤醒一个
+           唤醒了也没用的角色（唤醒解除的是 r=1，不是登场回合限制）。 */
+        $jtDeny = turnLimitDeny($card, '支付 [T]');
+        if ($jtDeny !== '') { $blocked[] = [$cid, "卡 $cid " . $jtDeny]; continue; }
         $ok[] = $cid;
     }
     return [$ok, $blocked];
@@ -1944,6 +1953,63 @@ function posLimitSlots(string $cardNo): ?array {
 //     （格被占 / 道具上限 / 6 格已满）。登场制限是**合法性条件**，把玩家的卡直接烧掉是过度惩罚，
 //     所以单独给一条通道，由调用方用 secret.warn 拒绝、卡留在原处。
 //   · 缺记录 / 格式非法 / 数据文件读不到 → posLimitSlots() 返回 null → 放行（软辅助纪律）。
+/* ══ 登場ターン制限（规则 1428-1438）════════════════════════════════════
+   原文：
+     「主要素のキャラクターカードを…対象のフィールドに移動します。移動されたときに次の情報を得ます。
+       ・行動状態は未行動状態です。
+       ・登場ターン制限」
+     「登場ターン制限を得ているキャラクターカードは、そのキャラクターカードを主要素とした
+       次の行動・宣言を行うことができません。　・攻撃　・[T]の支払い」
+     「NOTES：通常は自ターン開始時に情報は消失しますが、登場後に使用者が変わる場合について、
+       期間が延長される場合があります。」
+   → 登场时获得、**自己回合开始时**消失，期间拦「攻击」与「[T] 支付」两件事。
+
+   ⚠️ 为什么不能复用 `r`（已行动）：
+     「已行动」是 [T] 支付/攻击产生的另一个状态，两者可以同时为假；
+     而本限制的消失时机是**回合开始**，不是「立回来（唤醒）」。
+     混用一个字段会造成「新登场角色只要被唤醒就能攻击」——规则上不许。
+
+   `アグレッシブ` 是常時型效果「このキャラの得ている『登場ターン制限』の情報を失う」
+   → 带这个基本能力的角色登场时**不拿**这个标记。 */
+function hasAggressive(array $card): bool
+{
+    $cn = sstr($card['c'] ?? '');
+    if ($cn === '' || !function_exists('lycee_card_abilities')) return false;
+    foreach (lycee_card_abilities($cn) as $a) {
+        if (sstr($a['name'] ?? '') === 'アグレッシブ') return true;
+    }
+    return false;
+}
+
+/* 登场时打标记。$srcZn 决定「是不是真的登场了」：
+   从 hand / decl / trash / deck 进 field = 登场；field↔field 换格、tapped 拿回 = 搬运，不打标记。
+   `$bypass` 是**测试专用**开关（与 init 的 `noshuffle` / `open:0` 同类）：
+   既有用例大量是「登场后立刻攻击/付 [T]」，它们验的是战斗数值与 [T] 语义，不是登场限制；
+   让它们每次都要先空转两个回合会掩盖真正的断言。真实规则由 e2e `JT-01~04` 专门钉住。 */
+function markJustPlayed(array &$card, string $layer, string $srcZn, string $dstZn, bool $bypass = false): void
+{
+    if ($dstZn !== 'field' || $layer !== 'char') { unset($card['jt']); return; }
+    if ($bypass) { unset($card['jt']); return; }
+    if (!in_array($srcZn, ['hand', 'decl', 'trash', 'deck'], true)) return;   // 换格/搬回：保持原状
+    if (hasAggressive($card)) { unset($card['jt']); return; }                  // アグレッシブ：不受限
+    $card['jt'] = 1;
+}
+
+/* 自己回合开始时解除本座位全体角色的登场回合限制（规则 1438 NOTES）。 */
+function clearJustPlayed(array &$r, string $seat): void
+{
+    foreach (($r['zones'][$seat]['field'] ?? []) as $k => $c) {
+        if (isset($c['jt'])) unset($r['zones'][$seat]['field'][$k]['jt']);
+    }
+}
+
+/* 攻击 / [T] 支付前的限制检查。$what = '攻击' | '支付 [T]'。返回 '' = 放行。 */
+function turnLimitDeny(array $card, string $what): string
+{
+    if (empty($card['jt'])) return '';
+    return '这个角色刚登场，本回合不能' . $what . '（到自己回合开始时才解除）';
+}
+
 function fieldPlacement(array $r, string $seat, string $layer, string $slot, int $cidI, int $hostId = 0,
                         string $cardNo = '', bool $fromHand = false): array {
     // 登场制限必须在「自动补位」之前看玩家**实际要的**格：没指格位时是服务端自己在挑，
@@ -2558,6 +2624,8 @@ function chainSendCard(array &$r, string $seat, array $item, array $items): stri
     $card['layer'] = $layer;
     $card['f'] = true; $card['r'] = 0;                   // 落到场上：正面、未行动（与 move 一致）
     unset($card['fromSlot'], $card['x'], $card['y']);
+    // 登場ターン制限：resolve 这一拍就是「被宣言送出的角色真的登场」（来源恒为宣言区）
+    markJustPlayed($card, $layer, 'decl', 'field');
     if ($v['host'] > 0) $card['host'] = (int)$v['host'];
     $r['zones'][$seat]['field'][] = $card;
     if ($layer === 'char') triggerOnEnter($r, $seat, $card, 'immediate');
@@ -3221,6 +3289,10 @@ function applyOps(array &$r, string $seat, array $ops): array {
                         $found['slot'] = $slot; $found['layer'] = $layer; $found['r'] = 0;   // 0229 500：回到场上即未行动
                         unset($found['x'], $found['y'], $found['fromSlot']);
                         if (isset($op['f'])) $found['f'] = (bool)$op['f'];   // 手动桌面保留盖伏能力
+                        // 登場ターン制限：只有「真登场」（手牌/宣言区/墓地/牌库 → 场上）才打标记；
+                        // 场内换格、横置区拿回来是搬运，不算登场（判据在 markJustPlayed 里）。
+                        // `testNoTurnLimit` = 测试专用旁路（与 noshuffle 同类），生产不会传。
+                        markJustPlayed($found, $layer, $srcZn, $dstZn, !empty($op['testNoTurnLimit']));
                         insertCard($r, $dstSeat, 'field', $found, $where);
                         // v1.6：move→field 不再写 wakeup 名单 —— 唤醒只走 op wakeup。
                         // 手动上场（手牌登场 / 从横置区拿回来）不是一次唤醒指定，不该消耗 997 的额度。
@@ -3902,6 +3974,12 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $r['turn']['drawn'] = false;
                 // 只清**自己**的唤醒名单：替对手清 = 帮他绕过 997。
                 $r['wakeup'][$seat] = [];
+                /* 登場ターン制限 在自己回合开始时解除（规则 1438 NOTES「通常は自ターン開始時に情報は消失」）。
+                   清的是**新 TP**（也就是刚接手回合的那一方）场上的角色：
+                   他上一回合登场的角色，现在轮到他自己的新回合 → 限制该消失了。
+                   ⚠️ 不能清 $seat（交棒的旧 TP）：那会让他刚登场的角色立刻失去限制，
+                      等于凭空多打一次。 */
+                clearJustPlayed($r, sstr($r['turn']['tp']));
                 addLog($r, $seat, '【回合' . $no . '】TP(P' . $tp . ')：回合结束 → 交棒给 P'
                     . $r['turn']['tp'] . '（回合' . $r['turn']['no'] . ' ' . phaseLabel('start') . '）');
                 break;
