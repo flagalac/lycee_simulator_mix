@@ -367,6 +367,7 @@ function actualCount(kind, out) {
     e2e: /通过\s*(\d+)\/(\d+)/,
     ast: /PASS\s*(\d+)\s*\/\s*FAIL\s*(\d+)/,
     storeparity: /通过\s*(\d+)\s*\/\s*总数\s*(\d+)/,
+    docsclaims: /通过\s*(\d+)\s*\/\s*总数\s*(\d+)/,
   };
   const re = pats[kind];
   if (!re) return null;
@@ -480,12 +481,31 @@ async function cmdVerify(opt) {
     else { console.log('  ✗ 失败\n    ' + tail); fails.push('ast_check'); }
   }
 
+  /* 文档数字守门：docs 里「卡池实测 N 张」是决策依据（如「チャージ 0 张 → 不立项」），
+     卡池一变那些决策的根据就失效，而文档不会自己变红。纯读 cards.json，很快。 */
+  console.log('\n═══ 5. 文档数字守门 (docs_claims_check.js) ═══');
+  const dcc = path.join(ROOT, 'tools', 'docs_claims_check.js');
+  if (!fs.existsSync(dcc)) { console.log('  - 跳过（脚本不存在）'); }
+  else {
+    const r = runNode(dcc, [], 120000);
+    const out = String(r.out || '');
+    const tail = out.trim().split('\n').slice(-1).join('');
+    if (r.code === 0) {
+      console.log('  ✓ 通过\n    ' + tail);
+      checkBaseline('docsclaims', 'docs_claims_check.js', out, fails);
+    } else {
+      console.log('  ✗ 文档声明与卡池实测不符');
+      for (const line of out.split('\n')) if (line.startsWith('✗') || line.includes('决策依据失效')) console.log('    ' + line.trim());
+      fails.push('docs_claims_check');
+    }
+  }
+
   if (!opt.full) {
-    console.log('\n═══ 5. UI / e2e ═══');
+    console.log('\n═══ 6. UI / e2e ═══');
     console.log('  - 跳过（加 --full 才跑，需要 8642 在运行）');
   } else {
     const up = await pingServer();
-    console.log('\n═══ 5. 服务器 ═══');
+    console.log('\n═══ 6. 服务器 ═══');
     if (!up) {
       console.log(`  ✗ 127.0.0.1:${PORT} 没有响应`);
       console.log('    先启动：php -S 127.0.0.1:8642 server/router.php');
@@ -493,7 +513,7 @@ async function cmdVerify(opt) {
     } else {
       console.log(`  ✓ 127.0.0.1:${PORT} 在跑`);
       for (const [label, file] of [['ui_flow', 'ui_flow_check.js'], ['e2e', 'e2e_check.js']]) {
-        console.log(`\n═══ 5. ${label} ═══`);
+        console.log(`\n═══ 6. ${label} ═══`);
         const p = path.join(ROOT, 'tools', file);
         if (!fs.existsSync(p)) { console.log('  - 跳过（脚本不存在）'); continue; }
         const r = runNode(p, [], 600000);
