@@ -53,9 +53,11 @@ node tools/store_json_check.php # 37 条，**不依赖 MySQL**：JsonFileStore �
                                 #   而 JsonFileStore 才是**默认生产后端**，所以它需要这份独立覆盖。已挂进 collab verify
 node tools/store_parity_check.php # 19 条，**不需要 MySQL**：两后端的结构对等（方法集/签名/ID 字符表/用户名正则）
                                 #   与上一行互补：上一行测「文件后端自己行为对不对」，这一行测「切后端那天会不会炸」
-node tools/docs_claims_check.js # 10 条，纯读 cards.json：核对 docs 里「卡池实测 N 张」类声明
+node tools/docs_claims_check.js # 13 条（10 条卡池数字 + 3 条契约结构），纯读 cards.json：核对 docs 里「卡池实测 N 张」类声明
                                 #   ⚠️ 这些数字是**决策依据**（如「チャージ 0 张 → 不立项」）。卡池一变，
                                 #   决策的根据就失效，而文档不会自己变红 —— 所以要锁进代码。已挂进 collab verify
+                                #   另有 3 条**契约结构**检查（docs/28 的 chain.window 取值 / 条目 card+cards 并存 /
+                                #   多张宣言是否还在），专门防「文档字段名与实现漂移」这类会写出死分支的错
 node tools/ast_check.js         # 485 条，纯 Node + php CLI，零服务器（AST v1 定档与守门断言，docs/29；含 AST v2 结构切分/trigger/数量句式；**已进 collab verify**）
 ```
 
@@ -76,6 +78,12 @@ node tools/ast_check.js         # 485 条，纯 Node + php CLI，零服务器（
   `declare` 被服务端正当拒绝（`卡 16 不在自己的手牌`）→ `dst=undefined` → 断言假红。
   **凡是「按卡号找那张手牌」的地方，都要在现场 `state` 里反查实例 id**，不要用快照。
   同理，费用卡也必须是**当前**手牌里的真卡（`payFlex` 已按卡面 `cost` 多重集现场挑卡）。
+- 🚨 **「文档契约 vs 实现」漂移是这个项目的系统性风险**（2026-12-09 一天内撞到三起）：
+  `docs/34` 写 `phase`（实际 `ph`）、首个阶段写 `declare`（实际 `defend`）、写了个 `battleEnd` op（不存在）；
+  `docs/28` 说 `chain.window` 有三个值（实际两个，`declare` 从未出现）、`docs/28 §6.2` 说多张宣言「当时不做」（其实已在 docs/31 §2.2 落地）。
+  危害：照着写会得到**永不成立的死分支**，而且不报错。
+  → 判据：**动手前先 grep 源码确认字段名/取值**（同 §5 第 1 条），别信文档里的「冻结契约」字样。
+  → `tools/docs_claims_check.js` 已把几处锁住，但它只覆盖被登记的条目，不是全覆盖。
 - 🚨 **警惕「界面只读不写」的缺口**（2026-12-09 连续踩到两次）：
   `サポート` 能显示候选、`ダウン` 能画角标，但**一个都发不出去** ——
   读侧实现得漂亮，写侧根本没接（服务端 op 一直没人调用）。

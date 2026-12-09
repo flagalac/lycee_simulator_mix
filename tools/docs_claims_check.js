@@ -65,5 +65,63 @@ for (const [where, label, claimed, actualFn, why] of CLAIMS) {
     console.log('    → 要么改文档声明，要么重新评估该决策；不要只改这一行代码糊过去');
   }
 }
-console.log('\n通过 ' + (CLAIMS.length - fail) + ' / 总数 ' + CLAIMS.length + '，失败 ' + fail);
+
+/* ══ 第二类：**契约结构**声明 ══
+   为什么需要：2026-12-09 一天内就发现两起「文档写的字段/取值与实现不符」
+   （`docs/34` 的 phase→ph；`docs/28` 的 window 三值/`card` 单数）。
+   这类漂移会让后来者写出**死分支**，而且不报错。这里把几条最容易被误用的锁住。 */
+const API = fs.readFileSync(path.join(ROOT, 'server', 'api.php'), 'utf8');
+const CONTRACTS = [
+  {
+    where: 'docs/28 §3.1',
+    label: 'chain.window 只有 response / resolve',
+    run() {
+      const vals = new Set();
+      for (const m of API.matchAll(/\[['"]window['"]\]\s*=\s*['"](\w+)['"]/g)) vals.add(m[1]);
+      for (const m of API.matchAll(/['"]window['"]\s*=>\s*['"](\w+)['"]/g)) vals.add(m[1]);
+      const got = [...vals].sort();
+      const want = ['resolve', 'response'];
+      return { ok: JSON.stringify(got) === JSON.stringify(want), detail: JSON.stringify(got) };
+    },
+    why: '初稿里的 declare 状态不存在（链是「有人宣言时才建」，建时已是 response）。'
+      + '写 if (window === \'declare\') 会是一条永不成立的分支',
+  },
+  {
+    where: 'docs/28 §3.1',
+    label: 'chain 条目 card（卡号）与 cards（数组）并存',
+    run() {
+      // ⚠️ 别写成「有 cards 就不该有 card」：第一版守门这么写，结果报红 ——
+      //    因为条目里两个键**都有**（card=第一张卡号，cards=同批全部）。
+      //    是守门反过来纠正了文档里的错误描述（我差点把 card 删掉）。
+      const hasPlural = /['"]cards['"]\s*=>\s*\$cards0/.test(API) || /['"]cards['"]\s*=>\s*\$cards0/.test(API);
+      const hasSingular = /['"]card['"]\s*=>\s*\$cardId/.test(API);
+      return { ok: hasPlural && hasSingular, detail: `cards=>$cards0=${hasPlural} card=>$cardId=${hasSingular}` };
+    },
+    why: 'docs/31 §2.2 落地「多张同批宣言（角色+道具）」时**新增**了 cards 数组，'
+      + 'card（第一张卡号）保留不变。只留一个就会丢信息：'
+      + '没有 cards 拿不到同批道具；没有 card 则不知道条目的主卡是什么',
+  },
+  {
+    where: 'docs/28 §6.2',
+    label: '多张宣言已实现（chainCollect 存在）',
+    run() {
+      const ok = API.includes('chainCollect(') && API.includes('chainMountItems(');
+      return { ok, detail: 'chainCollect/chainMountItems' };
+    },
+    why: '§6.2 是「当时不做」的历史记录，已补注但保留原文；'
+      + '若这两个函数消失，说明实现被回退了，文档与代码要一起改',
+  },
+];
+
+console.log('\n── 契约结构声明（docs/28 chain 等）──');
+for (const c of CONTRACTS) {
+  let r;
+  try { r = c.run(); } catch (e) { r = { ok: false, detail: 'ERR ' + e.message }; }
+  if (!r.ok) fail++;
+  console.log(`${r.ok ? '✓' : '✗'} ${c.label.padEnd(34)} ${r.detail}   [${c.where}]`);
+  if (!r.ok) console.log('    → 契约漂移：' + c.why);
+}
+
+const total = CLAIMS.length + CONTRACTS.length;
+console.log('\n通过 ' + (total - fail) + ' / 总数 ' + total + '，失败 ' + fail);
 process.exit(fail ? 1 : 0);
