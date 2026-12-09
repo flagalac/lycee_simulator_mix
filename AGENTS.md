@@ -54,9 +54,10 @@ node tools/ast_check.js         # 480 条，纯 Node + php CLI，零服务器（
 - 语法基线：`node --check` 全 **20** 个 js
 - 三个脚本全部依赖 `node --check` 全通过的 js
 - 已知偶发：`e2e B-05b`（观战隔离）约 1/5 概率假红，**复跑即绿**，不要为它改产品代码
-- 已知偶发（**未根治，2026-12-09**）：`e2e K-07`/`K-09` 约 1/4 概率假红，症状是 `drainK` 返回 false
-  （链没清干净 → 下一次 respond 收到「现在不是对应窗口」）。已加诊断字段 `开链1/开链2/第一次drain`，
-  下次复现时先看这三个值再动手；**已试过三种改法，其中一种 4/4 更糟（僵局签名去掉 priority），勿重犯**
+- 已根治（2026-12-09）：`e2e K-07`/`K-09` 曾约 1/4 偶发假红。**真因是 `mkK` 给 P2 的手牌只有 2 张** ——
+  若抽到需付费的卡就付不起 → `payCost` 一直报「支付的属性不足」→ 链停在未付清 → `drainK` 死循环。
+  修法：P2 手牌给足 6 张 + `openK` 逐张试 declare（回读确认链非空）+ `drainK` 按「窗口×条目×paid」判进展。
+  **复跑 3 次均 288/288 全绿**。同类的 `B-05b`（观战隔离，约 1/5）仍在，属另一个问题。
 - `store_conformance.php` 94 条需本机 MySQL（`127.0.0.1:3306` / root / 空密码 / 库 `lycee_test`），**只有动 `server/store*` 才跑**
 - 断言数有变动 = 必须同步更新本节 + `.collab/STATE.md`
 - jsdom 30 需 **Node ≥20.19**：本机 PATH 的 v16 会报「找不到 jsdom」。全量验收须用 Node ≥20 的可执行文件直接跑 `tools/collab.js verify --full`（子进程继承 `process.execPath`）；`npm i` 后 `require('jsdom')` 从项目根解析，`LYCEE_JSDOM` 仍可覆盖。

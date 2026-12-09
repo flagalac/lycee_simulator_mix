@@ -138,6 +138,13 @@ function paintBattleBar(dz, p) {
     if (mine) {
       mkBtn('btnBattlePass', '结束表态', '结束你在这次战斗中的表态。双方都结束后进入结算窗口',
         () => op({ op: 'battlePass' }));
+      // サポート 的主入口在**场上卡的右键菜单**（点「要支援的那张卡」），
+      // 这里只放一条提示，不重复给按钮 —— 两个入口做同一件事只会让人犹豫点哪个。
+      const hint = document.createElement('span');
+      hint.className = 'decl-chain-text';
+      hint.style.cssText = 'opacity:.75;font-weight:400';
+      hint.textContent = '· 支援：右键点你要加强的角色';
+      bar.appendChild(hint);
     }
   } else if (b.ph === 'result') {
     if (mine) {
@@ -172,9 +179,82 @@ function paintShieldBadge(t, p, cards) {
   b.textContent = '盾 ' + n;
   // 定位：卡组堆右上角往内收 4px。只写 right/top，不写 left（见上文约束③）
   b.style.cssText = `right:${Math.max(2, 1600 - (dx + dw) + 4)}px;top:${dy + 4}px`;
-  b.title = 'シールド区：' + n + ' 张。受到战斗伤害时可以选择用这里的 1 张代替牌库破弃'
+  b.title = '盾区（シールド）：' + n + ' 张。受到战斗伤害时可以选择用这里的 1 张代替牌库破弃'
     + '（代替后牌库不减，但仍算受到伤害）。卡是公开的，双方都能看到卡号。';
   t.appendChild(b);
+}
+
+/* ── サポート（规则 0817 / docs/36 p15）──────────────────────────────────
+ * 交互设计：**以「对象」为起点**，不让人先去挑主要素。
+ *   玩家想的是「我要加强这张卡」，而不是「我要派哪张卡去支援」——
+ *   后者是规则视角（主要素 = 付费的那个），不是打牌时的思考方式。
+ *
+ * 为什么可以这样做：规则只要求
+ *   ・主要素 = 与**バトル参加キャラ隣接**的己方角色、未行动
+ *   ・对象   = 主要素隣接 / バトル参加キャラ / **自己场上的角色**
+ * 即对象不限位置，而「与战斗角色相邻的己方角色」通常就那么一两个。
+ * 所以：点对象 → 前端算出候选主要素 → **唯一就直接执行**，多个才让玩家选。
+ *
+ * ⚠️ 前端只做候选过滤与提示，判据全在服务端 supportMainCheck()：
+ *    相邻关系、未行动、ダウン、是否有战斗，服务端会全部再判一次。
+ */
+function supportMainCandidates() {
+  const b = S && S.battle;
+  if (!b) return [];
+  const me = mySeat();
+  const myField = ((S.zones || {})[me] || {}).field || [];
+  // 战斗参加角色（攻方 + 守方，可能守方未指定 d=0）
+  const parts = [b.a, b.d].filter(x => x && Number(x) > 0).map(Number);
+  if (!parts.length) return [];
+  // 相邻格位（与服务端 supportAdjacentSlots 同表：同列上下 + 同排左右）
+  const ADJ = {
+    G: ['H', 'J'], H: ['G', 'I', 'K'], I: ['H', 'L'],
+    J: ['G', 'K'], K: ['H', 'J', 'L'], L: ['I', 'K'],
+  };
+  // 战斗参加角色所占的格位
+  const partSlots = new Set();
+  for (const s of ['1', '2']) {
+    for (const c of (((S.zones || {})[s] || {}).field || [])) {
+      if (c && parts.includes(Number(c.i))) partSlots.add(String(c.slot || ''));
+    }
+  }
+  if (!partSlots.size) return [];
+  // 候选 = 自己场上、未行动、非ダウン、且与某个战斗参加角色相邻的角色
+  return myField.filter(c => {
+    if (!c || !isCharCard(c) || c.r === 1 || c.dn) return false;
+    const adj = ADJ[String(c.slot || '')] || [];
+    return adj.some(sl => partSlots.has(sl));
+  });
+}
+
+// 给指定的「对象」发起サポート。$targetI 是玩家想加强的那张卡的实例 id。
+function supportForTarget(targetI) {
+  const b = S && S.battle;
+  if (!b) return toast('现在没有进行中的战斗，无法使用支援');
+  const cand = supportMainCandidates().filter(c => c.i !== targetI);
+  if (!cand.length) {
+    return toast('没有可用的支援者：需要一张与战斗角色相邻、未行动的角色（不能是目标自己）');
+  }
+  // 唯一候选 → 直接执行（最常见的情况，不让人多点一次）
+  if (cand.length === 1) {
+    op({ op: 'support', ids: [cand[0].i, targetI] });
+    return true;
+  }
+  // 多个候选 → 让玩家挑
+  modal(`<h3>支援 · 选择支援者</h3>
+    <div class="hint">支援者会支付「已行动」作为费用；加到目标上的数值 = 它的 SP</div>
+    <div class="rowwrap" style="max-height:52vh;overflow:auto;display:block"></div>`, bx => {
+    const w = bx.querySelector('.rowwrap');
+    for (const c of cand) {
+      const x = document.createElement('button');
+      x.className = 'mitem';
+      x.textContent = `${cname(c.c)}（${c.slot} · 卡 ${c.i}）`;
+      x.title = '选它作为支援者：会支付它的行动状态';
+      x.onclick = () => { closeModal(); op({ op: 'support', ids: [c.i, targetI] }); };
+      w.appendChild(x);
+    }
+  });
+  return true;
 }
 
 // 守方选防御者：列出「自己 DF 上、与攻击者同列、未行动」的角色。
@@ -2339,7 +2419,26 @@ function peekCardMenu(c, zone, from) {
   // SEC-1：cname() 在卡号不在卡库时会原样返回卡号，卡号又来自对局状态（对手也能写），
   // 直接拼进 modal 的 innerHTML 就是存储型 XSS —— 所有 innerHTML 里的卡名一律走 esc()
   modal(`<h3>${esc(cname(c.c))}</h3>`, b=>{
-    const mk=(l,f)=>{const x=document.createElement('button');x.className='mitem';x.textContent=l;x.onclick=()=>{closeModal();f();};b.appendChild(x);};
+    const mk=(l,f,tip)=>{const x=document.createElement('button');x.className='mitem';x.textContent=l;if(tip)x.title=tip;x.onclick=()=>{closeModal();f();};b.appendChild(x);};
+    // ── 回復（规则 2459）：只对**自己墓地**的卡显示 ──
+    // 为什么必须是语义化入口而不是让玩家用「→ 放回顶/底」：
+    //   ① 回复的终点按定义是牌库**最底**，用「→ 放回底」也能做到，但日志会记成普通搬运，
+    //      复盘时分不清「効果回復」和「玩家手动拖回去」。
+    //   ② 回复是规则处理，起点必须是墓地 —— 在墓地卡上给这个入口，其他地方不给。
+    // ⚠️ 判断「是不是我的」不能只看 mySeat()（那恒为真）：要从 state 反查这张卡当前在谁的墓地。
+    //    showList 有多种调用方（宣言区费用卡等），加座位参数会牵连一大片，反查更稳。
+    const ownerSeat = (() => {
+      if (!S || !S.zones) return '';
+      for (const s of ['1', '2']) {
+        const z = (S.zones[s] || {})[zone];
+        if (Array.isArray(z) && z.some(x => x && x.i === c.i)) return s;
+      }
+      return '';
+    })();
+    if (zone === 'trash' && ownerSeat !== '' && ownerSeat === mySeat()) {
+      mk('↩ 回復（→ 牌库最底）', ()=>op({op:'recover', ids:[c.i]}),
+        '把这张卡放回自己牌库的最底（回復）。放进牌库后是盖着的，对手看不到');
+    }
     mk('→ 手牌', ()=>op({op:'move', ids:[c.i], zone:'hand'}));
     mk('→ 放回'+(from==='top'?'顶':'底'), ()=>op({op:'move', ids:[c.i], zone:'deck', where:from}));
     mk('→ 另一端', ()=>op({op:'move', ids:[c.i], zone:'deck', where:from==='top'?'bottom':'top'}));
@@ -2508,6 +2607,16 @@ function fieldCardMenu(p, c) {
           '宣言攻击：由你选中的这个角色发起。对方接下来可以指定同列的防御者，也可以不指定（不指定则直接对你方牌库造成伤害）。'
           + '攻击后该角色会转为「已行动」，务必确认它还没行动过');
       }
+      // ── サポート（规则 0817 / docs/36 p15）──
+      // 入口挂在**被加强的那张卡**上：玩家想的是「我要加强这张」，不是「派谁去支援」。
+      // 只在战斗中显示 —— supportApply 的第一条前置就是「必须有一场进行中的战斗」，
+      // 主阶段摆出这个按钮，玩家点了只会收到「现在没有进行中的战斗」，等于先罚一次。
+      if (isCharCard(c) && S && S.battle && S.battle.ph !== 'result') {
+        mk('支援（加强这张）',
+          ()=>supportForTarget(c.i),
+          '用一个与战斗角色相邻、且未行动的角色支援：支付它的行动状态，'
+          + '给这张卡加能力值（在 AF 加 AP，在 DF 加 DP，数值 = 支援者的 SP）。修正到战斗结束时消失');
+      }
       // 手动横放：给「卡效要求把卡横出去」这类场景留的口子（任意 layer 都能放，横置区不挑层）。
       // 已行动（r=1）的卡不给这一项：[T] 代償的状态不能靠搬运来「伪装解除」，也不能顺手把它扔进横置区。
       if (c.r !== 1) {
@@ -2652,9 +2761,10 @@ function addDownBadge(d, relx, rely) {
   const b = document.createElement('div');
   b.className = 'badge-down';
   // 文案只说「是什么」，不写规则行号（AGENTS §4）
-  b.textContent = 'ダウン';
-  b.title = 'ダウン状态：这场战斗判定为倒下，但卡尚未被破弃。'
-    + '「ダウンしない」的效果可以先把它救下来；没有介入时会在战斗结果里被破弃进墓地。';
+  // 界面标签用中文（Master 2026-12-09：按钮/标签一律中文）；日文原名放 title，方便对照卡面
+  b.textContent = '倒地';
+  b.title = '倒地（ダウン）：这场战斗判定为倒下，但卡尚未被破弃。'
+    + '「不会倒地」（ダウンしない）的效果可以先把它救下来；没有介入时会在战斗结果里被破弃进墓地。';
   b.style.cssText = `right:auto;left:${relx + 2}px;top:${rely + 2}px`;
   d.appendChild(b);
   return b;

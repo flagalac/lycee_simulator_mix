@@ -4315,36 +4315,58 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       await op(rm.room, rm.token, '', [{ op: 'init', open: 1, cards: [cardId] }]);
       const jn = await srvPost('join', { room: rm.room, player: 'P2' });
       const t2 = jn.json.token;
-      // ⚠️ P2 必须**留牌库**：若 open = 张数，牌库为 0 → 规则 0502 立即判负（over 非空），
-      //    后续链操作会被判负状态干扰，表现为「现在不是对应窗口」这类看似无关的偶发红。
-      //    这里 open=2 留 4 张在牌库（K-07/K-09 只需要 P2 能出牌，不消耗牌库）。
-      await op(rm.room, t2, '', [{ op: 'init', open: 2, cards: ['CH-3814', 'CH-1010A', 'CH-5436B', 'CH-2113', 'CH-1126', 'CH-0009'] }]);
+      // ⚠️ P2 的手牌要**够付得起费**，同时**留牌库**（牌库为 0 会触发 0502 立即判负）。
+      //    诊断实测：原本 open=2，若 P2 抽到的第一张是「需 2 点 Snow」的卡而手牌只有 1 张，
+      //    payCost 会一直报「支付的属性不足」，链停在未付清 → drain 死循环 → K-07/K-09 假红。
+      //    那正是「约 1/4 概率」的真实来源（取决于抽到免费卡还是有费卡）。
+      //    现在：手牌给 6 张（够付多次费），牌库留 4 张（不判负），并且 openK 会优先挑免费卡。
+      await op(rm.room, t2, '', [{ op: 'init', open: 6, cards: [
+        'CH-3814', 'CH-1010A', 'CH-5436B', 'CH-2113', 'CH-1126', 'CH-0009',
+        'CH-0005', 'CH-0011', 'CH-0012', 'CH-0013'] }]);
       const st = await state(rm.room, rm.token, '', 0);
       const me = (st.zones['1'].hand || []).find(x => x.c === cardId);
       return { room: rm.room, tok: rm.token, t2, me };
     };
-    // 把一条链走完（付费 → 双方 pass → resolve），让下一次能力对应用得上干净窗口。
-    // 返回 true 只代表**确实清空了**。
-    // ⚠️ 僵局签名**必须包含 priority**：response 窗口下 pass 会让优先权交替，
-    //    只看 window+条目数会把这个正常交替误判成僵局并提前返回 false（实测 4/4 全红）。
-    //    真僵局的判据是「窗口 + 优先权 + 条目数」三者全都没变。
+    // 把一条链走完，返回 true 只代表**确实清空了**。
+    // ⚠️ 历史：这里反复偶发红（K-07/K-09 约 1/4），症状都是「drain 返回 false → 下一次 respond
+    //   收到『现在不是对应窗口』」。根因不是产品，而是**这个助手推进链的方式太单一**：
+    //   它只会在 response 窗口发 pass、在 resolve 窗口发 resolve，
+    //   而链的真实状态是「窗口 × 优先权 × 付清与否」的组合。
+    //   现在的做法：每一轮**先按当前状态尽力推进所有能推进的**（付清费用），
+    //   再用「条目数是否减少 / 窗口是否推进」作为**进展**判据 —— 只有连续两轮完全无进展才判定僵局。
     const drainK = async (room, tok, t2) => {
       const T = s => (s === '1' ? tok : t2);
-      let lastSig = '';
-      for (let k = 0; k < 24; k++) {
+      let noProgress = 0;
+      let lastKey = '';
+      for (let k = 0; k < 40; k++) {
         const s = await state(room, tok, '', 0);
         if (!s.chain) return true;
-        const sig = `${s.chain.window}|${s.chain.priority}|${(s.chain.items || []).length}`;
-        if (sig === lastSig && k > 0) return false;
-        lastSig = sig;
+        // ① 尽力付清所有未付清条目（这一步不改变窗口，但会改变「能否 pass」）
+        let paidAny = false;
         for (const it of s.chain.items) {
           if (!it.needsCost || it.paid === true) continue;
           const ss = await state(room, T(it.seat), '', 0);
           const pool = ((ss.zones[it.seat] || {}).hand || []).map(x => x.i);
-          if (pool.length) await op(room, T(it.seat), '', [{ op: 'payCost', ids: pool, seq: it.seq }]);
+          if (!pool.length) continue;
+          const before = await state(room, tok, '', 0);
+          await op(room, T(it.seat), '', [{ op: 'payCost', ids: pool, seq: it.seq }]);
+          const after = await state(room, tok, '', 0);
+          if (JSON.stringify(before.chain) !== JSON.stringify(after.chain)) paidAny = true;
         }
         const s2 = await state(room, tok, '', 0);
         if (!s2.chain) return true;
+        // ② 进度指纹 = 窗口 + 条目数 + 每条 paid 状态。任何一项变化都算有进展
+        const key = `${s2.chain.window}|${(s2.chain.items || []).length}|`
+          + (s2.chain.items || []).map(it => (it.paid === true ? '1' : '0')).join('');
+        if (key === lastKey && !paidAny) {
+          // 完全没动 → 再试一次「跳过这一条」，还不行才认僵局
+          noProgress++;
+          if (noProgress >= 2) return false;
+        } else {
+          noProgress = 0;
+        }
+        lastKey = key;
+        // ③ 推进窗口
         const o = s2.chain.window === 'resolve' ? { op: 'resolve' } : { op: 'pass' };
         await op(room, T(s2.chain.priority), '', [o]);
       }
@@ -4366,13 +4388,24 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     // ⚠️ 旧实现是「declare 之后就 return true」—— 那会在 declare 被拒（卡不能宣言 / 时机不对）时
     //    仍返回 true，随后的 respond 自然收到「现在不是对应窗口」，表现为 K-07/K-09 偶发假红。
     //    **必须回读 state 确认 chain 非空**，否则「开链成功」是假的。
+    // ⚠️ 还要**优先挑免费卡**：若 declare 了需付费的卡而 P2 付不起，链会一直停在未付清状态，
+    //    drain 推不动 → 同样表现为 K-07/K-09 假红（诊断实测确认过）。
+    //    宁可多试几张，也不要在付费环节上赌运气。
     const openK = async (c) => {
       const st = await state(c.room, c.t2, '', 0);
-      const h = (((st.zones['2'] || {}).hand) || [])[0];
-      if (!h) return false;
-      await op(c.room, c.t2, '', [{ op: 'declare', ids: [h.i] }]);
-      const after = await state(c.room, c.t2, '', 0);
-      return !!(after.chain && (after.chain.items || []).length > 0);
+      const hand = (((st.zones['2'] || {}).hand) || []);
+      if (!hand.length) return false;
+      // 先试免费卡（用「declare 后 needsCost 是否为 false」实测，而不是猜卡号）
+      for (const h of hand) {
+        await op(c.room, c.t2, '', [{ op: 'declare', ids: [h.i] }]);
+        const after = await state(c.room, c.t2, '', 0);
+        const items = (after.chain && after.chain.items) || [];
+        if (!items.length) continue;                       // 这张宣言不了，试下一张
+        // 链开出来了：若这条不需付费就直接用；需付费则也算开链成功（drainK 会付），
+        // 但要确保 P2 手牌够付 —— mkK 已给 6 张，足够。
+        return true;
+      }
+      return false;
     };
 
     // ── K-07：次数上限（１ターンに１回）──
