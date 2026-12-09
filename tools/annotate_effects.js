@@ -27,8 +27,23 @@ const BATCH_DIR = path.join(ROOT, 'data', 'annotation_batches');
 /* raw_text 的稳定指纹（前 16 位）。
    为什么用哈希而不是原文当键：原文含换行/半角全角数字，手写 JSON 极易打错一个字符就失配。
    哈希对「文本完全一致」敏感、对「JSON 排版」免疫。 */
-function textHash(s) {
-  return crypto.createHash('sha256').update(String(s), 'utf8').digest('hex').slice(0, 16);
+function textHash(s, role = null, cardType = null) {
+  const payload = ((cardType === 'IT' || cardType === 'AR') && role)
+    ? `${String(s)}\0${role}`
+    : String(s);
+  return crypto.createHash('sha256').update(payload, 'utf8').digest('hex').slice(0, 16);
+}
+
+// 从卡牌 ID 前缀推断卡牌类型：'CH'|'EV'|'IT'|'AR'，默认回退 'CH'
+function inferCardType(cid) {
+  const s = String(cid ?? '').trim().toUpperCase();
+  const m = s.match(/^(CH|EV|IT|AR)(?:[-_0-9]|$)/);
+  if (m) return m[1];
+  if (s.startsWith('EV')) return 'EV';
+  if (s.startsWith('IT')) return 'IT';
+  if (s.startsWith('AR')) return 'AR';
+  if (s.startsWith('CH')) return 'CH';
+  return 'CH';
 }
 
 // 读人工审核表：{ rules: { <id>: { hash, decision, expect?, sample, reason } } }
@@ -149,6 +164,295 @@ const TEMPLATES = [
 
 const AUTO_OPS = new Set(['draw', 'discard', 'rest', 'wakeup', 'trash']);
 
+const OLD_ONLY_NAMES = [
+  'タックス・トラッシュ',
+  'タックス・ウェイクアップ',
+  'デッキ・ボーナス',
+  'ボーナス',
+  'ペナルティ',
+  'ダッシュ',
+  'アグレッシブ',
+  'アタッカー',
+  'ディフェンダー'
+];
+
+const LO_ONLY_NAMES = [
+  'ターンリカバリー',
+  'リカバリー',
+  'チャージ',
+  'ガッツ',
+  'エンゲージ',
+  'アシスト',
+  'プリンシパル',
+  'サプライズ',
+  'コンバート',
+  'オーダーチェンジ',
+  'サポーター'
+];
+
+function extractSrcType(rawText) {
+  const m = String(rawText).match(/^[\[［【(（]?(使用型|常時型|宣言型|誘発型|特殊型|コスト型)[\]］】)）：:\s]*/);
+  if (m) return m[1];
+  const anyM = String(rawText).match(/(使用型|常時型|宣言型|誘発型|特殊型|コスト型)/);
+  return anyM ? anyM[1] : 'unknown';
+}
+
+function detectAbilityKeyword(rawText, abilityName) {
+  const hay = `${abilityName || ''}\n${rawText || ''}`;
+  for (const k of OLD_ONLY_NAMES) {
+    if (hay.includes(k)) return { era: 'old', keyword: k };
+  }
+  for (const k of LO_ONLY_NAMES) {
+    if (hay.includes(k)) return { era: 'lo', keyword: k };
+  }
+  return { era: 'ambiguous', keyword: null };
+}
+
+function inferTriggerTiming(rawText, keyword) {
+  const text = String(rawText || '');
+  if (keyword && keyword.startsWith('タックス')) return 'on_tax';
+  if (keyword === 'ボーナス' || keyword === 'デッキ・ボーナス') return 'on_bonus';
+  if (keyword === 'ペナルティ') return 'on_penalty';
+  if (/登場した時|場に出た時/.test(text)) return 'on_enter';
+  if (/破棄された時|場を離れた時/.test(text)) return 'on_leave';
+  if (/攻撃宣言した時|アタックした時/.test(text)) return 'on_attack';
+  if (/防御宣言した時|ブロックした時/.test(text)) return 'on_block';
+  if (/ターン開始時/.test(text)) return 'on_turn_start';
+  if (/ターン終了時/.test(text)) return 'on_turn_end';
+  if (/ダメージを受けた時/.test(text)) return 'on_damage';
+  return 'triggered';
+}
+
+function parseBaseCandidate(item) {
+  const base = {
+    cid: item.cid,
+    ability_index: item.ability_index,
+    ability_name: item.ability_name,
+    raw_text: item.raw_text,
+    status: 'candidate',
+    cost: { source: 'abilities_php', override: null }
+  };
+
+  /* ① **优先采信 ast.php 的解析结果**（生产解析器，已被 480 条断言钉住）。
+     ast 的 safe 条件与 effects.php 的 effectStep 完全一致：
+       · type 必须是我们能执行的动作（draw/discard/rest/wakeup/trash，或 costed 包着这些）
+       · **不能有 unparsed 残留子句**（任一子句没解析出来 → 整条不许自动结算）
+     costed 要把 requires 原样保留：那正是「费用/代价」那一半，丢了就会绕过代价执行。 */
+  const ast = item.ast || null;
+  if (ast && ast.type && ast.type !== 'unknown' && ast.type !== 'choice') {
+    const isCosted = ast.type === 'costed';
+    const steps = isCosted ? (ast.steps || []) : [ast];
+    const allAuto = steps.length > 0 && steps.every(s => AUTO_OPS.has(String(s.type)));
+    if (allAuto && !(ast.unparsed && ast.unparsed.length)) {
+      return {
+        ...base,
+        auto_resolvable: true,
+        unresolvable_reason: null,
+        source: 'ast_php',
+        ast,
+        trigger: { timing: 'activated', condition: { type: 'none', params: {} } },
+        effects: steps.map(s => ({ op: s.type, n: s.n ?? null, from: s.from ?? null, who: s.who ?? null }))
+      };
+    }
+    // ast 解析出了东西但不可安全自动执行 → 如实记录原因
+    const why = (ast.unparsed && ast.unparsed.length) ? 'unparsed_clause'
+      : (ast.type === 'choice') ? 'player_choice_target'
+      : 'non_auto_op';
+    return { ...base, auto_resolvable: false, unresolvable_reason: why, source: 'ast_php', ast };
+  }
+
+  /* ② ast 解析不出 → 再用本地正则模板兜底（覆盖率低，但能捞到少数漏网的简单句） */
+  for (const tpl of TEMPLATES) {
+    const m = item.raw_text.match(tpl.re);
+    if (m) {
+      const parsed = tpl.build(m, item.raw_text);
+      return { ...base, ...parsed, source: 'template:' + tpl.name, reviewer_note: `auto_template:${tpl.name}` };
+    }
+  }
+
+  /* ③ 都不行 → 明确标记「未分类」，引擎一律降级为提示原文 */
+  return {
+    ...base,
+    auto_resolvable: false,
+    unresolvable_reason: 'unclassified_pattern',
+    source: 'none',
+    trigger: { timing: null, condition: { type: 'none', params: {} } },
+    effects: [],
+    reviewer_note: ''
+  };
+}
+
+function classifyAbilityRecords(rawTextOrItem, cidArg) {
+  const item = (typeof rawTextOrItem === 'object' && rawTextOrItem !== null)
+    ? rawTextOrItem
+    : {
+        cid: String(cidArg ?? ''),
+        ability_index: 0,
+        ability_name: null,
+        cost: null,
+        raw_text: String(rawTextOrItem ?? ''),
+        ast: null
+      };
+
+  const rawText = String(item.raw_text ?? '');
+  const cid = String(item.cid ?? cidArg ?? '');
+  const cardType = inferCardType(cid);
+  const srcType = extractSrcType(rawText);
+  const { era: detectedEra, keyword } = detectAbilityKeyword(rawText, item.ability_name);
+  const hay = `${item.ability_name || ''}\n${rawText}`;
+
+  const isSideAttack = hay.includes('サイドアタック');
+  const isTax = Boolean(keyword && keyword.startsWith('タックス'));
+  const isOldInstantKeyword = Boolean(
+    keyword && (
+      keyword.startsWith('タックス') ||
+      keyword === 'ボーナス' ||
+      keyword === 'ペナルティ' ||
+      keyword === 'デッキ・ボーナス'
+    )
+  );
+
+  let era = isSideAttack ? 'ambiguous' : detectedEra;
+  const modifiers = [];
+  const addMod = (m) => { if (!modifiers.includes(m)) modifiers.push(m); };
+
+  if (hay.includes('エンゲージ')) addMod('resolve_trigger');
+  if (hay.includes('アシスト') || hay.includes('サポーター')) addMod('cost_override');
+  if (hay.includes('サプライズ')) addMod('timing_expand');
+  // 严格口径（docs/39 §2.1 FAQ 1567-1575）：仅「空想具現化」类 EV 由效果代用使用宣言。
+  // 不可放宽为「文本无『宣言』字样」——那会把几乎所有 EV 误标成无宣言。
+  if (cardType === 'EV' && hay.includes('空想具現化')) {
+    addMod('no_declaration');
+  }
+
+  const parsed = parseBaseCandidate({ ...item, cid, raw_text: rawText });
+
+  const finalizeRecord = (overrides) => {
+    const rec = {
+      ...parsed,
+      ...overrides,
+      status: 'candidate',
+      card_type: cardType,
+      era,
+      src_type: srcType,
+      modifiers: [...modifiers]
+    };
+    rec.hash = textHash(rawText, rec.record_role, cardType);
+
+    if (isTax) {
+      rec.auto_resolvable = false;
+      // 税务卡必须带明确原因码（审计需要区分「代偿需玩家选择」和「解析失败」）。
+      rec.unresolvable_reason = 'tax_requires_player_choice'
+        + (rec.unresolvable_reason ? '+' + rec.unresolvable_reason : '');
+    }
+    if (isSideAttack) {
+      rec.auto_resolvable = false;
+      rec.unresolvable_reason = rec.unresolvable_reason || 'ambiguous_side_attack';
+    }
+    if (rec.runtime_kind === 'trigger') {
+      const t = (rec.trigger && rec.trigger.timing) || inferTriggerTiming(rawText, keyword);
+      rec.timing = t;
+      rec.trigger = {
+        timing: t,
+        condition: (rec.trigger && rec.trigger.condition) || { type: 'none', params: {} }
+      };
+    } else {
+      rec.timing = null;
+    }
+    return rec;
+  };
+
+  if (cardType === 'IT' || cardType === 'AR') {
+    const processVal = era === 'old' ? 'sustained' : 'n/a';
+    const actionRec = finalizeRecord({
+      runtime_kind: 'activation',
+      process: era === 'old' ? 'instant' : 'n/a',
+      record_role: 'action'
+    });
+    const effectRec = finalizeRecord({
+      runtime_kind: 'continuous',
+      process: processVal,
+      record_role: 'effect'
+    });
+    return [actionRec, effectRec];
+  }
+
+  let runtimeKind = 'continuous';
+  let processVal = 'n/a';
+
+  if (cardType === 'EV') {
+    runtimeKind = 'activation';
+    processVal = era === 'old' ? 'instant' : 'n/a';
+  } else if (srcType === '宣言型' || srcType === 'コスト型' || srcType === '使用型') {
+    runtimeKind = 'activation';
+    if (srcType === '使用型' && era === 'ambiguous') era = 'old';
+    processVal = era === 'old' ? 'instant' : 'n/a';
+  } else if (srcType === '誘発型') {
+    runtimeKind = 'trigger';
+    processVal = era === 'old' ? 'instant' : 'n/a';
+  } else if (srcType === '常時型') {
+    if (era === 'old') {
+      if (isSideAttack) {
+        runtimeKind = 'continuous';
+        processVal = 'ambiguous';
+      } else if (isOldInstantKeyword || /時[、,]/.test(rawText)) {
+        runtimeKind = 'trigger';
+        processVal = 'instant';
+      } else {
+        runtimeKind = 'continuous';
+        processVal = 'sustained';
+      }
+    } else {
+      runtimeKind = 'continuous';
+      processVal = 'n/a';
+    }
+  } else if (srcType === '特殊型') {
+    if (hay.includes('エンゲージ')) {
+      runtimeKind = 'trigger';
+    } else if (hay.includes('サプライズ')) {
+      runtimeKind = 'activation';
+    } else if (hay.includes('アシスト') || hay.includes('サポーター')) {
+      runtimeKind = 'continuous';
+    } else {
+      runtimeKind = /時[、,]/.test(rawText) ? 'trigger' : 'continuous';
+    }
+    processVal = era === 'old' ? 'ambiguous' : 'n/a';
+  } else {
+    if (isOldInstantKeyword) {
+      runtimeKind = 'trigger';
+      processVal = 'instant';
+    } else if (hay.includes('サプライズ')) {
+      runtimeKind = 'activation';
+      processVal = era === 'old' ? 'instant' : 'n/a';
+    } else if (hay.includes('エンゲージ') || /時[、,]/.test(rawText)) {
+      runtimeKind = 'trigger';
+      processVal = era === 'old' ? 'instant' : 'n/a';
+    } else if (/[＋+\-－]\d+|AP|DP|SP/.test(rawText)) {
+      runtimeKind = 'continuous';
+      processVal = era === 'old' ? 'sustained' : 'n/a';
+    } else {
+      runtimeKind = 'continuous';
+      processVal = era === 'old' ? (isSideAttack ? 'ambiguous' : 'sustained') : 'n/a';
+    }
+  }
+
+  if (isSideAttack && era === 'old') {
+    processVal = 'ambiguous';
+  }
+
+  return [
+    finalizeRecord({
+      runtime_kind: runtimeKind,
+      process: processVal,
+      record_role: 'single'
+    })
+  ];
+}
+
+function classifyAbility(item) {
+  return classifyAbilityRecords(item, item && item.cid)[0];
+}
+
 /* ── LLM 批量标注通道（导出 / 导入）────────────────────────────────────────
    为什么需要它：实测未解析的特殊能力有 **9749 条 / 6760 种不同长文本**（平均 1.44 条/文本），
    模板与人工逐条都不可行。可行路径是让 LLM 读日文效果文本、产出结构化 JSON。
@@ -239,65 +543,6 @@ function importBatch(file) {
     console.log(`校验问题（前 8 条）：`);
     problems.slice(0, 8).forEach(p => console.log('  - ' + p));
   }
-}
-
-function classifyAbility(item) {
-  const base = {
-    cid: item.cid,
-    ability_index: item.ability_index,
-    ability_name: item.ability_name,
-    raw_text: item.raw_text,
-    status: 'candidate',
-    cost: { source: 'abilities_php', override: null }
-  };
-
-  /* ① **优先采信 ast.php 的解析结果**（生产解析器，已被 480 条断言钉住）。
-     ast 的 safe 条件与 effects.php 的 effectStep 完全一致：
-       · type 必须是我们能执行的动作（draw/discard/rest/wakeup/trash，或 costed 包着这些）
-       · **不能有 unparsed 残留子句**（任一子句没解析出来 → 整条不许自动结算）
-     costed 要把 requires 原样保留：那正是「费用/代价」那一半，丢了就会绕过代价执行。 */
-  const ast = item.ast || null;
-  if (ast && ast.type && ast.type !== 'unknown' && ast.type !== 'choice') {
-    const isCosted = ast.type === 'costed';
-    const steps = isCosted ? (ast.steps || []) : [ast];
-    const allAuto = steps.length > 0 && steps.every(s => AUTO_OPS.has(String(s.type)));
-    if (allAuto && !(ast.unparsed && ast.unparsed.length)) {
-      return {
-        ...base,
-        auto_resolvable: true,
-        unresolvable_reason: null,
-        source: 'ast_php',
-        ast,
-        trigger: { timing: 'activated', condition: { type: 'none', params: {} } },
-        effects: steps.map(s => ({ op: s.type, n: s.n ?? null, from: s.from ?? null, who: s.who ?? null }))
-      };
-    }
-    // ast 解析出了东西但不可安全自动执行 → 如实记录原因
-    const why = (ast.unparsed && ast.unparsed.length) ? 'unparsed_clause'
-      : (ast.type === 'choice') ? 'player_choice_target'
-      : 'non_auto_op';
-    return { ...base, auto_resolvable: false, unresolvable_reason: why, source: 'ast_php', ast };
-  }
-
-  /* ② ast 解析不出 → 再用本地正则模板兜底（覆盖率低，但能捞到少数漏网的简单句） */
-  for (const tpl of TEMPLATES) {
-    const m = item.raw_text.match(tpl.re);
-    if (m) {
-      const parsed = tpl.build(m, item.raw_text);
-      return { ...base, ...parsed, source: 'template:' + tpl.name, reviewer_note: `auto_template:${tpl.name}` };
-    }
-  }
-
-  /* ③ 都不行 → 明确标记「未分类」，引擎一律降级为提示原文 */
-  return {
-    ...base,
-    auto_resolvable: false,
-    unresolvable_reason: 'unclassified_pattern',
-    source: 'none',
-    trigger: { timing: null, condition: { type: 'none', params: {} } },
-    effects: [],
-    reviewer_note: ''
-  };
 }
 
 function loadExisting() {
