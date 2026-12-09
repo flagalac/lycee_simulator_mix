@@ -366,6 +366,7 @@ function actualCount(kind, out) {
     ui_flow: /总计\s*(\d+)\s*条/,
     e2e: /通过\s*(\d+)\/(\d+)/,
     ast: /PASS\s*(\d+)\s*\/\s*FAIL\s*(\d+)/,
+    storeparity: /通过\s*(\d+)\s*\/\s*总数\s*(\d+)/,
   };
   const re = pats[kind];
   if (!re) return null;
@@ -442,6 +443,23 @@ async function cmdVerify(opt) {
     if (r.status === 0) {
       console.log('  ✓ 通过\n    ' + tail);
       checkBaseline('store', 'store_json_check.php', String(r.stdout || ''), fails);
+      /* 结构对等（反射 + 源码正则，零 MySQL）：两后端方法集/签名/ID 字符表/用户名正则是否一致。
+         与上面的往返契约测试互补：那个测「文件后端自己行为对不对」，
+         这个测「两个后端会不会在切后端那天才炸」。 */
+      const parity = path.join(ROOT, 'tools', 'store_parity_check.php');
+      if (fs.existsSync(parity)) {
+        const pr = spawnSync('php', [parity], { encoding: 'utf8' });
+        const pout = String(pr.stdout || '');
+        const pm = pout.match(/通过 \d+ \/ 总数 \d+/);
+        if (pr.status === 0) {
+          console.log('  ✓ 两后端结构对等\n    ' + (pm ? pm[0] : ''));
+          checkBaseline('storeparity', 'store_parity_check.php', pout, fails);
+        } else {
+          console.log('  ✗ 两后端结构不对等');
+          for (const line of pout.split('\n')) if (line.includes('✗')) console.log('    ' + line.trim());
+          fails.push('store_parity_check');
+        }
+      }
     } else {
       console.log('  ✗ 失败\n    ' + tail);
       if (r.stderr) console.log('    ' + String(r.stderr).trim().split('\n')[0]);

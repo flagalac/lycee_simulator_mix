@@ -51,6 +51,8 @@ node tools/e2e_check.js         # 302 条，需要 8642 在跑（自建自清测
 node tools/store_json_check.php # 37 条，**不依赖 MySQL**：JsonFileStore 的往返契约 + 并发抢注（TOCTOU）
                                 #   ⚠️ tools/store_conformance.php 是「文件 ⇄ MySQL 对撞」，没有 MySQL 会 exit 2；
                                 #   而 JsonFileStore 才是**默认生产后端**，所以它需要这份独立覆盖。已挂进 collab verify
+node tools/store_parity_check.php # 19 条，**不需要 MySQL**：两后端的结构对等（方法集/签名/ID 字符表/用户名正则）
+                                #   与上一行互补：上一行测「文件后端自己行为对不对」，这一行测「切后端那天会不会炸」
 node tools/ast_check.js         # 485 条，纯 Node + php CLI，零服务器（AST v1 定档与守门断言，docs/29；含 AST v2 结构切分/trigger/数量句式；**已进 collab verify**）
 ```
 
