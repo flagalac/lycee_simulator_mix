@@ -131,6 +131,47 @@ const CONTRACTS = [
     why: 'docs/32 §1 把 P2 列为未完成，实际由 §9/§10 交付。'
       + '若消失，规则 1105 的「具对应能力的角色可对应」这条就断了',
   },
+  {
+    where: 'docs/14 §3',
+    label: 'DataStore 的业务方法齐全（15 个）',
+    run() {
+      const STORE = fs.readFileSync(path.join(ROOT, 'server', 'store.php'), 'utf8');
+      const i0 = STORE.indexOf('interface DataStore');
+      const seg = STORE.slice(i0, i0 + 3000);
+      const methods = [...new Set([...seg.matchAll(/public function (\w+)\(/g)].map((m) => m[1]))]
+        .filter((m) => m !== '__construct');
+      const missing = methods.filter((m) => !new RegExp('function ' + m + '\\s*\\(').test(STORE));
+      return { ok: methods.length >= 15 && missing.length === 0, detail: `${methods.length} 个方法, 缺 ${JSON.stringify(missing)}` };
+    },
+    why: 'docs/14 §3 的数据模型是账号/卡组/会话三层，方法少一个就有功能静默缺失；'
+      + 'store_parity_check 只比「两个后端一致」，不比「接口完整」',
+  },
+  {
+    where: 'docs/14 §11.5',
+    label: 'act=user / act=deck 两个入口都在',
+    run() {
+      const ok = /['"]user['"]/.test(API) && /['"]deck['"]/.test(API);
+      return { ok, detail: 'act=user + act=deck' };
+    },
+    why: 'docs/14 §4 的整层前端依赖这两个 act；少一个 = 登录或卡组库整块不可用',
+  },
+  {
+    where: 'docs/14 §11.4',
+    label: 'store_conformance 覆盖 DataStore 全部方法',
+    run() {
+      const STORE = fs.readFileSync(path.join(ROOT, 'server', 'store.php'), 'utf8');
+      const CONF = fs.readFileSync(path.join(ROOT, 'tools', 'store_conformance.php'), 'utf8');
+      const i0 = STORE.indexOf('interface DataStore');
+      const seg = STORE.slice(i0, i0 + 3000);
+      const methods = [...new Set([...seg.matchAll(/public function (\w+)\(/g)].map((m) => m[1]))]
+        .filter((m) => m !== '__construct');
+      const uncovered = methods.filter((m) => !new RegExp('->' + m + '\\s*\\(').test(CONF));
+      return { ok: uncovered.length === 0, detail: `未覆盖 ${JSON.stringify(uncovered)}` };
+    },
+    why: 'conformance 要连 MySQL 才能跑（本机没有 3306，平时不执行），'
+      + '所以「新加了一个 DataStore 方法却忘了加对撞」会长期没人发现 —— '
+      + '两个后端在那条方法上是否等价，就再也没人验过了',
+  },
 ];
 
 console.log('\n── 契约结构声明（docs/28 chain 等）──');
