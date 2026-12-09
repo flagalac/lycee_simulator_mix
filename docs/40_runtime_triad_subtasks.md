@@ -1,0 +1,80 @@
+# docs/40 — 运行时三桶（起动／誘発／常時）详细分工子任务清单
+
+> 上游：`docs/39-runtime-triad-implementation-plan.md`（计划草案）。
+> 拆分原则：单任务只读 1–3 个文件、代码改动控制在 ~30–150 行、严格遵循 `AGENTS.md §6` 域锁隔离（A=`server/`、B=`web/app.js+index+style`、C=`web/detail+rules+extras+gallery`、D=`tools/*.js` 除 `e2e_check`、E=`web/engine/*+docs/*+AGENTS.md`）。
+
+---
+
+## T0：契约冻结与规则裁决（前置门禁，零代码改动）
+
+| 编号 | 子任务 | 域 / 角色 | 最小上下文 | 产出与边界 | 前置 / 验收 |
+|---|---|---|---|---|---|
+| **T0-1** | Master 三项裁决确认 | E / Master + 主控 | `docs/39 §2, §6` | 确认：① 三桶命名 `activation/trigger/continuous` 及 §2 schema；② 打标范围仅 9728 张（12044 条，FAQ 仅作语义依据）；③ 本轮 `continuous` 实现派生重算骨架 | 无前置；三项落定后启动 T0-2 |
+| **T0-2** | 冻结文档与契约写入 | E / 主控 | `AGENTS.md §0`、`docs/38`、`docs/39` | 将三桶一句话写入 `AGENTS.md §0`；标注 `docs/38` 为「按 docs/39 收敛中」；在 `docs/39 §2` 锁定字段名与 `card_type`（`CH/EV/IT/AR`）映射 | 依赖 T0-1；`AGENTS.md` 行数保持约束内 |
+
+---
+
+## T1：打标工具扩展与数据生成（D/E 域，不碰服务端运行时）
+
+| 编号 | 子任务 | 域 / 角色 | 最小上下文 | 改动内容（约 40–100 行/步） | 前置 / 验收 |
+|---|---|---|---|---|---|
+| **T1-1** | 分类器纯函数扩展（三桶 + 元数据） | D / E 域子代理 | `tools/annotate_effects.js`（`classifyAbility` 244–301 行）、`docs/39 §2` | 新增 `inferCardType(cid)` 与桶映射函数：产出 `runtime_kind`、`card_type`、`era`、`src_type`、`process`、`timing`、`modifiers[]`；`IT/AR` 单卡拆出「动作(`activation`) + 效果(`continuous`)」两条候选记录 | 依赖 T0-2；`node --check tools/annotate_effects.js` 通过 |
+| **T1-2** | 全量重跑与 `--stats` 三桶统计 | D / E 域子代理 | `tools/annotate_effects.js`（`printStats` 308–334 行、`main` 372–465 行） | 扩展 `--stats` 输出三桶分布与 `card_type` 分布；保留既有 `verified`/`manual_only` 指纹不变，新条目一律标 `candidate`；重跑生成 `data/ability_annotations.json` | 依赖 T1-1；`node tools/annotate_effects.js --stats` 输出三桶统计且既有 `verified` 条目新字段无空值 |
+| **T1-3** | 文档数字锁更新 | D / 主控 | `tools/docs_claims_check.js`（252 行） | 在 `CLAIMS` 或 `CONTRACTS` 中追加三桶覆盖基线/schema 校验锁，防止后续漂移 | 依赖 T1-2；`node tools/docs_claims_check.js` 全绿 |
+
+---
+
+## T2：抽样复核（E 域，纯数据核对）
+
+| 编号 | 子任务 | 域 / 角色 | 最小上下文 | 改动内容 | 前置 / 验收 |
+|---|---|---|---|---|---|
+| **T2-1** | 生成分层抽样样本 | E / E 域子代理 | `data/ability_annotations.json`、`docs/39 §3 T2` | 从 `activation / trigger / continuous` 每桶抽取 10–20 条，强制纳入 `タックス / ペナルティ / デッキ・ボーナス / サイドアタック` 及 `EV/IT/AR` 样本输出复核清单 | 依赖 T1-2；样本清单含原文、`cid` 与机器标定字段 |
+| **T2-2** | 人工/审核代理复核与落表 | E / 审核代理 | T2-1 样本清单、`data/ability_annotations_review.json`（266 行）、`docs/07, 36, 37` | 逐条核对准确率；`サイドアタック` 等冲突项标 `ambiguous`；确认无误的规则写入 `ability_annotations_review.json` 并重跑 `annotate_effects.js` 升为 `verified` | 依赖 T2-1；抽样准确率 **≥ 95%**（否则回 T0 修映射规则） |
+
+---
+
+## T3：实测分布裁决（Go / No-Go 闸门）
+
+| 编号 | 子任务 | 域 / 角色 | 最小上下文 | 产出与边界 | 前置 / 验收 |
+|---|---|---|---|---|---|
+| **T3-1** | 实测报告与 Go/No-Go 裁决 | E / Master + 主控 | T1-2 `--stats` 输出 + T2-2 准确率 | 将实测三桶覆盖率、未知率、零选择语义类别数 N 写入 `docs/39`；若 N ≤ ~30 放行 T4，否则停在「只打标、不自动」 | 依赖 T2-2；Master 签字放行 |
+
+---
+
+## T4：服务端执行层实现（A 域为主，按桶与职责拆为 5 个低耦合步骤）
+
+> 约束：`server/rules/ast.php` 三处白名单（542 / 689 / 745 行）、`server/rules/effects.php`（`EFFECT_AUTO_TYPES` 37 行 + `effectStep` 122 行）与 `server/api.php`（`triggerCanAutoStep` 1441 行 / `triggerExecStep` 1467 行）必须同批对齐，避免出现「解析过、执行跳过」的死分支。
+
+| 编号 | 子任务 | 域 / 角色 | 最小上下文 | 改动内容（约 50–120 行/步） | 前置 / 验收 |
+|---|---|---|---|---|---|
+| **T4-1** | AST 与 `effects.php` 零选择步扩充 | A+E / 主控 | `server/rules/ast.php`（542/689/745 行）、`server/rules/effects.php`（37, 122–186 行） | 根据 T3 放行的零选择语义类别，同步扩充 `ast.php` 三处 `$autoTypes` 与 `effects.php` 的 `EFFECT_AUTO_TYPES` + `effectStep()`（严格零选择、零猜测） | 依赖 T3-1；`php -l` 无误，`node tools/ast_check.js` 485+ 全绿 |
+| **T4-2** | `trigger` 桶执行白名单镜像对齐 | A / 主控 | `server/api.php`（`triggerCanAutoStep` 1441 行、`triggerExecStep` 1467 行、`triggerResolveOne` 1534 行） | 将 T4-1 新增零选择 step 镜像到 `triggerCanAutoStep/ExecStep`；确保 `タックス` 类分支仅提示原文不代付；补充诱发队列中对自身衍生新诱发机会的阻断守卫（防自触发环） | 依赖 T4-1；`php -l server/api.php` 通过 |
+| **T4-3** | `activation` 入口补齐 `EV/IT/AR` 与无宣言分支 | A / 主控 | `server/api.php`（`chainDst` 2560 行、`chainSendCard` 2586 行、`chainMountItems` 2518 行、`case 'declare'` 2746/4280 行） | 核对 `EV/IT/AR` 三种 `source` 的 `declare/resolve` 流转（IT 装備/AR 配置不替玩家选目标或格位）；为 `空想具現化` 类 `modifiers:['no_declaration']` 提供无宣言窗口的 `activation` 结算入口 | 依赖 T4-1；`node tools/engine_check.js`（57）与现有 `e2e` 回归无退化 |
+| **T4-4** | `continuous` 派生重算骨架（独立函数层） | A / 主控 | `server/api.php`（`battleStat` 808 行、`cardStat` 358 行、`fieldPlacement` 附近） | 新增纯派生重算函数 `recomputeContinuous($r)`（**不写进 `applyOps` switch**，不改写原始 `ap`/`dp`/`sp`）：处理同源不叠加、离场/宿主离场即消失（IT 绑定 `host`）、已行动（`r=1`）仍生效、AR 移动不重触发；接入 `battleStat()` 读侧 | 依赖 T4-3；`battleStat()` 与 `cardStat()` 原始/当前值分离契约保持完好 |
+| **T4-5** | `ast_check` 补充新 step 与边界断言 | D / 主控 | `tools/ast_check.js`（393 行） | 为 T4-1 新增的零选择语义与正反例模板追加断言（含 `continuous` 不落入一次性 op 的校验） | 依赖 T4-1；`node tools/ast_check.js` 全绿并记录新总数 |
+
+---
+
+## T5：前端日志接入与端到端测试（A+B+D 串行/分域）
+
+| 编号 | 子任务 | 域 / 角色 | 最小上下文 | 改动内容 | 前置 / 验收 |
+|---|---|---|---|---|---|
+| **T5-1** | UI 结算日志按三桶区分文案 | B / B 域主控（或 CB） | `web/app.js`（日志渲染与 `CHAIN_WIN_TEXT` 1213 行附近）、`AGENTS.md §4` | 在前端展示/日志中按 `activation / trigger / continuous` 区分前缀提示；**不新增替玩家选牌/选目标按钮**；遵守 `AGENTS §4`（严禁出现 `规则+数字`） | 依赖 T4-4；`node --check` 22 个 JS 全绿 |
+| **T5-2** | 新增 `e2e` 回归组 `RK-01~RK-14` | A(e2e) / 主控 | `tools/e2e_check.js`（6743 行）、`docs/39 §2.1, §3 T5` | 拆两小批写入 `e2e_check.js`：先写三桶调度与 `タックス`/`サイドアタック` 降级、同源不叠加、已行动常時生效；再补 `RK-12`（EV 无宣言）、`RK-13`（IT 宿主离场失效）、`RK-14`（AR 移动不重触发） | 依赖 T4-4；清房间后单跑 `node tools/e2e_check.js` 全绿 |
+| **T5-3** | UI 流程回归与全量串行验收 | D / 主控 | `tools/ui_flow_check.js`（3957 行）、`tools/collab.js` | 先执行 `php tools/clean_rooms.php --hours=0.01`，再**串行**运行 `ui_flow_check` 与 `e2e_check`；确认 `OPS-01` 与 `TXT-01` 守门全过 | 依赖 T5-1, T5-2；`node tools/collab.js verify --full` 全绿 |
+
+---
+
+## T6：审核、文档同步与提交收口
+
+| 编号 | 子任务 | 域 / 角色 | 最小上下文 | 改动内容 | 前置 / 验收 |
+|---|---|---|---|---|---|
+| **T6-1** | 独立审核代理挑错与修复 | 全域 / 审核代理 + 主控 | T4–T5 改动 diff、`docs/39 §5` 8 条风险 | 对照 `docs/39 §5` 逐项复审（防 `applyOps` 静默跳过、防 `cardStat/battleStat` 混用、防自触发环、防文案含规则行号）；有打回则修复并重跑 T5-3 | 依赖 T5-3；审核无阻断问题 |
+| **T6-2** | 文档基线同步与 git 提交 | E / 主控 | `AGENTS.md §3`、`docs/38`、`docs/39`、`.collab/STATE.md` | 更新 `AGENTS.md §3` 所有测试新条数、`docs/38` 结论按实测改写、`docs/39` 标为已落地；`git status --porcelain` 核对后按明确路径提交（无前缀） | 依赖 T6-1；`collab verify --full` 零基线漂移 |
+
+---
+
+## 执行调度建议
+
+- **并行与域锁**：T1-1/T1-2 仅在 D/E 域工作时，可先做好 T4-3/T4-4 的只读接口核对；但**同一文件绝不双端并行**，B 域（T5-1）与 A 域（T4）通过 `.collab/tasks/` 明确契约后再动。
+- **单次派单粒度**：向子代理派单时，每次只给 **1 个微任务编号 + 对应的 1–3 个文件路径 + 明确的验收命令**，避免塞入 `server/api.php` 全文导致上下文膨胀。
