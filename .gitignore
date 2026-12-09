@@ -59,3 +59,6 @@ tmp_*.log
 /.tmp_*
 # 提交信息暂存（PowerShell 传中文长消息会被编码毁掉，一律写文件再 git commit -F）
 .collab/commit_msg.txt
+
+# LLM 标注批次（由 tools/annotate_effects.js --export 生成，可随时重出，不入库）
+data/annotation_batches/

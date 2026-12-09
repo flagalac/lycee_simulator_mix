@@ -21,6 +21,8 @@ const { execFileSync } = require('node:child_process');
 const ROOT = path.resolve(__dirname, '..');
 const OUT_FILE = path.join(ROOT, 'data', 'ability_annotations.json');
 const REVIEW_FILE = path.join(ROOT, 'data', 'ability_annotations_review.json');
+const LLM_FILE = path.join(ROOT, 'data', 'ability_annotations_llm.json');
+const BATCH_DIR = path.join(ROOT, 'data', 'annotation_batches');
 
 /* raw_text 的稳定指纹（前 16 位）。
    为什么用哈希而不是原文当键：原文含换行/半角全角数字，手写 JSON 极易打错一个字符就失配。
@@ -147,6 +149,98 @@ const TEMPLATES = [
 
 const AUTO_OPS = new Set(['draw', 'discard', 'rest', 'wakeup', 'trash']);
 
+/* ── LLM 批量标注通道（导出 / 导入）────────────────────────────────────────
+   为什么需要它：实测未解析的特殊能力有 **9749 条 / 6760 种不同长文本**（平均 1.44 条/文本），
+   模板与人工逐条都不可行。可行路径是让 LLM 读日文效果文本、产出结构化 JSON。
+   本工具的职责是**把这件事变成可校验的流水线**，而不是直接相信 LLM：
+
+     ① `--export N` 把「还没解析出的唯一文本」按 N 条一批导出到 data/annotation_batches/，
+        每项带 text / count / sampleCids，方便 LLM 逐条产出 effects。
+     ② `--import <file>` 校验 LLM 的产出（schema、op 白名单、数量范围），
+        合格才写入 data/ability_annotations_llm.json，状态一律 **llm_candidate**。
+     ③ **llm_candidate 不执行**：引擎只认 verified。LLM 的产出必须经人工抽查后，
+        由人把该文本写进 review 表升为 verified —— 这就是「不猜」纪律的闸门。 */
+
+// 导出待标注的文本批次（只导「解析不出且不在审核表里」的唯一文本）
+function exportBatches(batchSize) {
+  const abilities = extractAbilitiesFromPhp();
+  const review = loadReview();
+  const seen = new Map();       // raw_text -> { count, cids[] }
+  for (const item of abilities) {
+    if (review.has(textHash(item.raw_text))) continue;      // 已审过的不再导
+    const ast = item.ast || {};
+    const t = String(ast.type || 'unknown');
+    const auto = (t !== 'unknown' && t !== 'choice' && !(ast.unparsed && ast.unparsed.length));
+    if (auto) continue;                                      // 已能解析的不需要标注
+    const cur = seen.get(item.raw_text) || { count: 0, cids: [] };
+    cur.count++;
+    if (cur.cids.length < 3) cur.cids.push(`${item.cid}#${item.ability_index}`);
+    seen.set(item.raw_text, cur);
+  }
+  const texts = [...seen.entries()].sort((a, b) => b[1].count - a[1].count);
+  fs.mkdirSync(BATCH_DIR, { recursive: true });
+  let n = 0, total = 0;
+  for (let i = 0; i < texts.length; i += batchSize) {
+    const slice = texts.slice(i, i + batchSize);
+    const out = {
+      $schema_version: '1.0',
+      $hint: '请为每条 text 产出 effects 数组（op 只能是 draw/discard/rest/wakeup/trash）。'
+        + '无法确定时填 op:"noop" 并在 note 说明原因——宁可不结算，也不要猜。',
+      items: slice.map(([text, meta]) => ({
+        hash: textHash(text), text, count: meta.count, sampleCids: meta.cids
+      }))
+    };
+    const f = path.join(BATCH_DIR, `batch_${String(n).padStart(3, '0')}.json`);
+    fs.writeFileSync(f, JSON.stringify(out, null, 2) + '\n', 'utf8');
+    total += slice.length;
+    n++;
+  }
+  console.log(`已导出 ${n} 个批次、共 ${total} 种唯一文本 → ${BATCH_DIR}`);
+  console.log(`（覆盖未解析条目 ${texts.reduce((s, x) => s + x[1].count, 0)} 条）`);
+  return total;
+}
+
+// 导入 LLM 产出：严格校验，合格才落盘，状态一律 llm_candidate（不执行）
+function importBatch(file) {
+  if (!fs.existsSync(file)) { console.error(`找不到文件：${file}`); process.exitCode = 1; return; }
+  let raw = null;
+  try { raw = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {
+    console.error(`不是合法 JSON：${file}`); process.exitCode = 1; return;
+  }
+  const items = Array.isArray(raw) ? raw : (raw.items || []);
+  const db = fs.existsSync(LLM_FILE)
+    ? JSON.parse(fs.readFileSync(LLM_FILE, 'utf8'))
+    : { $schema_version: '1.0', items: {} };
+
+  let ok = 0, skipped = 0;
+  const problems = [];
+  for (const it of items) {
+    const text = String(it.text ?? '');
+    const hash = String(it.hash ?? '') || textHash(text);
+    const eff = Array.isArray(it.effects) ? it.effects : null;
+    if (!text || !eff || !eff.length) { skipped++; problems.push(`${hash}: 缺 text/effects`); continue; }
+    // 只接受引擎真能执行的动作；noop 允许（表示「我判不出/不该自动」）
+    const bad = eff.filter(e => !e || (!AUTO_OPS.has(String(e.op)) && String(e.op) !== 'noop'));
+    if (bad.length) { skipped++; problems.push(`${hash}: 非法 op ${bad.map(b => b.op).join(',')}`); continue; }
+    // 数量护栏：n 必须在 1..10（与 EFFECT_BATCH_MAX 一致），越界说明模型看错了
+    const badN = eff.filter(e => e.op !== 'noop' && (e.n != null && (!Number.isInteger(e.n) || e.n < 1 || e.n > 10)));
+    if (badN.length) { skipped++; problems.push(`${hash}: n 越界`); continue; }
+    const resolvable = eff.every(e => String(e.op) !== 'noop');
+    db.items[hash] = {
+      text, effects: eff, status: 'llm_candidate', auto_resolvable: resolvable,
+      source: 'llm', note: String(it.note ?? ''), imported_at: new Date().toISOString().slice(0, 10)
+    };
+    ok++;
+  }
+  fs.writeFileSync(LLM_FILE, JSON.stringify(db, null, 2) + '\n', 'utf8');
+  console.log(`导入完成：接受 ${ok} 条 · 跳过 ${skipped} 条 → ${LLM_FILE}`);
+  console.log('⚠️ 状态为 llm_candidate，**不会执行**。抽查后把文本写进 review 表升为 verified 才生效。');
+  if (problems.length) {
+    console.log(`校验问题（前 8 条）：`);
+    problems.slice(0, 8).forEach(p => console.log('  - ' + p));
+  }
+}
+
 function classifyAbility(item) {
   const base = {
     cid: item.cid,
@@ -243,8 +337,35 @@ function main() {
   const args = process.argv.slice(2);
   const existing = loadExisting();
 
+  if (args.includes('--help') || args.includes('-h')) {
+    console.log(`用法：
+  node tools/annotate_effects.js                 生成/刷新 data/ability_annotations.json
+  node tools/annotate_effects.js --stats         只看统计，不重新生成
+  node tools/annotate_effects.js --export [N]    导出「未解析且未审」的唯一文本，每批 N 条（默认 40）
+  node tools/annotate_effects.js --import <file> 导入 LLM 产出（严格校验，状态 llm_candidate，不执行）
+
+纪律：引擎只认 status==='verified'。candidate / llm_candidate 一律不执行。`);
+    return;
+  }
+
   if (args.includes('--stats')) {
     printStats(existing);
+    return;
+  }
+
+  const impIdx = args.indexOf('--import');
+  if (impIdx >= 0) {
+    const f = args[impIdx + 1];
+    if (!f) { console.error('--import 需要一个文件参数'); process.exitCode = 1; return; }
+    importBatch(path.isAbsolute(f) ? f : path.join(ROOT, f));
+    return;
+  }
+
+  if (args.includes('--export')) {
+    const ei = args.indexOf('--export');
+    const nArg = args[ei + 1];
+    const size = (nArg && /^\d+$/.test(nArg)) ? Math.max(1, Number(nArg)) : 40;
+    exportBatches(size);
     return;
   }
 
