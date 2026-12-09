@@ -1,0 +1,172 @@
+# docs/39 — 运行时三桶（起动／誘発／常時）效果实现拆分计划
+
+> 状态：**计划草案，未执行、未派单、未改产品代码**（2026-12-09）。
+> 上游：`docs/38` 判定「特殊能力全自动不做」；Master 2026-12-09 追问后收敛为
+> 「先用 LO 分类打标 → 再按运行时三桶设计框架」。本文件是该收敛后的拆分实现计划。
+
+---
+
+## 0. 一句话
+
+运行时只保留 **三桶调度**：`activation`（起动）／`trigger`（誘発）／`continuous`（常時）。
+原规则分型、时代、処理種別、timing、modifier **全部作为元数据保留**，不压扁进三桶。
+自动结算仍只做「零选择、零延后时点、单卡定死」的子集，其余维持提示原文（AGENTS §0）。
+
+---
+
+## 1. 现状基线（动手前复核，别用旧数字）
+
+| 项 | 当前基线 |
+|---|---|
+| engine_check | 57 |
+| ui_flow_check | 164 |
+| e2e_check | 316 |
+| ast_check（已进 verify） | 485 |
+| docs_claims_check | 21 |
+| store_json_check / store_parity_check | 37 / 19 |
+| `node --check` js | 22 |
+
+已知可复用资产：
+
+- `tools/annotate_effects.js`：已有 `trigger / effects[].op / target.selection` 结构、sha256 指纹、
+  `expect` 比对、`llm_candidate` 不执行闸门、`status=verified && auto_resolvable===true` 才执行。
+- `server/rules/ast.php`：自动类型白名单在 **3 处**（行 542 / 689 / 745），当前 `draw/discard/rest/wakeup/trash/seq`。
+- `server/rules/effects.php:37`：`EFFECT_AUTO_TYPES = ['draw','discard','rest','wakeup','trash']`；
+  `effectStep()` 在 122 行。
+- `server/api.php`：誘発引擎已实现 `triggerRegister`（1270）+ 时机
+  `enter / leave / down / battle_end / decl_fail`，并已有
+  `triggerCanAutoStep`（1441）/ `triggerExecStep`（1467）。
+- chain 五 op（docs/28/31）与战斗状态机（docs/34）已在，起动桶无需重建调度器。
+
+---
+
+## 2. 数据契约（T0 冻结）
+
+```js
+{
+  runtime_kind: 'activation' | 'trigger' | 'continuous', // 唯一调度依据
+  card_type:    'CH' | 'EV' | 'IT' | 'AR',               // 卡号前缀推断（docs/09），服务端无卡池表
+  era:          'old' | 'lo' | 'ambiguous',
+  src_type:     '使用型|常時型|宣言型|誘発型|特殊型|コスト型', // 原分型，保留
+  process:      'sustained' | 'instant' | 'ambiguous',  // 仅 old 需要
+  timing:       'enter|leave|down|battle_end|decl_fail|turn_start|…', // trigger 必填
+  modifiers:    ['cost_override','timing_expand','resolve_trigger',…], // 特殊型/コスト型落这里
+  status:       'candidate|llm_candidate|verified|manual_only',
+  auto_resolvable: boolean
+}
+```
+
+映射规则：
+
+| 运行时桶 | 纳入 | 不纳入 |
+|---|---|---|
+| `activation` | LO 宣言型／コスト型；旧 使用型；`サプライズ`（modifier） | 需玩家选目标的效果 |
+| `trigger` | LO 誘発型；旧 常時型中的瞬間的処理（タックス／ボーナス／ペナルティ／デッキ・ボーナス） | 需玩家支付代价的分支（タックス只提示、不代付） |
+| `continuous` | LO 常時型；旧 常時型中的持続的処理；アイテム；能力修正 | 一次性 op（写成 op 即错，必须是派生重算） |
+
+铁律：
+
+1. `特殊型`／`コスト型` **不开第 4 桶**，降为 `modifier` 挂在上述桶上。
+2. 共用执行层（`effectStep`），**分开调度**（chain vs trigger queue vs 派生重算）。
+3. 只有 `verified && auto_resolvable` 能进执行；`candidate`／`llm_candidate` 永不执行。
+4. 引擎只认 `runtime_kind`；`src_type/process/timing/modifiers` 只给审核与诊断用。
+
+### 2.1 卡种 EV / IT / AR 的处理（卡种 ≠ 效果型）
+
+**结论：不是新增桶，也不是一律归常时。一张 IT/AR 卡同时贡献「起动动作 + 常时效果」两条记录。**
+
+| 卡种 | 使用／配置动作 | 效果本体 | 落桶 |
+|---|---|---|---|
+| **EV**（イベント） | 使用宣言，付使用代償，进 chain 解决 | 规则 37:249：**イベントカードの効果は使用型効果**，解决后立即离场 | 只有 `activation` |
+| **IT**（アイテム） | 装備宣言（需目标角色 + 使用代償 + 予約，规则 37:901-919） | 规则 37:255：**アイテムカードの効果は常時型効果**，装备期间持续 | 动作 `activation` + 效果 `continuous` |
+| **AR**（エリア） | 配置宣言（有使用代償，FAQ 1836），配置在 field 上 | 常時型：配置期间作用于所在 field | 动作 `activation` + 效果 `continuous` |
+| **CH** | 基本能力／特殊能力按 §2 三桶 | — | 按 §2 |
+
+铁律补充：
+
+5. **卡种只决定「动作层」，不决定「效果层」**。不能写「EV=起动 / IT=常时」这种一对一映射。
+6. EV 的 `空想具現化` 类由效果代为使用：**无使用宣言、不开放对应窗口**（FAQ 1567-1575）→ `modifiers:['no_declaration']`，仍属 `activation`，不是 `trigger`。
+7. IT 的 `continuous` 必须绑定宿主实例 `host`；宿主离场 → 道具被破弃（docs/09:42）。AR 的 `continuous` 绑定 field；**移动エリア不算重新配置**，配置时效果不重触发（FAQ 6086）。
+8. `card_type` 由卡号前缀推断（docs/09:18：CH→char／AR→area／IT→item／EV→other），**不查服务端卡池表**。
+
+文本特征普查（`data/effects_survey.json:_meta.by_type`，**非 ast.php 解析命中率**）：
+EV 437/871 auto（50.17%）· IT 79/298（26.51%）· AR 23/191（12.04%）· CH 391/8368（4.67%）。
+EV 是零选择自动化的最高产卡种，但自动结算前仍须 `verified` 闸门；不因卡种放宽「不猜」。
+
+对任务拆分的影响：
+
+- T1：`card_type` 作为生成字段写入标注，`IT/AR` 一条卡产出两条标注（动作 + 效果）。
+- T4：`activation` 入口需支持 `EV/IT/AR` 三种 source；IT 装備／AR 配置若现有 `declare/move` op 不能表达，作为 T4 子项补齐，**不得替玩家指定目标角色或 field**。
+- T5：新增 `RK-12` EV 无宣言分支、`RK-13` IT 宿主离场失效、`RK-14` AR 移动不重触发。
+
+---
+
+## 3. 阶段拆分
+
+| 阶段 | 内容 | 文件域 | 主责 / 通道 | 出口守门 |
+|---|---|---|---|---|
+| **T0 冻结契约** | 确认三桶命名与 §2 schema；写进 AGENTS §0 一句话；更新 docs/38 状态 | docs / AGENTS | Master 裁决 + 主控 | 三项裁决落定（见 §6） |
+| **T1 打标工具扩展** | `annotate_effects.js` 产出 `runtime_kind/era/src_type/process/timing/modifiers`；全量 12044 条重跑；所有新条目默认 `candidate` | E：`tools/annotate_effects.js`、`data/ability_annotations.json`（生成） | 子代理 DEEPSEEK4.1flash | `--stats` 输出三桶分布；`verified` 条目新字段无空值；`docs_claims_check` 加数字锁 |
+| **T2 抽样复核** | 每桶抽 10–20 条人工复核；タックス／ペナルティ／デッキ・ボーナス／サイドアタック 必查；`verified` 才落 review 表 | E：review json | 子代理 + 审核代理 | 准确率 ≥ 95%，否则回 T0 改分类表 |
+| **T3 分布决策** | 按实测标签分布决定 go/no-go：零选择语义类别数 N ≤ ~30 才值得实现；否则停在「只打标、不自动」 | docs/39 | Master 裁决 | 先实测再报数字，不预先承诺覆盖率 |
+| **T4 执行层** | ① AST 与 `effects.php` 双侧同批扩零选择 step；② 起动继续走 chain；③ 誘発扩 `triggerCanAutoStep/ExecStep`；④ 新增 `continuous` 派生重算骨架（同源不叠加／离场消失／行动済み仍生效） | A：`server/rules/ast.php`、`effects.php`、`api.php` | 主控 | `node --check` 22；ast_check 485+新增；engine 57+新增 |
+| **T5 接入与测试** | UI 日志按桶区分；不新增「替玩家选牌」按钮；タックス保持手动支付提示；新增 e2e `RK-*` 组 | A+B+D：`web/app.js`、`tools/e2e_check.js`、`ui_flow_check.js` | 主控 | 清房间后全量 verify 绿；ui_flow/e2e **不并行** |
+| **T6 审核收口** | Step-5-Preview 挑错打回 → 修复 → 复审 → docs 同步 → git 提交 | 全员 | 审核代理 + 主控 | 数字带口径；docs/38 结论按实测改写 |
+
+T4 内部顺序（避免静默跳过）：
+
+```
+ast.php 3 处白名单  ─┐
+effects.php EFFECT_AUTO_TYPES + effectStep ─┼─ 同批提交，缺一侧即死分支
+triggerCanAutoStep / triggerExecStep 镜像同一白名单 ─┘
+continuous = 派生重算，不进 applyOps switch
+```
+
+---
+
+## 4. 分工与通道
+
+| 角色 | 任务 | 通道 |
+|---|---|---|
+| Master | T0 裁决、T3 go/no-go | — |
+| E 域子代理 | T1 工具+数据、T2 生成复核样本 | DEEPSEEK4.1flash |
+| 审核代理 | T2 抽样复核、T6 挑错复审 | Step-5-Preview |
+| A 域主控 | T4 服务端执行层、T5 服务端接入 | 主控 |
+| B 域主控 | T5 UI 日志文案 | 主控 |
+| D 域主控 | T5 测试断言 | 主控 |
+| 主控 | docs/38→39 同步、git 提交 | 主控 |
+
+通道现实：`dsh agy` 额度耗尽（167h 恢复）不可用；`gemini-web` 仅适合小材料复核
+（读+发 token 成本高于自己做），不用于整仓库审计。
+
+---
+
+## 5. 风险与守门
+
+1. **文档漂移**：`docs/34` 曾写 `phase`（实际 `ph`）、虚构 `battleEnd` op；动手前 grep 源码，不信「冻结契约」字样。
+2. **`applyOps` switch 无 default**：未知 op 静默跳过。前端 op 名 ⊆ 服务端 case 集合，由 `e2e OPS-01` 守门。
+3. **タックス陷阱**：归 `trigger`，但规则要求玩家宣言支付代价 → 自动结算只能提示，不能替付（违反「不猜」）。
+4. **サイドアタック冲突**：docs/36:128 说常時型，docs/37:1232 原文说使用型 → 标 `ambiguous`，不自动。
+5. **常時不是事件**：离场消失、同源不叠加（docs/37:1113-1115）、已行动仍生效（docs/07:7608）；写成一次性 op 全错。
+6. **自触发环**：常時型的瞬間的処理处理中，因自身产生的新诱发机会不再处理（docs/07:7123-7127）。
+7. **测试污染**：跑全量前 `php tools/clean_rooms.php --hours=0.01`；ui_flow 与 e2e 串行。
+8. **付费口径**：按每张卡 `a` 属性数组逐点计，`EX` 不参与（`costMatchError()`）。
+
+---
+
+## 6. 待 Master 裁决（否则 T0 不启动）
+
+1. 三桶命名与元数据 schema 是否冻结为 `activation / trigger / continuous`？
+2. 打标范围：仅当前 9728 张（12044 条标注），还是把 `docs/07` 2226 条 FAQ 也纳入打标？
+   **建议**：FAQ 只作语义依据，不进全量打标。
+3. 本轮 `continuous` 是做「派生重算骨架 + 白名单零选择用例」，还是只打标不实现？
+   **建议**：做骨架，否则三桶框架少一桶、后续接不上。
+
+---
+
+## 7. 出口定义
+
+- 打标阶段出口：三桶覆盖率 + 未知率 + 抽样准确率实测数字（不预设承诺值）。
+- 实现阶段出口：全套 verify 绿，数字写进 docs，且 `docs/38` 的「不做」按实测改写为
+  「只做零选择三桶子集」或维持不做。
+- 任一阶段未达出口 → 停在该阶段，不往下派单。
