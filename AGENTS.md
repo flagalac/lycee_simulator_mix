@@ -48,6 +48,9 @@ php -S 127.0.0.1:8642 server/router.php      # 入口 http://127.0.0.1:8642/web/
 node tools/engine_check.js      # 57 条（P-01~P-12 位置记法 · 契约 v4 / V-07a~c 同名与换装同名），纯 Node，零浏览器零服务器
 node tools/ui_flow_check.js     # 162 条，需要 8642 在跑（S-U07/U08 同名登场拦截；S-U09 墓地单击直达；L-U55 事件卡二选一=手动模式；A-U01~A-U09 自动结算开关/窗口/declare 拖拽/付费手势/链卡隔离旧菜单；B-U01~B-U04 格位 declare/多张 declare/needsCost 付费提示；C-U01~C-U03 站位限制公开接口/AF 拦截/DF 放行；BE-01 战斗 UI 状态条与防御者入口；SB-01 シールド区数量角标；H-11 マリガン按钮出现/消失）
 node tools/e2e_check.js         # 302 条，需要 8642 在跑（自建自清测试房间；N-01 起始手牌 7 张；CH-01~CH-12 chain 五 op 全流程；X-08/X-09 响应序列化永不空 body；Y-01~Y-08 respond 类型限制/paid 校验/同批挂载/ast 接入；Z-01~Z-05 服务端权威站位校验；P-01~P-05 费用属性匹配；K-01~K-09 能力对应无卡支路 + 对局状态条件；W2-01~W2-04 胜负判定 + 除外区不可回收；W3-01~W3-03 dmg 字段 + 卡实例不携带数值/盖伏不泄露 + 可对战角色卡 AP/DP/SP 完备；S2-01~S2-02 シールド区 + 战斗伤害代受 + ダウン标记；S3-01~S3-03 战斗状态机（攻击/防御/表态/结算）；S4-01~S4-03 战斗中宣言与 chain 嵌套；AB-01 基本能力按 ○効果型 分类分发；RV-01 予約六类判定；TR-01~TR-06 诱発引擎 8 种能力/5 类时机/两阶段/undo/隐藏/降级；RC-01 回復到牌库最底；MU-01~MU-04 マリガン引き直し；JT-01~JT-04 登場ターン制限；FG-01~03 完整对局冒烟；DAT-01~03 卡池数据完整性）
+node tools/store_json_check.php # 37 条，**不依赖 MySQL**：JsonFileStore 的往返契约 + 并发抢注（TOCTOU）
+                                #   ⚠️ tools/store_conformance.php 是「文件 ⇄ MySQL 对撞」，没有 MySQL 会 exit 2；
+                                #   而 JsonFileStore 才是**默认生产后端**，所以它需要这份独立覆盖。已挂进 collab verify
 node tools/ast_check.js         # 485 条，纯 Node + php CLI，零服务器（AST v1 定档与守门断言，docs/29；含 AST v2 结构切分/trigger/数量句式；暂不进 collab verify）
 ```
 
@@ -96,6 +99,15 @@ node tools/ast_check.js         # 485 条，纯 Node + php CLI，零服务器（
   ⚠️ 测试侧：`e2e` 的 `op()` 与 `ui_flow` 的 `boot()` 会给「move→field」自动注入
   `testNoTurnLimit:1`（测试专用旁路，同 `noshuffle`），否则十几条「摆上去再测战斗/[T]」的用例全红。
   真实规则由 `JT-01~04` 用 `testNoTurnLimit:0` 显式钉住。
+- 🚨 **Windows 下拼路径必须用 `DIRECTORY_SEPARATOR`，别用 `'/'`**：
+  `sys_get_temp_dir()` 返回反斜杠路径，再拼 `'/xxx'` 就变成 `C:\...\Temp/xxx` ——
+  **子进程 `php` 会直接报「The filename, directory name, or volume label syntax is incorrect.」**
+  （在 `tools/store_json_check.php` 里实际踩到，白查半天，因为报错信息完全没提路径格式）。
+- 🚨 **`proc_open` 在 Windows 用数组形式，别用字符串形式**：
+  字符串形式会经 `cmd.exe` 中转 —— 同一条命令在 PowerShell 里手跑 `exit=0`，
+  经 `proc_open` 却变成 `exit=1` 且 stdout/stderr **全空**，连错在哪都看不到。
+  数组形式（`[PHP_BINARY, __FILE__, ...]`）直接 CreateProcess，不受 shell 引号/分隔符影响。
+  另：读子进程时**务必把 stderr 也读出来**，否则失败就只能看到一串空字符串。
 - **`trigger` 是 `steps` 内节点，不是 `tier`**：`--csv` 按 `tier` 列筛 `trigger` 得 0 行属正常，查它必须看单卡 AST。
 
 ## 4. 文案铁律（v3.0.1 起，写给玩家的字符串）

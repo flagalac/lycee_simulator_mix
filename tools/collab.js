@@ -366,12 +366,31 @@ async function cmdVerify(opt) {
     else { console.log('  ✗ 失败\n    ' + tail); fails.push('engine_check'); }
   }
 
+  /* 存储层：JsonFileStore 是**默认生产后端**（MySQL 只是 Phase 2），
+     而 tools/store_conformance.php 是双后端对撞、没有 MySQL 会 exit 2 —— 等于生产后端零覆盖。
+     这个脚本补的正是「不依赖 MySQL 的往返契约 + 并发抢注」。
+     跑得很快（<1s），所以放进基础 verify，不用等 --full。 */
+  console.log('\n═══ 3. 存储层 (store_json_check.php，无 MySQL 依赖) ═══');
+  const sjc = path.join(ROOT, 'tools', 'store_json_check.php');
+  if (!fs.existsSync(sjc)) { console.log('  - 跳过（脚本不存在）'); }
+  else {
+    const r = spawnSync('php', [sjc], { encoding: 'utf8' });
+    const out = String(r.stdout || '').trim().split('\n');
+    const tail = out.slice(-2).join('\n    ');
+    if (r.status === 0) console.log('  ✓ 通过\n    ' + tail);
+    else {
+      console.log('  ✗ 失败\n    ' + tail);
+      if (r.stderr) console.log('    ' + String(r.stderr).trim().split('\n')[0]);
+      fails.push('store_json_check');
+    }
+  }
+
   if (!opt.full) {
-    console.log('\n═══ 3. UI / e2e ═══');
+    console.log('\n═══ 4. UI / e2e ═══');
     console.log('  - 跳过（加 --full 才跑，需要 8642 在运行）');
   } else {
     const up = await pingServer();
-    console.log('\n═══ 3. 服务器 ═══');
+    console.log('\n═══ 4. 服务器 ═══');
     if (!up) {
       console.log(`  ✗ 127.0.0.1:${PORT} 没有响应`);
       console.log('    先启动：php -S 127.0.0.1:8642 server/router.php');

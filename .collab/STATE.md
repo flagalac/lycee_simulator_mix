@@ -528,6 +528,33 @@ v3.1 / v3.2 续开发轮已交付并入库：`a7c678a` ~ `2368bc1` 共 9 笔 `[c
 - **下一步**：把 6900 种文本分包给 LLM 标注（约 173 批×40 条），导入后抽样核对再分批升 verified。
   这是 B 路线唯一能实质提升覆盖率的路径；需要 Master 决定是否投入这个规模。
 
+**2026-12-09 第 23 批：新建 `tools/store_json_check.php`（37 条）—— 补上默认生产后端零覆盖的空白**
+- **发现**：`tools/store_conformance.php` 是「JsonFileStore ⇄ MysqlStore **差分**对撞」，
+  没有 MySQL 直接 `exit 2`。而 **JsonFileStore 才是默认生产后端**（MySQL 只是 Phase 2）——
+  等于**默认后端在本机零可运行覆盖**。本机 3306 无监听，所以那 94 条一直跑不了。
+- **新建 `tools/store_json_check.php`（37 条，纯 PHP，零 MySQL）**：换角度做**往返属性测试**
+  （写入→读出→改动→再读出），不需要第二个后端来对撞。
+  - 用户：`createUser` id 形状 / 用户名统一小写 / 昵称与哈希往返 / 大小写不敏感查回 /
+    **重名抛 `USERNAME_TAKEN`** / **`.gitignore` 那条路径穿越防护**（`../../etc/passwd` → null）/ `updateUser` 只改指定字段
+  - 卡组：id 形状 / 往返 / `countUserDecks` / `listUserDecks` / `updateDeck` / `deleteDeck` /
+    `incrementCopyCount` 累加 / `listPublicDecks` 只含 public + 关键字命中与不命中
+  - 会话：token 形状 64 hex / `getSession` 往返 / 非法形状 → null / `deleteSession`
+  - **并发注册（TOCTOU）**：用 **6 个真实子进程**同时抢同一个用户名 → 断言**恰好 1 个成功**、
+    其余全报 `USERNAME_TAKEN`、索引指向的用户真实存在。这是对「先 file_exists 再写」那个
+    历史 bug 修复（`fopen($idx,'x')` 原子抢建）的**实测验证**。
+  - 磁盘卫生：跑完无 `.tmp` 残骸、所有 `.json` 都能解码（没有写了一半的）
+- **已挂进 `tools/collab.js verify`**（基础档，不用 `--full`，跑完 <1s）。
+- **⚠️ 中途踩了两个 Windows 坑，都已写进 AGENTS §3**：
+  1. **路径分隔符混用**：`sys_get_temp_dir()` 返回反斜杠，再拼 `'/xxx'` → 子进程 php 报
+     「The filename, directory name, or volume label syntax is incorrect.」（报错完全没提路径格式，白查）
+  2. **`proc_open` 字符串形式经 cmd.exe**：同一条命令 PowerShell 手跑 exit=0，
+     经 `proc_open` 变 exit=1 且 stdout/stderr 全空。改**数组形式**（直接 CreateProcess）才通。
+     顺带教训：读子进程**必须把 stderr 也读出来**，否则失败只能看到一串空字符串。
+- **另外我自己也犯了 AGENTS §5 第 1 条**：一开始把卡组字段写成 `uid`/`public`/`copies`，
+  实际是 `owner_uid`/`visibility`/`copy_count` → 8 条断言全红，还以为存储层有 bug。
+  已按源码改正。
+- **基线**：`store 37/37`、`e2e 302/302`、`ui_flow 162/162`、`ast_check 485/485`、`engine 57/57`、`node --check` 20/20。
+
 **2026-12-09 第 22 批：卡池数据完整性审计 —— 补上漏抓的 1 条站位点阵 + 3 条数据守门断言**
 - **审计范围**：属性名合法性 / 类型分布 / dmg 口径 / 点阵长度与字符集 / 点阵与卡池双向覆盖 / 空名空效果。
 - **结论：字段级问题 0 处**（9728 张卡，属性名全合法、CH 卡 dmg 全为数字、点阵字符集只有 `R`/`w`/`/` 且长度恒 7）。
@@ -817,7 +844,7 @@ engine 54 → 57 是 P-01~P-12 之后的增量；`ui_flow` 138 → 152 = `A-U01~
 ---
 
 <!--COLLAB-AUTOGEN-START-->
-**最后同步**：2026-12-09 06:05
+**最后同步**：2026-12-09 06:16
 
 ### 域锁
 
