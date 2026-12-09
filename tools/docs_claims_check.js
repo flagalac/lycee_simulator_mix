@@ -172,6 +172,24 @@ const CONTRACTS = [
       + '所以「新加了一个 DataStore 方法却忘了加对撞」会长期没人发现 —— '
       + '两个后端在那条方法上是否等价，就再也没人验过了',
   },
+  {
+    where: 'docs/29 §3',
+    label: 'AST 分级是四档（auto/costed/choice/unknown）',
+    run() {
+      const AST = fs.readFileSync(path.join(ROOT, 'server', 'rules', 'ast.php'), 'utf8');
+      const i = AST.indexOf('function ast_pool_stats');
+      if (i < 0) return { ok: false, detail: '找不到 ast_pool_stats' };
+      const seg = AST.slice(i, i + 700);
+      const m = seg.match(/\$out\s*=\s*\[([^\]]+)\]/);
+      if (!m) return { ok: false, detail: '找不到桶初始化' };
+      const buckets = [...m[1].matchAll(/'(\w+)'\s*=>/g)].map((x) => x[1]).filter((x) => x !== 'cards').sort();
+      const want = ['auto', 'choice', 'costed', 'unknown'];
+      return { ok: JSON.stringify(buckets) === JSON.stringify(want), detail: JSON.stringify(buckets) };
+    },
+    why: 'docs/29 §3 自称「效果分级的**唯一口径**」，原文却只写了三档（漏 costed）。'
+      + '漏掉它会让「非 auto 就是 choice/unknown」看起来成立，'
+      + '但 costed 的处置与 unknown 不同（costed+cost-declare 可执行 steps，unknown 永远不执行）',
+  },
 ];
 
 console.log('\n── 契约结构声明（docs/28 chain 等）──');
