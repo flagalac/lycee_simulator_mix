@@ -1604,6 +1604,77 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
        支援 CH-0404B  SP3 点阵 www/RRR → 可放 K（与 J 相邻，可作サポート主要素）
      无支援：攻 AP4 > 守 DP2 → 守方ダウン
      有支援：守 DP 2+3=5 ≥ 攻 AP4 → **守方不ダウン**（差异就在这一点） */
+  /* ---------- SEC. 信息隐藏的黑盒泄漏测试（原始文本搜索，比逐个字段断言强）----------
+     动机：B-08/B-10 那几条验的是「hand[i].c === null」，属于**按字段断言** ——
+     只要将来某处新增一个字段把卡号带出去（撤销快照 hist 就存着完整 zones！），
+     那些断言依然全绿。这里改成**把整个响应序列化成文本再搜卡号**：
+     只要卡号在响应的任何一个角落出现，就算泄漏，不管它挂在哪个字段下。 */
+  section('SEC · 信息隐藏：对手/观战视角的响应原文里不许出现你的手牌与牌库卡号');
+  {
+    // 两侧牌组**刻意不相交**：否则对手自己手里也有同名卡，会变成误报
+    const SEC_P1 = ['CH-0003', 'CH-0062', 'CH-0067', 'CH-4630', 'CH-4426B', 'CH-0404B',
+      'CH-0009', 'CH-0006', 'CH-1126', 'CH-4020'];
+    const SEC_P2 = ['CH-2041', 'CH-0736', 'CH-1600A', 'CH-2859A', 'CH-1532', 'CH-5395',
+      'CH-5224', 'CH-3814', 'CH-0004', 'CH-0005'];
+    const overlap = SEC_P1.filter(c => SEC_P2.includes(c));
+    chk('SEC-00', '前提：两侧牌组无交集（否则后面的「卡号不得出现」会误报）',
+      '交集 = 0',
+      '交集=' + JSON.stringify(overlap),
+      overlap.length === 0,
+      '测试自身的前提也要被钉住 —— 前提悄悄不成立时，后面的断言会变成永远通过的噪声');
+
+    const rmSec = await mkRoom('sec-leak', 'pw123');
+    const jSec = await srvPost('join', { player: 'P2sec', room: rmSec.room, pass: 'pw123' });
+    const RSEC = rmSec.room, S1 = rmSec.token, S2 = jSec.json.token;
+    await op(RSEC, S1, 'pw123', [{ op: 'init', open: 0, cards: SEC_P1, noshuffle: 1 }, { op: 'draw', n: 7 }]);
+    await op(RSEC, S2, 'pw123', [{ op: 'init', open: 0, cards: SEC_P2, noshuffle: 1 }, { op: 'draw', n: 7 }]);
+    // 制造一次撤销历史：hist 快照里存的是**完整 zones**（含手牌卡号），最典型的泄漏面
+    await op(RSEC, S1, 'pw123', [{ op: 'draw', n: 1 }]);
+
+    // ⚠️ act=state 的参数必须走 **query**（AGENTS §2 第 1 条），所以用 srvGetText 而不是 srvPostText
+    const asFoe = await srvGetText('state', { room: RSEC, token: S2, pass: 'pw123', rev: 0 });
+    // 观战视角（token 无效 → seat 's'）
+    const asSpec = await srvGetText('state', { room: RSEC, token: 'not-a-real-token', pass: 'pw123', rev: 0 });
+    const foeTxt = String(asFoe.txt || '');
+    const specTxt = String(asSpec.txt || '');
+
+    const hitIn = (txt) => SEC_P1.filter(c => txt.includes(c));
+    const foeHit = hitIn(foeTxt);
+    const specHit = hitIn(specTxt);
+
+    chk('SEC-01', '对手视角的响应原文里不含 P1 手牌/牌库的任何卡号',
+      'P1 的 10 张卡号一个都不出现在响应文本里',
+      `命中=${JSON.stringify(foeHit)}；响应长度=${foeTxt.length}`,
+      foeHit.length === 0,
+      '这是**原始文本**搜索：卡号挂在任何字段下（zones / hist / triggers / 日志 / 未来新增字段）都会被抓到');
+
+    chk('SEC-02', '观战视角的响应原文里不含 P1 的手牌/牌库卡号（观战看到的东西不许比对手多）',
+      'P1 的 10 张卡号一个都不出现',
+      `命中=${JSON.stringify(specHit)}`,
+      specHit.length === 0,
+      'sanitize 里 isPlayer 分支专门让观战一律按「不可见」处理；这条把那个分支钉死');
+
+    // 结构性检查：这几个键根本不出现（不只是值为 null）
+    const forbidden = ['"hist"', '"tokens"', '"pass"', '"_tok"', '"opSeq"', '"triggerState"', '"reserve"'];
+    const present = forbidden.filter(k => foeTxt.includes(k));
+    chk('SEC-03', '对手视角里连这些内部键名都不存在（不是置 null，是整个键不下发）',
+      'hist / tokens / pass / _tok / opSeq / triggerState / reserve 全都不出现',
+      `出现的键=${JSON.stringify(present)}`,
+      present.length === 0,
+      '「值为 null」和「键不存在」是两种强度：键存在时，将来一个手滑赋值就会漏；键不存在则漏不了');
+
+    // 明文凭证
+    const plainLeak = [];
+    if (foeTxt.includes(S1)) plainLeak.push('P1 token 明文');
+    if (foeTxt.includes(S2)) plainLeak.push('P2 token 明文');
+    if (foeTxt.includes('pw123')) plainLeak.push('房间密码明文');
+    chk('SEC-04', '对手视角里不含任何明文凭证（双方 token / 房间密码）',
+      '三个明文串都不出现',
+      `命中=${JSON.stringify(plainLeak)}`,
+      plainLeak.length === 0,
+      'token 是身份凭证：一旦下发给对手，就能代替对方操作');
+  }
+
   section('SP · サポート 数值修正影响战斗结果（同一组卡跑两遍作对照）');
   {
     const DECK_SP = ['CH-4426B', 'CH-4630', 'CH-0404B', 'CH-0062', 'CH-0067', 'CH-0009',
