@@ -1030,11 +1030,19 @@ function battleResolve(array &$r, array $b, callable $log): array {
     foreach (($r['zones'][$foe]['field'] ?? []) as $k => $c) if ((int)($c['i'] ?? 0) === $di) { $df = $c; $dk = $k; break; }
     if ($df === null) { $log('战斗中断：防御者已不在场上'); return $out; }
 
-    $aAp = cardStat(sstr($atk['c'] ?? ''), 'ap');
+    /* ⚠️ 这四个值必须走 `battleStat()` 而不是 `cardStat()`。
+       2026-12-09 实测发现：原来用的是 `cardStat()`（卡面原值），
+       于是 **サポート（支援）的数值修正对战斗结果零影响** ——
+       `supportApply()` 把修正写进 `$r['battle']['sp']`，而唯一会读它的 `battleStat()`
+       从来没被调用过（当时它还是「定义了没人用」的死函数）。
+       功能看起来有（UI 能宣言、日志会写「AP+N」），实际结算完全无视 —— 属于最难发现的一类错。
+       语义（docs/36 p15 / Master 裁决 D4）：支援把「主要素的 SP」加到目标的 AF→AP / DF→DP，
+       战斗结束随 battle 一起消失，所以叠加必须发生在结算这一刻。 */
+    $aAp = battleStat($r, $seat, $ai, $atk, 'ap');
     $aDmg = cardDmg(sstr($atk['c'] ?? ''));
-    $dAp = cardStat(sstr($df['c'] ?? ''), 'ap');
-    $dDp = cardStat(sstr($df['c'] ?? ''), 'dp');
-    $aDp = cardStat(sstr($atk['c'] ?? ''), 'dp');
+    $dAp = battleStat($r, $foe, $di, $df, 'ap');
+    $dDp = battleStat($r, $foe, $di, $df, 'dp');
+    $aDp = battleStat($r, $seat, $ai, $atk, 'dp');
 
     // 2-3. 先算牌库伤害（无防御者时也已处理；有防御者时**同样要打** —— 手顺 2/3 在 5 之前，
     //      1860 只是说「有防御者就跳到 5」，即**跳过** 2-4，所以有防御者时**不掉牌库**）。

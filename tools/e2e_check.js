@@ -1592,6 +1592,98 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   }
 
 
+  /* ---------- SP. サポート（支援）的数值修正必须真的影响战斗结果 ----------
+     2026-12-09 发现并修掉的真 bug：`supportApply()` 把修正写进 `$r['battle']['sp']`，
+     而唯一会读它的 `battleStat()` 从来没被调用过 —— `battleResolve()` 用的是 `cardStat()` 原值。
+     功能看起来完整（UI 能宣言、日志会写「AP+N」），实际结算完全无视修正。
+     这类错单看任何一条现有断言都不会红，必须**用同一组卡跑两遍**（有支援 / 无支援）才照得出来。
+
+     卡组选取（点阵已核对：7 字符 = G/H/I + '/' + J/K/L，所以 **J 是下标 4 不是 3**）：
+       攻方 CH-4426B  AP4 点阵 RRR/wRw → 可放 G
+       守方 CH-4630   DP2 点阵 RRR/RRR → 可放 J（与 G 同列）
+       支援 CH-0404B  SP3 点阵 www/RRR → 可放 K（与 J 相邻，可作サポート主要素）
+     无支援：攻 AP4 > 守 DP2 → 守方ダウン
+     有支援：守 DP 2+3=5 ≥ 攻 AP4 → **守方不ダウン**（差异就在这一点） */
+  section('SP · サポート 数值修正影响战斗结果（同一组卡跑两遍作对照）');
+  {
+    const DECK_SP = ['CH-4426B', 'CH-4630', 'CH-0404B', 'CH-0062', 'CH-0067', 'CH-0009',
+      'CH-0006', 'CH-1126', 'CH-4020', 'CH-2041', 'CH-0736', 'CH-1600A'];
+
+    /** 摆好一场「攻方在 G、守方在 J」的战斗。withSupport=true 时守方先宣言サポート。 */
+    const mkSP = async (withSupport) => {
+      const rm = await mkRoom('sp-support', '');
+      const jn = await srvPost('join', { player: 'P2sp', room: rm.room, pass: '' });
+      const t2 = jn.json.token;
+      await op(rm.room, rm.token, '', [{ op: 'init', open: 0, cards: DECK_SP, noshuffle: 1 }, { op: 'draw', n: 8 }]);
+      await op(rm.room, t2, '', [{ op: 'init', open: 0, cards: DECK_SP, noshuffle: 1 }, { op: 'draw', n: 8 }]);
+      await op(rm.room, rm.token, '', [{ op: 'janken', choice: 1 }]);
+      await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]);
+      let s = await state(rm.room, rm.token, '', 0);
+      const tp = s.turn.tp;
+      const myTok = (tp === '1' ? rm.token : t2);
+      const foeTok = (tp === '1' ? t2 : rm.token);
+      const mySeat = tp;
+      const foeSeat = (tp === '1' ? '2' : '1');
+      await op(rm.room, myTok, '', [{ op: 'phaseNext' }]);      // start → main
+
+      /* ⚠️ 手牌必须**用各自座位的 token** 去读：`state(room, P1 token)` 会把对手手牌的 `c`
+         脱敏成 null（服务端 sanitize），拿错 token 就会 find 到 null 然后 .i 崩掉。
+         实测踩到：先攻是 P2 时我拿 P1 的 token 读 P2 的手牌 → TypeError。 */
+      const mySt = await state(rm.room, myTok, '', 0);
+      const foeSt = await state(rm.room, foeTok, '', 0);
+      const atkCard = (mySt.zones[mySeat].hand || []).find(c => c.c === 'CH-4426B');
+      const defCard = (foeSt.zones[foeSeat].hand || []).find(c => c.c === 'CH-4630');
+      const supCard = (foeSt.zones[foeSeat].hand || []).find(c => c.c === 'CH-0404B');
+      await op(rm.room, myTok, '', [{ op: 'move', ids: [atkCard.i], zone: 'field', slot: 'G' }]);
+      await op(rm.room, foeTok, '', [{ op: 'move', ids: [defCard.i], zone: 'field', slot: 'J' }]);
+      await op(rm.room, foeTok, '', [{ op: 'move', ids: [supCard.i], zone: 'field', slot: 'K' }]);
+
+      await op(rm.room, myTok, '', [{ op: 'attack', ids: [atkCard.i] }]);
+      await op(rm.room, foeTok, '', [{ op: 'defend', ids: [defCard.i] }]);
+
+      let supWarn = [];
+      if (withSupport) {
+        const r = await op(rm.room, foeTok, '', [{ op: 'ability', name: 'サポーター', ids: [supCard.i, defCard.i] }]);
+        supWarn = ((r.secret || {}).warn || []).map(x => x.msg);
+      }
+      for (let k = 0; k < 4; k++) {
+        let sb = await state(rm.room, rm.token, '', 0);
+        if (!sb.battle) break;
+        const bt = sb.battle;
+        const btTok = (bt.pri === '1' ? rm.token : t2);
+        const o = bt.ph === 'result' ? { op: 'battleResolve' } : { op: 'battlePass' };
+        await op(rm.room, btTok, '', [o]);
+        if (bt.ph === 'result') break;
+      }
+      const fin = await state(rm.room, rm.token, '', 0);
+      const logs = (fin.log || []).map(l => l.m || '').join('\n');
+      const defStill = (fin.zones[foeSeat].field || []).some(c => c.i === defCard.i);
+      return { logs, defStill, supWarn };
+    };
+
+    // SP-01 对照组：不宣言支援 → 攻 AP4 > 守 DP2 → 守方ダウン被破坏
+    {
+      const a = await mkSP(false);
+      chk('SP-01', '对照组：不宣言サポート 时，攻 AP4 > 守 DP2 → 守方ダウン被破坏',
+        '日志含「守方ダウン」；该角色已不在守方场上',
+        '守方仍在场=' + a.defStill + '；日志含守方ダウン=' + /守方ダウン/.test(a.logs),
+        !a.defStill && /守方ダウン/.test(a.logs),
+        '这是对照组的基准：没有它，SP-02 的「不被破坏」可能只是战斗根本没打起来');
+    }
+
+    // SP-02 支援组：宣言サポート（主要素 SP3）→ 守方 DP 2+3=5 ≥ 攻 AP4 → 守方不ダウン
+    {
+      const b = await mkSP(true);
+      chk('SP-02', '宣言サポート 后：守方 DP 2+3=5 ≥ 攻 AP4 → **守方不被破坏**（修正真的生效）',
+        'サポート 没有被拒；日志含「未击穿守方 DP」；该角色仍在守方场上',
+        'サポート warn=' + JSON.stringify(b.supWarn) + '；守方仍在场=' + b.defStill
+        + '；日志含未击穿=' + /未击穿守方 DP/.test(b.logs),
+        b.supWarn.length === 0 && b.defStill && /未击穿守方 DP/.test(b.logs),
+        '这条是本次真 bug 的回归闸门：修之前 battleResolve 用卡面原值，'
+        + '支援写了修正却没人读，守方照样被破坏 —— 与 SP-01 结果完全一样');
+    }
+  }
+
   section('MU · マリガン 引き直し（真实 HTTP 双座位）');
   {
     const DECK_MU = ['CH-0003', 'CH-0062', 'CH-0067', 'CH-0009', 'CH-0006', 'CH-1126',
