@@ -342,6 +342,52 @@ function collectJs() {
   return out;
 }
 
+/* ── 文档与实数漂移检查 ──────────────────────────────────────────────
+   为什么需要：AGENTS §3 的「N 条」是手写的，而断言数会随开发变化。
+   这里把「AGENTS 里写的数字」和「脚本实际跑出来的数字」逐条比对。
+   不一致**直接算失败** —— 因为文档说错了比没写更危险：
+   后来的人会照着错的基线判断「绿了」，或者以为少了/多了断言是自己弄坏的。 */
+function agentsCount(script) {
+  const p = path.join(ROOT, 'AGENTS.md');
+  if (!fs.existsSync(p)) return null;
+  for (const line of fs.readFileSync(p, 'utf8').split(/\r?\n/)) {
+    if (line.indexOf('tools/' + script) < 0) continue;
+    const m = line.match(/#\s*(\d+)\s*条/);
+    if (m) return Number(m[1]);
+  }
+  return null;
+}
+/* 实际条数：各脚本输出格式不同，逐个给正则；抓不到返回 null（不误报） */
+function actualCount(kind, out) {
+  const s = String(out || '');
+  const pats = {
+    engine: /(\d+)\/(\d+) passed/,
+    store: /通过\s*(\d+)\s*\/\s*总数\s*(\d+)/,
+    ui_flow: /总计\s*(\d+)\s*条/,
+    e2e: /通过\s*(\d+)\/(\d+)/,
+    ast: /PASS\s*(\d+)\s*\/\s*FAIL\s*(\d+)/,
+  };
+  const re = pats[kind];
+  if (!re) return null;
+  const m = s.match(re);
+  if (!m) return null;
+  if (m.length >= 3) {
+    if (kind === 'ast') return Number(m[1]) + Number(m[2]);   // ast 输出是 pass/fail
+    return Number(m[2]);                                       // 其余是 pass/total
+  }
+  return Number(m[1]);
+}
+function checkBaseline(kind, script, out, fails) {
+  const want = agentsCount(script);
+  const got = actualCount(kind, out);
+  if (want === null || got === null) return true;
+  if (want === got) { console.log(`    · 基线与 AGENTS 一致（${got} 条）`); return true; }
+  console.log(`    ✗ 基线与 AGENTS **不一致**：AGENTS 写 ${want} 条，实际 ${got} 条`);
+  console.log('      改完断言记得同步 AGENTS §3 与 .collab/STATE.md');
+  fails.push('基线漂移:' + script);
+  return false;
+}
+
 async function cmdVerify(opt) {
   const t0 = Date.now();
   const fails = [];
@@ -355,6 +401,22 @@ async function cmdVerify(opt) {
   }
   console.log(bad ? `  ✗ ${bad}/${files.length} 个文件语法错误` : `  ✓ ${files.length} 个 js 全部通过`);
   if (bad) fails.push('语法检查');
+  /* js 文件数也要与 AGENTS 对齐：新增一个 tools/*.js 就会让「全 20 个 js」变错。
+     实测踩到过：本轮加了 tools/annotate_effects.js，实际 21 个，文档仍写 20。 */
+  {
+    const p = path.join(ROOT, 'AGENTS.md');
+    let want = null;
+    if (fs.existsSync(p)) {
+      const m = fs.readFileSync(p, 'utf8').match(/全\s*\*\*(\d+)\*\*\s*个 js/);
+      if (m) want = Number(m[1]);
+    }
+    if (want === null) console.log('    · 未能从 AGENTS 读到 js 文件数基线（跳过比对）');
+    else if (want === files.length) console.log(`    · js 文件数与 AGENTS 一致（${files.length} 个）`);
+    else {
+      console.log(`    ✗ js 文件数与 AGENTS **不一致**：AGENTS 写 ${want} 个，实际 ${files.length} 个`);
+      fails.push('基线漂移:js 文件数');
+    }
+  }
 
   console.log('\n═══ 2. 规则引擎 (engine_check.js) ═══');
   const eng = path.join(ROOT, 'tools', 'engine_check.js');
@@ -362,7 +424,7 @@ async function cmdVerify(opt) {
   else {
     const r = runNode(eng);
     const tail = r.out.trim().split('\n').slice(-3).join('\n    ');
-    if (r.code === 0) console.log('  ✓ 通过\n    ' + tail);
+    if (r.code === 0) { console.log('  ✓ 通过\n    ' + tail); checkBaseline('engine', 'engine_check.js', r.out, fails); }
     else { console.log('  ✗ 失败\n    ' + tail); fails.push('engine_check'); }
   }
 
@@ -377,20 +439,35 @@ async function cmdVerify(opt) {
     const r = spawnSync('php', [sjc], { encoding: 'utf8' });
     const out = String(r.stdout || '').trim().split('\n');
     const tail = out.slice(-2).join('\n    ');
-    if (r.status === 0) console.log('  ✓ 通过\n    ' + tail);
-    else {
+    if (r.status === 0) {
+      console.log('  ✓ 通过\n    ' + tail);
+      checkBaseline('store', 'store_json_check.php', String(r.stdout || ''), fails);
+    } else {
       console.log('  ✗ 失败\n    ' + tail);
       if (r.stderr) console.log('    ' + String(r.stderr).trim().split('\n')[0]);
       fails.push('store_json_check');
     }
   }
 
+  /* AST 解析器：纯 Node + php CLI，零服务器依赖。
+     旧版把它排除在 verify 外是因为 workspace-write 沙箱下 spawnSync php 会 EPERM 假红；
+     权限放开后它已能真实执行（实测 485/485）。放进来才能让 AGENTS 的基线数字也被校验。 */
+  console.log('\n═══ 4. AST 解析器 (ast_check.js) ═══');
+  const astp = path.join(ROOT, 'tools', 'ast_check.js');
+  if (!fs.existsSync(astp)) { console.log('  - 跳过（脚本不存在）'); }
+  else {
+    const r = runNode(astp, [], 300000);
+    const tail = r.out.trim().split('\n').slice(-2).join('\n    ');
+    if (r.code === 0) { console.log('  ✓ 通过\n    ' + tail); checkBaseline('ast', 'ast_check.js', r.out, fails); }
+    else { console.log('  ✗ 失败\n    ' + tail); fails.push('ast_check'); }
+  }
+
   if (!opt.full) {
-    console.log('\n═══ 4. UI / e2e ═══');
+    console.log('\n═══ 5. UI / e2e ═══');
     console.log('  - 跳过（加 --full 才跑，需要 8642 在运行）');
   } else {
     const up = await pingServer();
-    console.log('\n═══ 4. 服务器 ═══');
+    console.log('\n═══ 5. 服务器 ═══');
     if (!up) {
       console.log(`  ✗ 127.0.0.1:${PORT} 没有响应`);
       console.log('    先启动：php -S 127.0.0.1:8642 server/router.php');
@@ -398,12 +475,12 @@ async function cmdVerify(opt) {
     } else {
       console.log(`  ✓ 127.0.0.1:${PORT} 在跑`);
       for (const [label, file] of [['ui_flow', 'ui_flow_check.js'], ['e2e', 'e2e_check.js']]) {
-        console.log(`\n═══ 4. ${label} ═══`);
+        console.log(`\n═══ 5. ${label} ═══`);
         const p = path.join(ROOT, 'tools', file);
         if (!fs.existsSync(p)) { console.log('  - 跳过（脚本不存在）'); continue; }
         const r = runNode(p, [], 600000);
         const tail = r.out.trim().split('\n').slice(-4).join('\n    ');
-        if (r.code === 0) console.log('  ✓ 通过\n    ' + tail);
+        if (r.code === 0) { console.log('  ✓ 通过\n    ' + tail); checkBaseline(label, file, r.out, fails); }
         else { console.log('  ✗ 失败\n    ' + tail); fails.push(label); }
       }
     }

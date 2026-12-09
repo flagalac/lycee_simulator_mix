@@ -51,10 +51,10 @@ node tools/e2e_check.js         # 302 条，需要 8642 在跑（自建自清测
 node tools/store_json_check.php # 37 条，**不依赖 MySQL**：JsonFileStore 的往返契约 + 并发抢注（TOCTOU）
                                 #   ⚠️ tools/store_conformance.php 是「文件 ⇄ MySQL 对撞」，没有 MySQL 会 exit 2；
                                 #   而 JsonFileStore 才是**默认生产后端**，所以它需要这份独立覆盖。已挂进 collab verify
-node tools/ast_check.js         # 485 条，纯 Node + php CLI，零服务器（AST v1 定档与守门断言，docs/29；含 AST v2 结构切分/trigger/数量句式；暂不进 collab verify）
+node tools/ast_check.js         # 485 条，纯 Node + php CLI，零服务器（AST v1 定档与守门断言，docs/29；含 AST v2 结构切分/trigger/数量句式；**已进 collab verify**）
 ```
 
-- 语法基线：`node --check` 全 **20** 个 js
+- 语法基线：`node --check` 全 **21** 个 js
 - 三个脚本全部依赖 `node --check` 全通过的 js
 - 🚨 **测试残留房间会污染房间列表，必须先清理**（2026-12-09 实证，最坑的一条）：
   `server/rooms/` 累积到 **525 个**后，`ui_flow` 的 H 段（建房/加入）会**按列表找错房间** ——
@@ -83,7 +83,10 @@ node tools/ast_check.js         # 485 条，纯 Node + php CLI，零服务器（
   `open:N` 取前 N 张 → 手牌内容完全确定。**凡是「必须确定某张卡在手」的用例都该用它**，
   不要靠概率或「抽到有为止」的循环。生产调用方不传此参数，行为不变。
 - `store_conformance.php` 94 条需本机 MySQL（`127.0.0.1:3306` / root / 空密码 / 库 `lycee_test`），**只有动 `server/store*` 才跑**
-- 断言数有变动 = 必须同步更新本节 + `.collab/STATE.md`
+- 断言数有变动 = 必须同步更新本节 + `.collab/STATE.md`。
+  **现在这条已被自动校验**：`collab verify` 会把本节写的「N 条」与实际跑出的条数逐条比对，
+  不一致直接判验收失败（`基线漂移:xxx`）。js 文件数（「全 N 个 js」）同理。
+  为什么算失败而不是警告：**文档写错了比没写更危险** —— 后来的人会照着错的基线判断「绿了」。
 - jsdom 30 需 **Node ≥20.19**：本机 PATH 的 v16 会报「找不到 jsdom」。全量验收须用 Node ≥20 的可执行文件直接跑 `tools/collab.js verify --full`（子进程继承 `process.execPath`）；`npm i` 后 `require('jsdom')` 从项目根解析，`LYCEE_JSDOM` 仍可覆盖。
 - 🚨 **`ui_flow` 与 `e2e` 绝不能并行跑**：两者共用 8642，并发会互相清房间 → 双双假红（实测 `ui_flow` 156/159 而单跑 159/159）。串行跑，别据此判断产品坏了。
 - ✅ **全量验收现在可以直接跑 `node tools/collab.js verify --full`**：2026-12-08 权限放开为 `danger-full-access` 之后，
@@ -210,8 +213,9 @@ node tools/collab.js claim T-012 b --by cb        # 认领 B 域（有人占着�
 node tools/collab.js handoff --to wb --title "..." --body "..."   # 写交接单
 node tools/collab.js inbox --by wb                # 看别人交给我什么
 node tools/collab.js done T-012 --by cb --note "..."              # 归档任务 + 释放域锁
-node tools/collab.js verify                       # 语法 + engine 57 条
+node tools/collab.js verify                       # 语法 + engine + 存储层 + AST，并校验本文的数字基线
 node tools/collab.js verify --full                # 再加 ui_flow + e2e（需 8642 在跑）
+                                                  # ⚠️ 数字基线不符会直接判失败（防文档与实数漂移）
 ```
 
 **分工原则（按能力差异，不是按平均分）**

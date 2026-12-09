@@ -528,6 +528,24 @@ v3.1 / v3.2 续开发轮已交付并入库：`a7c678a` ~ `2368bc1` 共 9 笔 `[c
 - **下一步**：把 6900 种文本分包给 LLM 标注（约 173 批×40 条），导入后抽样核对再分批升 verified。
   这是 B 路线唯一能实质提升覆盖率的路径；需要 Master 决定是否投入这个规模。
 
+**2026-12-09 第 24 批：`collab verify` 现在会自动校验「文档数字 vs 实际条数」—— 文档再也漂不了**
+- **动机**：AGENTS §3 的「N 条」是手写的，而断言数会随开发变化。我最近几轮反复手改这些数字，
+  迟早会写错；而且**文档写错了比没写更危险** —— 后来的人（或下一个 AI）会照着错的基线判断「绿了」。
+- **`tools/collab.js` 新增基线校验**：
+  - `agentsCount()` 从 AGENTS 里读出每个脚本被声明的条数；
+  - `actualCount()` 用各脚本自己的输出格式抓实际条数（engine `x/y passed`、store `通过 x / 总数 y`、
+    ui_flow `总计 x 条`、e2e `通过 x/y`、ast `PASS x / FAIL y` 要相加）；
+  - 不一致 → 打印「AGENTS 写 N 条，实际 M 条」并**直接判验收失败**（`基线漂移:xxx`）。
+  - **js 文件数**同理：AGENTS 写「全 21 个 js」，实际文件数不符也判失败。
+- **实测验证这个检查不是空壳**：故意把 AGENTS 的 engine 条数改成 999 → verify 立刻报
+  `✗ 基线与 AGENTS **不一致**：AGENTS 写 999 条，实际 57 条` 并 `exit 1`。验证完已改回。
+- **它当场就抓到一个真漂移**：js 文件数写的是 20，实际是 **21** ——
+  第 8 轮加的 `tools/annotate_effects.js` 一直没同步。已改 20 → 21。
+- **顺带把 `ast_check` 纳入 verify**：旧版排除它是因为 `workspace-write` 沙箱下 `spawnSync php` 会 EPERM 假红；
+  权限放开后它已能真实执行（485/485）。放进来才能让它的基线数字也被校验。verify 从 3 段变 5 段。
+- **`verify --full` 实测**：5 套件 + js 文件数**全部基线一致**，一次通过（166s）。
+- **基线**：`engine 57/57`、`store 37/37`、`ast 485/485`、`ui_flow 162/162`、`e2e 302/302`、`node --check` 21/21。
+
 **2026-12-09 第 23 批：新建 `tools/store_json_check.php`（37 条）—— 补上默认生产后端零覆盖的空白**
 - **发现**：`tools/store_conformance.php` 是「JsonFileStore ⇄ MysqlStore **差分**对撞」，
   没有 MySQL 直接 `exit 2`。而 **JsonFileStore 才是默认生产后端**（MySQL 只是 Phase 2）——
@@ -844,7 +862,7 @@ engine 54 → 57 是 P-01~P-12 之后的增量；`ui_flow` 138 → 152 = `A-U01~
 ---
 
 <!--COLLAB-AUTOGEN-START-->
-**最后同步**：2026-12-09 06:16
+**最后同步**：2026-12-09 06:22
 
 ### 域锁
 
