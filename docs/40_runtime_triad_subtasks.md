@@ -93,7 +93,7 @@
 | P0 | T0-2 冻结文档 | 主控 | ✅ | AGENTS §0 三桶句 + docs/38 状态注已落 |
 | P1 | T1-1 分类器扩展 | Gemini + 主控修正 | ✅ | 第 3 次走 inline 通道成功（桥恢复但 GitHub 导入仍报 `both-import-item-and-more-missing`，改不传 github_repo、源全文塞 prompt）。主控 2 处小改：删 Gemini 尾部混入的 5 行摘要、收紧 `no_declaration` 只认空想具現化、税务卡原因码精确化。`node --check` ✅ · 隔离验收 40/40 · docs 21/21 · engine 57/57。commit 见下 |
 | P2 | T1-2 全量重跑 + stats | Gemini + 主控修正 | ✅ | inline 通道产出 792 行。主控修 2 缺口：preserved 分支回填 8 个元数据字段（否则 --stats 三桶全 unknown）、`dualRecordCards` 计数移到 early-continue 前。回归：verified/manual **1626/1626** 键+hash 不变；三桶分布 activation 3 / trigger 1591 / continuous 32；`--stats` 与重跑均正常。守门 docs 21/21 · engine 57/57 · `--check` ✅ · `data/ability_annotations.json` 已重跑（+14643 行纯元数据增量）。commit 见下 |
-| P3 | T1-3 文档数字锁 | Gemini | ⬜ | 待发包 |
+| P3 | T1-3 文档数字锁 | 主控（D 域，即时调试） | ✅ | 主控直改 `tools/docs_claims_check.js`，加 3 条 CONTRACTS：① 三桶 schema 8 字段齐全（timing 允许 null，trigger 必填）；② verified≥1608/manual≥18 审核结论未回退；③ `dual_record_cards≥1`（基线 493）。即时调试抓到 1 次误报：把 `timing:null`（continuous/activation 本就无 timing）当缺失，已修锁口径而非改数据。`node --check` ✅ · docs **24/24**。commit 见下 |
 | P4 | T2-1 分层抽样样本 | Gemini | ⬜ | 待发包 |
 | P5 | T2-2 复核落表 | 主控/审核 | ⬜ | 待执行 |
 | P6 | T3-1 Go/No-Go | Master + 主控 | ⬜ | 待实测 |

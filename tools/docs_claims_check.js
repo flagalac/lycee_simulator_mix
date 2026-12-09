@@ -210,6 +210,62 @@ const CONTRACTS = [
       + '行为由 e2e SP-03/SP-04 钉住（两条的取值让两种口径给出相反结果）',
   },
   {
+    where: 'docs/39 §2 / docs/40 T1-1',
+    label: '三桶元数据 schema 落盘齐全（8 字段）',
+    run() {
+      const ANN = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'ability_annotations.json'), 'utf8'));
+      const entries = Object.values(ANN.annotations || {});
+      const need = ['runtime_kind', 'card_type', 'era', 'src_type', 'process', 'timing', 'modifiers', 'record_role'];
+      const missing = {};
+      let checked = 0;
+      for (const e of entries) {
+        if (e.status !== 'verified' && e.status !== 'manual_only') continue;
+        checked++;
+        for (const f of need) {
+          // timing 允许 null（docs/39 §2：只有 trigger 必填，其余桶无 timing）
+          if (!(f in e) || (e[f] == null && f !== 'timing')) missing[f] = (missing[f] || 0) + 1;
+        }
+      }
+      // 分布是「基调」不是「定量」：只锁取值合法，不锁张数（T2 审核后张数本来会变）。
+      const badKind = entries.filter(e => !['activation', 'trigger', 'continuous'].includes(e.runtime_kind)).length;
+      const badType = entries.filter(e => !['CH', 'EV', 'IT', 'AR'].includes(e.card_type)).length;
+      const badTiming = entries.filter(e => e.runtime_kind === 'trigger' && !(typeof e.timing === 'string' && e.timing.length)).length;
+      const ok = checked > 0 && Object.keys(missing).length === 0 && badKind === 0 && badType === 0 && badTiming === 0;
+      return { ok, detail: `已核 ${checked} 条, 缺字段 ${JSON.stringify(missing)}, 非法桶 ${badKind}, 非法卡种 ${badType}, trigger无timing ${badTiming}` };
+    },
+    why: 'docs/39 §2 的三桶 schema 是 T4 执行层调度依据；字段缺失会让 --stats 显示 100% unknown，'
+      + '而引擎按 runtime_kind 分流时会静默走错桶。T1-2 曾因 preserved 分支未回填踩过这个坑',
+  },
+  {
+    where: 'docs/40 T1-2',
+    label: '审核结论未被 T1-2 改写（verified/manual 键数）',
+    run() {
+      const ANN = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'ability_annotations.json'), 'utf8'));
+      const entries = Object.values(ANN.annotations || {});
+      const verified = entries.filter(e => e.status === 'verified').length;
+      const manual = entries.filter(e => e.status === 'manual_only').length;
+      // T1-2 前基线：verified 1608 / manual 18（回归实测 1626/1626 键+hash 不变）。
+      // 后续 T2 只会**增加** verified（candidate 升格），绝不会让这两个数下降。
+      const ok = verified >= 1608 && manual >= 18 && verified + manual <= entries.length;
+      return { ok, detail: `verified=${verified} manual=${manual} 总=${entries.length}` };
+    },
+    why: '「不猜」纪律的落点：人工审核过的结论只会被回填元数据，不得被机器重判覆盖。'
+      + '若这两个数下降，说明 preserved 分支或 review 覆盖逻辑被改坏 —— 那是静默数据丢失',
+  },
+  {
+    where: 'docs/39 §2.1 / docs/40 T1-1',
+    label: 'IT/AR 双记录已生成（dual_record_cards > 0）',
+    run() {
+      const ANN = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'ability_annotations.json'), 'utf8'));
+      const dual = Number((ANN.$generated || {}).dual_record_cards || 0);
+      // 基线 493（T1-2 实测）。只锁「≥1」：若归零说明 IT/AR 拆分逻辑被回退。
+      return { ok: dual >= 1, detail: `dual_record_cards=${dual}` };
+    },
+    why: 'docs/39 §2.1 规定 IT/AR 一张卡拆「装備/配置 action + 持续 effect」两条。'
+      + '若 dual_record_cards 归零，说明 classifyAbilityRecords 的双记录分支或计数被回退，'
+      + 'IT/AR 的 continuous 效果会静默消失',
+  },
+  {
     where: 'docs/38 §1',
     label: '卡级 auto 仍是 51 张（0.52%）',
     run() {
