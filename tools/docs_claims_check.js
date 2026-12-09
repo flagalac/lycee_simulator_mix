@@ -111,6 +111,26 @@ const CONTRACTS = [
     why: '§6.2 是「当时不做」的历史记录，已补注但保留原文；'
       + '若这两个函数消失，说明实现被回退了，文档与代码要一起改',
   },
+  {
+    where: 'docs/32 §1 P1',
+    label: '费用属性匹配仍在（costMatchError）',
+    run() {
+      const ok = API.includes('costMatchError(');
+      return { ok, detail: 'costMatchError' };
+    },
+    why: 'docs/32 §1 把 P1 列为未完成，实际已在 §3.1 收口。'
+      + '若 costMatchError 消失，说明属性匹配被回退 —— 那时「支付卡颜色不对也能过」会悄悄回来',
+  },
+  {
+    where: 'docs/32 §1 P2',
+    label: '角色能力对应仍在（chainAbilityEntry + respond.ability）',
+    run() {
+      const ok = API.includes('chainAbilityEntry(') && /\[['"]ability['"]\]/.test(API);
+      return { ok, detail: 'chainAbilityEntry + op.ability' };
+    },
+    why: 'docs/32 §1 把 P2 列为未完成，实际由 §9/§10 交付。'
+      + '若消失，规则 1105 的「具对应能力的角色可对应」这条就断了',
+  },
 ];
 
 console.log('\n── 契约结构声明（docs/28 chain 等）──');

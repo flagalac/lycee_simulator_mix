@@ -130,3 +130,9 @@ node tools/ai_opponent.js --selftest 12 --deck-name "八月单"   # 3 次，exit
 - **费用属性匹配**：现在 `payCost` 只要求「手牌里的卡」，不校验颜色是否与 `cost[]` 一致。本期只堵「完全不付」，不补颜色校验。
 - **`host` 跨批指定**：本期不开放，只做同批自动挂载。
 - **`act=leave` 不是 op**（`AGENTS.md §2`），op 表仍 34 个（`declare.ids` 语义扩展不算新 op）。
+
+> ⚠️ **上面这句是 2026-12-06 的快照，现在已不成立**：后续几期陆续加了
+> `shieldAdd / damage / down / attack / defend / battlePass / battleResolve / ability / reserve /
+> recover / mulligan / modify` 等，**当前 op 表是 46 个**（真源见 `docs/03 §已实现 ops 全集`，
+> 以及 `server/api.php` 的 `applyOps` case 去重计数；`e2e B-42` 会把实际数与文档数比对）。
+> 读本文档时请注意：**凡是「N 个 op」这类计数都以 `docs/03` 为准**。
