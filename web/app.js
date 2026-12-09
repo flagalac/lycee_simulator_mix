@@ -184,7 +184,12 @@ function paintShieldBadge(t, p, cards) {
   // 定位：卡组堆右上角往内收 4px。只写 right/top，不写 left（见上文约束③）
   b.style.cssText = `right:${Math.max(2, 1600 - (dx + dw) + 4)}px;top:${dy + 4}px`;
   b.title = '盾区（シールド）：' + n + ' 张。受到战斗伤害时可以选择用这里的 1 张代替牌库破弃'
-    + '（代替后牌库不减，但仍算受到伤害）。卡是公开的，双方都能看到卡号。';
+    + '（代替后牌库不减，但仍算受到伤害）。卡是公开的，双方都能看到卡号。'
+    + '要用盾代受伤害，右键自己的**卡组堆** →「用盾代受 1 点伤害」。';
+  /* ⚠️ 这里**故意不挂点击/右键**：`.shield-badge` 在 style.css 里是 `pointer-events:none`
+     （SB-01 钉着这条），因为角标压在卡组堆右上角，可点就会挡住卡组自己的拖拽与菜单。
+     往 pointer-events:none 的节点挂交互 = 死代码（AGENTS §4 已记同类坑）。
+     伤害相关的入口放在**卡组堆的右键菜单**里（见 pileMenu 的 zn==='deck' 分支）。 */
   t.appendChild(b);
 }
 
@@ -1155,6 +1160,13 @@ function doUndo() {
   });
 }
 const isMine = p => me.seat === p;
+/* 自己盾区有几张（0 = 没有盾，界面不提供「用盾代受」—— 服务端会正当拒绝）。
+   盾区是公开区，所以界面上「有没有盾」是公开信息，不是私密推断。 */
+const myShieldCount = () => {
+  if (me.seat !== '1' && me.seat !== '2') return 0;
+  const sh = (((S || {}).zones || {})[me.seat] || {}).shield;
+  return Array.isArray(sh) ? sh.length : 0;
+};
 const mySeat = () => (me.seat==='1'||me.seat==='2') ? me.seat : '1';
 // 布局槽位：'1' = 屏幕下半屏（恒为「我」）· '2' = 屏幕上半屏（恒为「对手」）
 // 只用于屏幕几何；真实 seat 仍用于 S.zones[seat] / isMine() / dataset.seat / op 提交。
@@ -2368,6 +2380,13 @@ function pileMenu(p, zn, cards) {
         mk('洗牌', ()=>op({op:'shuffle',zone:'deck'}));
         mk('查看卡组顶…', ()=>op({op:'see',n:5,from:'top'}).then(j=>j&&showPeek('卡组顶 5 张', j.secret.see, 'deck','top')));
         mk('查看卡组底…', ()=>op({op:'see',n:5,from:'bottom'}).then(j=>j&&showPeek('卡组底 5 张', j.secret.see, 'deck','bottom')));
+        /* 受到伤害（规则 2337-2340）：服务端 `damage` op 早就实现了「via:'shield' 用盾顶掉这次伤害」
+           与「有盾却没表态就停下来问」，但前端从不发送 —— 于是**效果造成的伤害**在界面上无路可走，
+           盾代受更是完全用不上。两条分支都摆出来让玩家选：盾是「可以」用、不是「必须」用（不猜）。 */
+        mk('受到 1 点伤害（破弃牌库顶 1 张）', ()=>op({op:'damage', n:1}));
+        if (myShieldCount() > 0) {
+          mk('用盾代受 1 点伤害（牌库不减，仍算受伤）', ()=>op({op:'damage', n:1, via:'shield'}));
+        }
       } else modal(`<h3>${p==='2'?'2P':'1P'} 卡组：${cards.length} 张（对方专属操作）</h3>`);
     });
   } else if (zn==='trash') {

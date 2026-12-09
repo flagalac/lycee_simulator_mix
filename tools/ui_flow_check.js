@@ -3889,6 +3889,39 @@ function tapOps(w) {
         + '而盾区的实际信息只有一个数字（卡本身公开、点列表可看），不值得占一块地。'
         + '所以做成浮在卡组堆右上角的非区角标 —— 关键是它**必须不带 data-zone**，否则会被区统计算成第八个');
 
+      /* SB-02 受到伤害（含盾代受）的界面入口（2026-12-09 补）。
+         服务端 `damage` op 早就实现了「via:'shield' 用盾顶掉这次伤害」与
+         「有盾却没表态就停下来问」，但前端从不发送 —— 于是**效果造成的伤害**在界面上无路可走，
+         盾代受更是完全用不上。行为正确性由 e2e 的 damage 三条（按卡号 / n 点 / via:shield）负责，
+         这条只管「界面接上了没有」+「别又挂到 pointer-events:none 的角标上」。 */
+      {
+        const appSrcSB2 = (() => {
+          try { return require('fs').readFileSync(require('path').join(__dirname, '..', 'web', 'app.js'), 'utf8'); }
+          catch (e) { return ''; }
+        })();
+        const hasNoShield = /受到 1 点伤害（破弃牌库顶 1 张）/.test(appSrcSB2)
+          && /op:\s*'damage',\s*n:\s*1\s*\}/.test(appSrcSB2);
+        const hasViaShield = /用盾代受 1 点伤害/.test(appSrcSB2)
+          && /op:\s*'damage',\s*n:\s*1,\s*via:\s*'shield'/.test(appSrcSB2);
+        // 盾代受必须**有盾才给**（没盾时服务端会正当拒绝，摆出来就是骗人）
+        const gated = /myShieldCount\(\)\s*>\s*0[\s\S]{0,220}?via:\s*'shield'/.test(appSrcSB2);
+        // 角标仍是 pointer-events:none → 不许把伤害入口挂上去（挂了就是死代码）
+        const notOnBadge = (() => {
+          const i = appSrcSB2.indexOf('function paintShieldBadge');
+          if (i < 0) return false;
+          const seg = appSrcSB2.slice(i, i + 1800);
+          return !/oncontextmenu|onclick/.test(seg);
+        })();
+        chk('SB-02', '受到伤害的界面入口：卡组堆菜单两条分支（直接受伤 / 用盾代受），且不挂在角标上',
+          '源码含两条菜单文案与对应 op（n:1 / n:1+via:shield）；盾代受项被 myShieldCount()>0 门控；'
+          + 'paintShieldBadge 内没有 oncontextmenu/onclick（角标是 pointer-events:none，挂了也是死代码）',
+          `两条齐全=${hasNoShield && hasViaShield}；有盾才给=${gated}；没挂角标=${notOnBadge}`,
+          hasNoShield && hasViaShield && gated && notOnBadge,
+          '盾是「可以」用不是「必须」用 → 两条分支都摆出来，软件不替玩家选；'
+          + '而挂在 pointer-events:none 的角标上是本项目已记录过的坑（写了等于没写，且不报错）');
+      }
+
+
       await sleep(60);
       db.n.dom.window.close();
     }
