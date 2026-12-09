@@ -573,9 +573,59 @@ function printStats(db) {
   console.log(`    · 已人工确认可执行: ${verified}`);
   console.log(`  人工确认不可自动结算 : ${manualOnly}`);
   console.log(`未分类（不落盘）     : ${g.unclassified ?? (total - entries.length)}`);
+
+  const entryTotal = entries.length;
+  const entryPct = n => (entryTotal ? ((n / entryTotal) * 100).toFixed(2) : '0.00');
+  const rkCounts = { activation: 0, trigger: 0, continuous: 0, unknown: 0 };
+  const ctCounts = { CH: 0, EV: 0, IT: 0, AR: 0, unknown: 0 };
+  const rrCounts = { single: 0, action: 0, effect: 0, unknown: 0 };
+
+  for (const e of entries) {
+    const rk = e.runtime_kind ?? 'unknown';
+    if (Object.prototype.hasOwnProperty.call(rkCounts, rk)) rkCounts[rk]++;
+    else rkCounts.unknown++;
+
+    const ct = e.card_type ?? inferCardType(e.cid);
+    if (Object.prototype.hasOwnProperty.call(ctCounts, ct)) ctCounts[ct]++;
+    else ctCounts.unknown++;
+
+    const rr = e.record_role ?? 'single';
+    if (Object.prototype.hasOwnProperty.call(rrCounts, rr)) rrCounts[rr]++;
+    else rrCounts.unknown++;
+  }
+
+  console.log('');
+  console.log('三桶运行类型分布（落盘条目）:');
+  console.log(`  activation         : ${rkCounts.activation} (${entryPct(rkCounts.activation)}%)`);
+  console.log(`  trigger            : ${rkCounts.trigger} (${entryPct(rkCounts.trigger)}%)`);
+  console.log(`  continuous         : ${rkCounts.continuous} (${entryPct(rkCounts.continuous)}%)`);
+  if (rkCounts.unknown) {
+    console.log(`  unknown            : ${rkCounts.unknown} (${entryPct(rkCounts.unknown)}%)`);
+  }
+  console.log(`卡牌类型分布         : CH ${ctCounts.CH} · EV ${ctCounts.EV} · IT ${ctCounts.IT} · AR ${ctCounts.AR}`);
+  console.log(`记录角色分布         : single ${rrCounts.single} · action ${rrCounts.action} · effect ${rrCounts.effect}`);
   console.log('');
   console.log('⚠️ 覆盖率 ≠ 可执行：引擎只认 status===\'verified\' && auto_resolvable===true。');
   console.log('   candidate 必须人工审核后才能被执行（项目「不猜」纪律）。');
+}
+
+function recordPersistenceKey(cid, abilityIndex, recordRole) {
+  if (recordRole === 'action') return `${cid}#${abilityIndex}@action`;
+  if (recordRole === 'effect') return `${cid}#${abilityIndex}@effect`;
+  return `${cid}#${abilityIndex}`;
+}
+
+/* 主控修正（P2 回归发现）：T1-1 之前的 verified/manual_only 记录没有三桶元数据。
+   preserved 分支原样拷贝会让 --stats 的 runtime_kind/card_type 显示 100% unknown。
+   这里只补元数据字段，**绝不碰** status/auto_resolvable/hash/effects 等人工审核结论。 */
+const META_FIELDS = ['runtime_kind', 'card_type', 'era', 'src_type', 'process', 'timing', 'modifiers', 'record_role'];
+function backfillMeta(preserved, classified) {
+  const out = { ...preserved };
+  if (!classified) return out;
+  for (const f of META_FIELDS) {
+    if (!(f in out) || out[f] == null) out[f] = classified[f];
+  }
+  return out;
 }
 
 function main() {
@@ -616,6 +666,7 @@ function main() {
 
   const abilities = extractAbilitiesFromPhp();
   const review = loadReview();
+  const existingAnnotations = existing.annotations || {};
   const nextAnnotations = {};
   let preservedCount = 0;
   let autoCount = 0;
@@ -623,69 +674,111 @@ function main() {
   let verifiedCount = 0;
   let manualCount = 0;
   let mismatchCount = 0;
+  let dualRecordCards = 0;
 
   for (const item of abilities) {
-    const key = `${item.cid}#${item.ability_index}`;
-    const prev = existing.annotations[key];
-    // 若已人工审核（verified / manual_only）且原文未变化，绝对保留人工结果（防数据漂移覆盖人工成果）
-    if (prev && (prev.status === 'verified' || prev.status === 'manual_only') && prev.raw_text === item.raw_text) {
-      nextAnnotations[key] = prev;
+    const legacyKey = `${item.cid}#${item.ability_index}`;
+    const legacyPrev = existingAnnotations[legacyKey];
+    const hasLegacyPreserved = Boolean(
+      legacyPrev &&
+      (legacyPrev.status === 'verified' || legacyPrev.status === 'manual_only') &&
+      legacyPrev.raw_text === item.raw_text
+    );
+
+    const cardType = inferCardType(item.cid);
+    const isDualType = (cardType === 'IT' || cardType === 'AR');
+
+    // 先分类，供回填元数据与 dual 计数共用（原版计数在 early-continue 之后，会漏计已 preserved 的 IT/AR）
+    const recs = classifyAbilityRecords(item);
+    if (isDualType && recs.length === 2) {
+      dualRecordCards++;
+    }
+
+    if (!isDualType && hasLegacyPreserved) {
+      nextAnnotations[legacyKey] = backfillMeta(legacyPrev, recs[0]);
       preservedCount++;
-      if (prev.auto_resolvable) autoCount++;
-      if (prev.status === 'verified') verifiedCount++;
+      if (legacyPrev.auto_resolvable) autoCount++;
+      if (legacyPrev.status === 'verified') verifiedCount++;
       else manualCount++;
       continue;
     }
-    const res = classifyAbility(item);
 
-    /* ★ 人工审核表覆盖自动判定。
-       这是「不猜」纪律的落点：机器只提候选，**能不能执行由人决定**。
-       并且做一道**期望效果比对**：审核时确认过 expect（例如 discard 1 from opp deck），
-       若 ast.php 以后改了解析、结果和 expect 不一致 → 自动降级回 candidate 并记 reason。
-       这样「解析器悄悄变了、结论却还是 verified」这种最危险的漂移会被拦住。 */
     const rule = review.get(textHash(item.raw_text));
-    if (rule) {
-      if (rule.decision === 'manual') {
-        res.status = 'manual_only';
-        res.auto_resolvable = false;
-        res.unresolvable_reason = res.unresolvable_reason || 'human_manual_only';
-        res.reviewed_by = rule.id;
-        res.review_reason = rule.reason || '';
-        nextAnnotations[key] = res;
-        manualCount++;
+
+    for (const res of recs) {
+      const role = res.record_role || 'single';
+      const defaultKey = recordPersistenceKey(item.cid, item.ability_index, role);
+
+      // 向后兼容：若旧版无后缀键 `${cid}#${ability_index}` 已是 verified / manual_only 且原文未变，
+      // 保留在原键下（不迁移到 @action），IT/AR 的 @effect 则作为新的 candidate 照常生成。
+      if ((role === 'single' || role === 'action') && hasLegacyPreserved) {
+        nextAnnotations[legacyKey] = backfillMeta(legacyPrev, res);
+        preservedCount++;
+        if (legacyPrev.auto_resolvable) autoCount++;
+        if (legacyPrev.status === 'verified') verifiedCount++;
+        else manualCount++;
         continue;
       }
-      if (rule.decision === 'verified') {
-        const want = effectsKey(rule.expect);
-        const got = effectsKey(res.effects);
-        if (want === got) {
-          res.status = 'verified';
-          res.auto_resolvable = true;
+
+      const prev = existingAnnotations[defaultKey];
+      // 若已人工审核（verified / manual_only）且原文未变化，绝对保留人工结果（防数据漂移覆盖人工成果）
+      if (prev && (prev.status === 'verified' || prev.status === 'manual_only') && prev.raw_text === item.raw_text) {
+        nextAnnotations[defaultKey] = backfillMeta(prev, res);
+        preservedCount++;
+        if (prev.auto_resolvable) autoCount++;
+        if (prev.status === 'verified') verifiedCount++;
+        else manualCount++;
+        continue;
+      }
+
+      /* ★ 人工审核表覆盖自动判定。
+         这是「不猜」纪律的落点：机器只提候选，**能不能执行由人决定**。
+         并且做一道**期望效果比对**：审核时确认过 expect（例如 discard 1 from opp deck），
+         若 ast.php 以后改了解析、结果和 expect 不一致 → 自动降级回 candidate 并记 reason。
+         这样「解析器悄悄变了、结论却还是 verified」这种最危险的漂移会被拦住。 */
+      if (rule) {
+        if (rule.decision === 'manual') {
+          res.status = 'manual_only';
+          res.auto_resolvable = false;
+          res.unresolvable_reason = res.unresolvable_reason || 'human_manual_only';
           res.reviewed_by = rule.id;
           res.review_reason = rule.reason || '';
-          nextAnnotations[key] = res;
-          verifiedCount++;
-          autoCount++;
-        } else {
-          // 审核时的期望与当前解析不一致 → 不许执行，退回候选并说明
-          res.status = 'candidate';
-          res.auto_resolvable = false;
-          res.unresolvable_reason = 'review_expect_mismatch';
-          res.reviewed_by = rule.id;
-          res.review_reason = `期望 ${want} / 实际 ${got}`;
-          nextAnnotations[key] = res;
-          mismatchCount++;
+          nextAnnotations[defaultKey] = res;
+          manualCount++;
+          continue;
         }
-        continue;
+        if (rule.decision === 'verified') {
+          const want = effectsKey(rule.expect);
+          const got = effectsKey(res.effects);
+          if (want === got) {
+            res.status = 'verified';
+            res.auto_resolvable = true;
+            res.reviewed_by = rule.id;
+            res.review_reason = rule.reason || '';
+            nextAnnotations[defaultKey] = res;
+            verifiedCount++;
+            autoCount++;
+          } else {
+            // 审核时的期望与当前解析不一致 → 不许执行，退回候选并说明
+            res.status = 'candidate';
+            res.auto_resolvable = false;
+            res.unresolvable_reason = 'review_expect_mismatch';
+            res.reviewed_by = rule.id;
+            res.review_reason = `期望 ${want} / 实际 ${got}`;
+            nextAnnotations[defaultKey] = res;
+            mismatchCount++;
+          }
+          continue;
+        }
       }
-    }
 
-    if (res.auto_resolvable) { nextAnnotations[key] = res; autoCount++; }
-    else unclassified++;
-    /* ⚠️ **只落盘有信息量的条目**：可执行的 + 人工审核过的。
-       「未分类」是缺省状态 —— 不写进 JSON 就等于「未分类」，下次跑工具照样重新判定。
-       原版把 11800 多条 unclassified 也写进去，文件 8.78 MB；只留有信息量的降到 ~650 KB，
-       而且 diff 干净（一次标注只改真正变化的条目）。 */
+      if (res.auto_resolvable) { nextAnnotations[defaultKey] = res; autoCount++; }
+      else unclassified++;
+      /* ⚠️ **只落盘有信息量的条目**：可执行的 + 人工审核过的。
+         「未分类」是缺省状态 —— 不写进 JSON 就等于「未分类」，下次跑工具照样重新判定。
+         原版把 11800 多条 unclassified 也写进去，文件 8.78 MB；只留有信息量的降到 ~650 KB，
+         而且 diff 干净（一次标注只改真正变化的条目）。 */
+    }
   }
 
   fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
@@ -698,7 +791,8 @@ function main() {
       manual_only: manualCount,
       review_mismatch: mismatchCount,
       unclassified,
-      human_reviewed: preservedCount
+      human_reviewed: preservedCount,
+      dual_record_cards: dualRecordCards
     },
     annotations: nextAnnotations
   };
