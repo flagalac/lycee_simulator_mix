@@ -430,6 +430,27 @@ function tapOps(w) {
     ((st2.zones || {})['1'] || {}).hand ? st2.zones['1'].hand.length : -1,
     st2.zones && st2.zones['1'].hand.length === handBefore10 + Math.min(2, deckBefore10));
 
+  /* マリガン（引き直し，规则 934-935）：开局一次性 —— 按钮出现 → 点击 → 消失。
+     ⚠️ 本房的卡组只有 5 张且已全进手牌，换牌后还是同样的 5 张（只是顺序/实例不变），
+        所以不能拿「手牌内容变了」当判据；能判的是「按钮在/不在」+ 服务端日志。
+        这也正是 UI 该负责的部分：服务端语义已由 e2e MU-01~04 钉住。 */
+  {
+    await sleep(300);
+    const mgBtn = h1.w.document.querySelector('#btnMulligan');
+    const mgBefore = !!mgBtn;
+    if (mgBtn) mgBtn.dispatchEvent(new h1.w.MouseEvent('click', { bubbles: true, view: h1.w }));
+    await sleep(700);
+    const mgAfter = !!h1.w.document.querySelector('#btnMulligan');
+    const stMg = await stateOf(h1.w.LyceeApp.getMe().token);
+    const logMg = (stMg.log || []).map(l => l.m || '').join('\n');
+    chk('H-11', 'マリガン 按钮：开局且未动过牌时出现，点击后消失（每人 1 次）',
+      '点击前存在；点击后不存在；服务端日志含「マリガン」',
+      `点击前=${mgBefore}；点击后=${mgAfter}；日志含マリガン=${/マリガン/.test(logMg)}`,
+      mgBefore && !mgAfter && /マリガン/.test(logMg),
+      '按钮的显示条件必须与服务端 mulliganPrecheck() 完全一致，否则会出现'
+      + '「按钮点得下去但被服务端拒绝」——玩家会以为是 bug');
+  }
+
   /* ─────── I. 顶栏按钮（动态追加）─────── */
   section('I · 对局顶栏按钮可用性');
   const topBtns = [...h1.w.document.querySelectorAll('#topbar button')].map(b => b.textContent.trim());

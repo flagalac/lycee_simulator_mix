@@ -401,6 +401,25 @@
     else if (!canTurnPass(S, seat)) { psDis = ' disabled'; psT = '只有 TP（自己的回合）可以交棒｜' + RULE_TP + '／' + RULE_PASS + DISCLAIMER; }
     else { psT = '结束回合并变更 TP（TP 变更＝新回合开始）｜' + RULE_PASS + DISCLAIMER; }
 
+    /* マリガン（引き直し，规则 934-935）：开局一次性。
+       出现条件严格跟服务端 mulliganPrecheck() 对齐，避免「按钮点了被拒」：
+         ① 第 1 回合 + 开始阶段（规则 908 把它列为开局手順第 5 步）
+         ② 自己还没用过（S.mulligan[seat]）
+         ③ 还没动过牌（场/宣言/墓地/除外/盾 都为空）
+         ④ 手牌非空
+       ⚠️ 这四个条件都必须进下面的 html 字符串 —— 它是幂等渲染的「状态签名」，
+          少一个字段就会「状态变了但按钮不出现/不消失」。 */
+    let mgBtn = '';
+    if (isPlayer && t.no === 1 && t.phase === 'start' && !(S.mulligan && S.mulligan[seat])) {
+      const zsm = (S.zones || {})[seat] || {};
+      const actedM = ['field', 'decl', 'trash', 'exile', 'shield'].some(k => ((zsm[k] || []).length > 0));
+      if (!actedM && ((zsm.hand || []).length > 0)) {
+        mgBtn = `<button type="button" id="btnMulligan" class="turn-btn turn-todo" title="${esc(
+          '把手牌全部放回卡组、洗牌、重新抽同样张数（开局每人只能用 1 次）｜' + DISCLAIMER)}">` +
+          `マリガン（换牌）</button>`;
+      }
+    }
+
     const html =
       `<span class="turn-no">回合 <b>${t.no || '-'}</b></span>` +
       `<span class="turn-sep">│</span>` +
@@ -408,6 +427,7 @@
       `<span class="turn-sep">│</span>` +
       `<span class="turn-phases" title="${esc(RULE_TURN + DISCLAIMER)}">${phases}</span>` +
       todo +
+      mgBtn +
       `<button type="button" id="btnPhaseNext" class="turn-btn"${nxDis} title="${esc(nxT)}">下一阶段</button>` +
       `<button type="button" id="btnTurnPass" class="turn-btn"${psDis} title="${esc(psT)}">回合结束（交棒）</button>`;
 
@@ -431,6 +451,8 @@
     if (b2) b2.onclick = e => { e.stopPropagation(); if (b2.disabled) return; opSend({ op: 'turnPass' }); };
     const b3 = $('#btnWarmup');
     if (b3) b3.onclick = e => { e.stopPropagation(); if (b3.disabled) return; opSend({ op: 'warmup' }); };
+    const bM = $('#btnMulligan');
+    if (bM) bM.onclick = e => { e.stopPropagation(); if (bM.disabled) return; opSend({ op: 'mulligan' }); };
   }
 
   // 卡组剩余张数预警

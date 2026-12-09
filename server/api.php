@@ -2594,6 +2594,27 @@ function chainCostIndex(array $ch, string $seat, int $seq): ?int {
     }
     return $hit;
 }
+/* マリガン（规则 934-935）的前置校验。与 chainPrecheck 同一约定：
+   在压快照/递增 opSeq **之前**调用，被拒只进 secret.warn、rev 不变。
+   返回 '' = 通过；非空 = 给玩家看的拒绝原因（不写规则行号，文案铁律 §4）。 */
+function mulliganPrecheck(array $r, string $seat): string
+{
+    // ① 每人只能 1 次（规则明写「１回のみ」）
+    if (!empty($r['mulligan'][$seat])) return '你已经用过マリガン了（每人只能 1 次）';
+    // ② 只能在开局（规则 908 把マリガン列为开局手順第 5 步）
+    $no = (int)($r['turn']['no'] ?? 1);
+    if ($no > 1) return 'マリガン只能在开局时进行（现在已不是第 1 回合）';
+    // ③ 已经动过牌就不许再换：此时「全部回卡组重抽」等于把已发生的事一笔勾销。
+    //    判据看「属于这张牌桌的结果区」——场上有角色、宣言区/墓地/除外/盾有卡都算动过。
+    $acted = [];
+    foreach (['field', 'decl', 'trash', 'exile', 'shield'] as $z) {
+        if (!empty($r['zones'][$seat][$z])) $acted[] = $z;
+    }
+    if ($acted) return '已经动过牌（' . implode('/', $acted) . ' 区有卡），不能再マリガン';
+    // ④ 空手牌没什么可换
+    if (count($r['zones'][$seat]['hand'] ?? []) <= 0) return '手牌为空，没有可换的牌';
+    return '';
+}
 // 五个 op 的前置校验（**全部**在压快照/递增 opSeq 之前调用，理由同 rotate / pay / declPay）：
 // 被拒只进 secret.warn、rev 不变 —— 否则撤销栈里会多一帧什么都没变的空快照，
 // 玩家按 undo 只看到画面不动，比直接报错更难排查。
@@ -2932,6 +2953,17 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 continue;                            // rev 不变、不压快照、卡留在原处
             }
         }
+        /* マリガン（规则 934-935）的三条拒绝理由，必须像 chainPrecheck / movePosDeny 一样
+           放在**压快照之前**用 continue 拒绝。理由（本文件已踩过多次并写在上面注释里）：
+           被拒不压快照 —— 否则撤销栈里多一帧「什么都没变」的空快照，
+           玩家按 undo 只看到画面不动，还以为功能坏了（实测：连点两次マリガン后 undo 看不出变化）。 */
+        if ($t === 'mulligan') {
+            $mgMsg = mulliganPrecheck($r, $seat);
+            if ($mgMsg !== '') {
+                $secret['warn'][] = ['op' => 'mulligan', 'ids' => [], 'msg' => $mgMsg];
+                continue;                            // rev 不变、不压快照
+            }
+        }
         // 每个非 undo op 执行前：操作序号 +1，并压入快照（深拷贝，≤20）
         if ($t !== 'undo') {
             if (!isset($r['hist'])) $r['hist'] = ['1' => [], '2' => []];
@@ -2963,6 +2995,9 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 // 诱発队列与计数表进快照：undo 后必须连同本回合已触发上限 / リカバリー状态一并回滚。
                 'tr' => $r['triggers'] ?? [],
                 'ts' => $r['triggerState'] ?? ['once' => [], 'recovery' => []],
+                // マリガン（规则 934-935）已用标记：undo 掉一次换牌后若不回滚，
+                // 玩家会变成「手牌回到原样、却已经不能再换」—— 撤销了反而吃亏。
+                'mg' => $r['mulligan'] ?? [],
                 's1' => $r['opSeq']['1'],
                 's2' => $r['opSeq']['2'],
             ]), true);
@@ -3797,6 +3832,8 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 if (array_key_exists('au', $snap)) $r['abilityUse'] = is_array($snap['au']) ? $snap['au'] : [];
                 // 胜负判定同理：老快照没有 'ov' 时**不动**当前值（退回 null 会把已结束的对局凭空盘活）。
                 if (array_key_exists('ov', $snap)) $r['over'] = $snap['ov'];
+                // マリガン已用标记同理：老快照没有 'mg' 时**不动**（否则撤销会凭空给回换牌机会）
+                if (array_key_exists('mg', $snap)) $r['mulligan'] = is_array($snap['mg']) ? $snap['mg'] : [];
                 // 予約 / 战斗同理：老快照没有 'rs'/'bt' 时**不动**当前值（退回空会把进行中的状态凭空抹掉）。
                 if (array_key_exists('rs', $snap)) $r['reserve'] = is_array($snap['rs']) ? $snap['rs'] : [];
                 if (array_key_exists('bt', $snap)) $r['battle'] = $snap['bt'];
@@ -3885,6 +3922,28 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     : ($got === $n ? "抽 $n 张" : "抽 $n 张（卡组不足，实际 $got 张）")));
                 // 卡组空也算抽过：手順已经执行（如实记录 0 张），否则玩家能对着空卡组无限点。
                 $r['turn']['drawn'] = true;
+                break;
+            }
+            case 'mulligan': {
+                /* 规则 934-935：マリガン（引き直し）
+                   - **每人只能 1 次**；手牌**全部**回卡组 → 洗牌 → 重新抽**同样张数**
+                   - 规则原文有「手札にリーダーが含まれる場合，留 Leader 抽 6」的分支，
+                     但本作**无 Leader 层**（AGENTS §0：统一 7 张），所以只保留「全部回去、抽回同数」。
+                   ⚠️ 三条拒绝理由在 `mulliganPrecheck()`（压快照之前），
+                      保证「被拒不压快照」的全局约定不被破坏。这里只做执行。 */
+                $hand = $r['zones'][$seat]['hand'] ?? [];
+                $n = count($hand);
+                $deck = $r['zones'][$seat]['deck'] ?? [];
+                // 回卡组后就是牌库里的卡，不再是「正面手牌」→ f 必须清掉，
+                // 否则以后抽到它会带着一个不该有的正面标记（盖伏判定会出错）。
+                foreach ($hand as $c) { $c['f'] = false; $deck[] = $c; }
+                shuffle($deck);
+                $newHand = array_splice($deck, 0, $n);
+                foreach ($newHand as $k => $c) $newHand[$k]['f'] = true;   // 抽到手牌即正面
+                $r['zones'][$seat]['deck'] = $deck;
+                $r['zones'][$seat]['hand'] = $newHand;
+                $r['mulligan'][$seat] = true;
+                addLog($r, $seat, "マリガン：手牌 $n 张回卡组、洗牌、重新抽 $n 张");
                 break;
             }
             case 'handAdjust': {

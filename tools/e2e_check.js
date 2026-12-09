@@ -1053,10 +1053,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     // v4.0 第五期：统一的基本能力入口 + 予約（规则 1100 / docs/36 p10）
     'shieldAdd', 'damage', 'down', 'attack', 'defend', 'battlePass', 'battleResolve', 'ability', 'reserve',
     // v4.0 第五期：回復（规则 2459-2471）—— 墓地 → 牌库最底。卡池 1059 张卡面提到「デッキの一番下」
-    'recover'];
+    'recover',
+    // v4.0 第六期：マリガン 引き直し（规则 934-935 / 开局手順 908 第 5 步）
+    //   手牌全部回卡组→洗牌→抽回同数；每人 1 次；只在开局、未动过牌时可用
+    'mulligan'];
   const missing = expectOps.filter(o => !opCases.includes(o));
   const extra = opCases.filter(o => !expectOps.includes(o));
-  chk('B-42', 'op 全集清点（docs/03 称 44 个 op）', '44 个 case 全部可用，且无清单外的多余 case',
+  chk('B-42', 'op 全集清点（docs/03 称 45 个 op）', '45 个 case 全部可用，且无清单外的多余 case',
     `实测 ${opCases.length} 个：[${opCases.join(',')}]；缺失=[${missing.join(',')}]；清单外=[${extra.join(',')}]`,
     missing.length === 0 && extra.length === 0 && opCases.length === expectOps.length,
     '清单与 server/api.php 的 applyOps switch 双向对齐（缺=代码少实现，多=文档漏登记）；'
@@ -1341,6 +1344,106 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       + `7 张卡组 → hand=${(b.hand || []).length} deck=${(b.deck || []).length} log=${bLog}`,
       (a.hand || []).length === 7 && (a.deck || []).length === 1 && /起始手牌 7 张/.test(aLog)
       && (b.hand || []).length === 7 && (b.deck || []).length === 0 && /起始手牌 7 张/.test(bLog));
+  }
+
+  /* ---------- MU. マリガン（引き直し，规则 934-935 / 开局手順 908 第 5 步） ---------- */
+  section('MU · マリガン 引き直し（真实 HTTP 双座位）');
+  {
+    const DECK_MU = ['CH-0003', 'CH-0062', 'CH-0067', 'CH-0009', 'CH-0006', 'CH-1126',
+      'CH-4020', 'CH-2041', 'CH-0736', 'CH-1600A', 'CH-2859A', 'CH-1532'];
+    const mkMU = async () => {
+      const rm = await mkRoom('mu-mulligan', '');
+      const jn = await srvPost('join', { player: 'P2mu', room: rm.room, pass: '' });
+      await op(rm.room, rm.token, '', [{ op: 'init', open: 0, cards: DECK_MU }, { op: 'draw', n: 7 }]);
+      return { room: rm.room, tok: rm.token, t2: jn.json.token };
+    };
+
+    // MU-01 正常换牌：张数不变、牌库不变、实例整体换过、日志如实记录
+    {
+      const c = await mkMU();
+      const s0 = await state(c.room, c.tok, '', 0);
+      const h0 = (s0.zones['1'].hand || []).map(x => x.i);
+      const d0 = (s0.zones['1'].deck || []).length;
+      const r = await op(c.room, c.tok, '', [{ op: 'mulligan' }]);
+      const s1 = await state(c.room, c.tok, '', 0);
+      const h1 = (s1.zones['1'].hand || []).map(x => x.i);
+      const d1 = (s1.zones['1'].deck || []).length;
+      const logs = (s1.log || []).map(l => l.m || '').join('\n');
+      chk('MU-01', 'マリガン：手牌全部回卡组→洗牌→抽回同样张数；张数不变、日志如实记录',
+        '手牌 7→7、牌库 5→5、手牌实例集合与换牌前不同、日志含「マリガン」',
+        `手牌 ${h0.length}→${h1.length}；牌库 ${d0}→${d1}；`
+        + `实例集合相同=${JSON.stringify(h0.slice().sort()) === JSON.stringify(h1.slice().sort())}；`
+        + `日志=${JSON.stringify((s1.log || []).slice(-1).map(l => l.m))}`,
+        h1.length === h0.length && d1 === d0
+        && JSON.stringify(h0.slice().sort()) !== JSON.stringify(h1.slice().sort())
+        && /マリガン/.test(logs) && !(r.secret && (r.secret.warn || []).length),
+        '换牌有两种常见错法：① 抽回的张数搞错（手牌会多/少一张，等于白送或白亏一张卡）'
+        + '② 只洗牌不抽回（手牌凭空消失）。所以三个判据缺一不可');
+    }
+
+    // MU-02 每人只能 1 次
+    {
+      const c = await mkMU();
+      await op(c.room, c.tok, '', [{ op: 'mulligan' }]);
+      const sBefore = await state(c.room, c.tok, '', 0);
+      const hBefore = (sBefore.zones['1'].hand || []).map(x => x.i);
+      const revBefore = sBefore.rev;
+      const r2 = await op(c.room, c.tok, '', [{ op: 'mulligan' }]);
+      const sAfter = await state(c.room, c.tok, '', 0);
+      const hAfter = (sAfter.zones['1'].hand || []).map(x => x.i);
+      const w = ((r2.secret || {}).warn || []).map(x => x.msg);
+      chk('MU-02', 'マリガン 第二次被拒（规则 934「１回のみ」）—— 手牌不动、rev 不前进',
+        'warn 含「只能 1 次」；手牌实例完全不变；rev 不变（被拒不压快照）',
+        `warn=${JSON.stringify(w)}；手牌变=${JSON.stringify(hBefore) !== JSON.stringify(hAfter)}；`
+        + `rev ${revBefore}→${sAfter.rev}`,
+        w.some(m => m.indexOf('1 次') >= 0)
+        && JSON.stringify(hBefore) === JSON.stringify(hAfter)
+        && sAfter.rev === revBefore,
+        '被拒的操作绝不能改状态、也不能压快照 —— 否则撤销栈里会多一帧「什么都没变」的空帧，'
+        + '玩家按 undo 只看到画面不动');
+    }
+
+    // MU-03 已经动过牌 → 拒
+    {
+      const c = await mkMU();
+      const s0 = await state(c.room, c.tok, '', 0);
+      const first = (s0.zones['1'].hand || [])[0];
+      await op(c.room, c.tok, '', [{ op: 'move', ids: [first.i], zone: 'trash' }]);
+      const s1 = await state(c.room, c.tok, '', 0);
+      const r = await op(c.room, c.tok, '', [{ op: 'mulligan' }]);
+      const w = ((r.secret || {}).warn || []).map(x => x.msg);
+      chk('MU-03', '已经动过牌（墓地有卡）→ マリガン 被拒（此时重抽等于把已发生的事一笔勾销）',
+        'warn 含「已经动过牌」并点出哪个区有卡',
+        `墓地=${(s1.zones['1'].trash || []).length}；warn=${JSON.stringify(w)}`,
+        (s1.zones['1'].trash || []).length > 0 && w.some(m => m.indexOf('已经动过牌') >= 0),
+        '开局手順之外还能「全部回卡组重抽」，等于给了一个把坏手牌洗掉的免费机会，'
+        + '而且会把已经付过的费用、已经进墓地的卡一起还原');
+    }
+
+    // MU-04 undo 能同时回滚手牌与「已用」标记
+    {
+      const c = await mkMU();
+      const s0 = await state(c.room, c.tok, '', 0);
+      const h0 = (s0.zones['1'].hand || []).map(x => x.i);
+      await op(c.room, c.tok, '', [{ op: 'mulligan' }]);
+      const s1 = await state(c.room, c.tok, '', 0);
+      const h1 = (s1.zones['1'].hand || []).map(x => x.i);
+      await op(c.room, c.tok, '', [{ op: 'undo' }]);
+      const s2 = await state(c.room, c.tok, '', 0);
+      const h2 = (s2.zones['1'].hand || []).map(x => x.i);
+      // 撤销后必须能再换（说明「已用」标记也回滚了）
+      const r3 = await op(c.room, c.tok, '', [{ op: 'mulligan' }]);
+      const w3 = ((r3.secret || {}).warn || []).map(x => x.msg);
+      chk('MU-04', 'undo 撤销マリガン：手牌回到原样，且「已用过」标记一并回滚（可以再换）',
+        '换牌后手牌≠原来；undo 后手牌=原来；undo 后再换不被拒',
+        `原手牌=${JSON.stringify(h0)}；换牌后=${JSON.stringify(h1)}；undo 后=${JSON.stringify(h2)}；`
+        + `undo 再换 warn=${JSON.stringify(w3)}`,
+        JSON.stringify(h1) !== JSON.stringify(h0)
+        && JSON.stringify(h2) === JSON.stringify(h0)
+        && w3.length === 0,
+        '「手牌回滚了但已用标记没回滚」是最阴的一种：玩家撤销后发现自己反而不能换牌了，'
+        + '比不给撤销更糟');
+    }
   }
 
   /* ---------- S. 场地 6 格位 + 格内三层（docs/09 §5.1 的 S-01~S-14） ---------- */
