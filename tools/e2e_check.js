@@ -1360,6 +1360,132 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       && (b.hand || []).length === 7 && (b.deck || []).length === 0 && /起始手牌 7 张/.test(bLog));
   }
 
+  /* ---------- FG. 完整对局冒烟（从开局打到分出胜负，全程无异常）----------
+     为什么加这一段：现有 296 条断言都是**单点验证**（这个 op 对不对、那个拒绝理由对不对），
+     没有一条验证「一局真的能从头打到尾」。规则补齐之后最怕的就是「每一步都对，连起来走不通」：
+     回合推进、抽牌、登场、攻击、结算、判负各自都绿，但组合起来卡在某个状态。
+     这一段故意用**最朴素的玩家操作序列**跑完整局，只问一句：全程有没有非预期的报错。 */
+  section('FG · 完整对局冒烟（开局 → 多回合 → 分出胜负）');
+  {
+    /* 每方 12 张：起始手牌 7、牌库 5 → 约 3 个回合抽空。
+       牌库太小（9 张）会在 2 步之内就判负，连「回合推进」都验不到，所以特意留 5 张。 */
+    const FG_POOL = ['CH-4630', 'CH-0062', 'CH-0067', 'CH-0009', 'CH-0006', 'CH-1126',
+      'CH-4020', 'CH-2041', 'CH-0736', 'CH-1600A', 'CH-2859A', 'CH-1532'];
+    const FG_DECK = FG_POOL.slice(0, 12);
+    const rmF = await mkRoom('fg-full-game', '');
+    const jF = await srvPost('join', { player: 'P2fg', room: rmF.room, pass: '' });
+    const RF = rmF.room, F1 = rmF.token, F2 = jF.json.token;
+    const OF = ops => op(RF, F1, '', ops);
+    const OF2 = ops => op(RF, F2, '', ops);
+
+    await OF([{ op: 'init', open: 0, cards: FG_DECK, noshuffle: 1 }, { op: 'draw', n: 7 }]);
+    await OF2([{ op: 'init', open: 0, cards: FG_DECK, noshuffle: 1 }, { op: 'draw', n: 7 }]);
+    await OF([{ op: 'janken', choice: 1 }]);
+    await OF2([{ op: 'janken', choice: 2 }]);
+
+    // 收集所有「非预期」警告：牌库不足这类是正常的，其余都算异常
+    const EXPECT_OK = /卡组已空|牌库已空|牌库不足|卡组不足|抽不到牌|已经行动过|刚登场|只能|现在不是|无法|不在自己的/;
+    const issues = [];
+    const seenOps = new Set();
+    let steps = 0, turnsSeen = 0, maxNo = 1;
+
+    const step = async (tok, ops, label) => {
+      steps++;
+      const r = await op(RF, tok, '', ops);
+      for (const wp of ops) seenOps.add(wp.op);
+      const ws = ((r.secret || {}).warn || []).map(x => x.msg);
+      for (const w of ws) if (!EXPECT_OK.test(w)) issues.push(`${label} → ${w}`);
+      return r;
+    };
+
+    // 主循环：当前 TP 抽牌 → 进 main → 尽量登场一个角色并攻击 → 结束回合 → 交棒
+    for (let guard = 0; guard < 30; guard++) {
+      let s = await state(RF, F1, '', 0);
+      if (s.over) break;                                  // 已分出胜负
+      const tp = s.turn.tp;
+      const tok = (tp === '1' ? F1 : F2);
+      maxNo = Math.max(maxNo, Number(s.turn.no || 1));
+      turnsSeen = Number(s.turn.no || 1);
+
+      // ① 抽牌（start 阶段，未抽过才抽）
+      if (s.turn.phase === 'start' && !s.turn.drawn) {
+        await step(tok, [{ op: 'warmup' }], `T${s.turn.no} warmup`);
+        s = await state(RF, F1, '', 0);
+        if (s.over) break;
+      }
+      // ② 进 main
+      if (s.turn.phase === 'start') {
+        await step(tok, [{ op: 'phaseNext' }], `T${s.turn.no} phaseNext`);
+        s = await state(RF, F1, '', 0);
+      }
+      // ③ 若有可登场的角色且 AF 有空位 → 登场（只登一张，够走主路径）
+      const zs = s.zones[tp] || {};
+      const afFree = ['G', 'H', 'I'].find(sl => !(zs.field || []).some(c => c.slot === sl && c.layer === 'char'));
+      const handChar = (zs.hand || []).find(c => /^CH-/.test(String(c.c)));
+      if (afFree && handChar && (zs.field || []).length < 2) {
+        await step(tok, [{ op: 'move', ids: [handChar.i], zone: 'field', slot: afFree }], `T${s.turn.no} 登场`);
+        s = await state(RF, F1, '', 0);
+        // ④ 刚登场的（同一回合）不攻击，只让**上回合留下的**角色攻击，
+        //    这样既不依赖旁路、也顺带验证「登场限制」在真实流程里不捣乱
+        const vet = (s.zones[tp].field || []).find(c => c.layer === 'char' && !c.jt && Number(c.r) === 0
+          && ['G', 'H', 'I'].includes(String(c.slot)) && c.i !== handChar.i);
+        if (vet && !s.battle && !s.chain) {
+          const at = await step(tok, [{ op: 'attack', ids: [vet.i] }], `T${s.turn.no} 攻击`);
+          if (at && at.battle) {
+            const defTok = (tp === '1' ? F2 : F1);
+            await step(defTok, [{ op: 'defend', ids: [] }], `T${s.turn.no} 不指定防御者`);
+            // 双方表态 + 结算（最多 4 次，直到战斗清空）
+            for (let k = 0; k < 4; k++) {
+              let sb = await state(RF, F1, '', 0);
+              if (!sb.battle) break;
+              const bt = sb.battle;
+              const btTok = (bt.pri === '1' ? F1 : F2);
+              const o = bt.ph === 'result' ? { op: 'battleResolve' } : { op: 'battlePass' };
+              await step(btTok, [o], `T${s.turn.no} 战斗${bt.ph}`);
+              if (bt.ph === 'result') break;
+            }
+          }
+        }
+      }
+      // ⑤ 结束回合、交棒
+      s = await state(RF, F1, '', 0);
+      if (s.over) break;
+      await step(tok, [{ op: 'turnPass' }], `T${s.turn.no} turnPass`);
+    }
+
+    const fin = await state(RF, F1, '', 0);
+    const finLog = (fin.log || []).map(l => l.m || '').join('\n');
+
+    chk('FG-01', '完整对局能连续跑完多个回合：全程无非预期报错、回合号单调推进',
+      `每步 op 都成功（无异常 warn）；回合号推进到 >= 2；实际执行了 >= 8 个 op`,
+      `步数=${steps}；回合号最高=${maxNo}；用到的 op=${JSON.stringify([...seenOps].sort())}；`
+      + `非预期 warn=${JSON.stringify(issues.slice(0, 5))}`,
+      issues.length === 0 && maxNo >= 3 && steps >= 8,
+      '单点断言全绿但组合起来走不通，是规则引擎最典型的回归形态。'
+      + '这一段就是那道「连起来还通吗」的闸门');
+
+    chk('FG-02', '对局最终分出胜负：牌库抽空 → over 记录败者 + 日志写明获胜',
+      'over 非空且 loser 是 1 或 2、reason=deck-empty；日志含「获胜」',
+      `over=${JSON.stringify(fin.over)}；日志尾=${JSON.stringify((fin.log || []).slice(-2).map(l => l.m))}`,
+      !!fin.over && ['1', '2'].includes(String(fin.over.loser))
+      && String(fin.over.reason) === 'deck-empty' && /获胜/.test(finLog),
+      '「打不结束」比「打错」更难发现：玩家会以为是自己操作有问题');
+
+    // FG-03：判负之后继续操作 —— 不能崩、不能改写结果
+    const loserSeat = String(fin.over.loser);
+    const afterTok = (loserSeat === '1' ? F1 : F2);
+    const afterOp = await op(RF, afterTok, '', [{ op: 'warmup' }]);
+    const afterState = await state(RF, F1, '', 0);
+    const afterWarns = ((afterOp.secret || {}).warn || []).map(x => x.msg);
+    chk('FG-03', '判负后继续操作不崩、不改写胜负记录（over 只记第一次）',
+      '已 over 后再发 op：仍返回完整 state（rev>0、无 err）、over 的 loser/reason 保持不变',
+      `再操作 warn=${JSON.stringify(afterWarns)}；再操作后 over=${JSON.stringify(afterState.over)}；rev=${afterState.rev}`,
+      !!afterState.over && String(afterState.over.loser) === loserSeat
+      && String(afterState.over.reason) === 'deck-empty' && Number(afterState.rev) > 0,
+      '判负后的操作如果能改写 over，就会出现「已经输了又被翻盘」的假象；'
+      + '崩掉则会让前端整屏空白');
+  }
+
   /* ---------- JT. 登場ターン制限（规则 1428-1438）----------
      这部分**刻意不注入测试旁路**（显式传 testNoTurnLimit:0），验的是真实规则：
        登场 → 本回合不能攻击、不能付 [T] → 自己回合开始时解除。
@@ -3260,6 +3386,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         + '卡**不在 decl**、在 trash、手牌张数不变；日志里有一条含「已结算」',
         `旧链已清=${clearedFor10}；dst=${JSON.stringify(it10.dst)}；declare warn=${JSON.stringify(warnsOf(d10).map(x => x.msg))}；`
         + `链状态=${chOf(d10) ? '有' : '无'}；EV-0639 在手=${handOf(d10, '1').some(c => c.i === CI['EV-0639'])}；`
+        + `EV-0639 按卡号在手=${JSON.stringify(handOf(d10, '1').filter(c => c.c === 'EV-0639').map(c => c.i))}；`
+        + `EV-0639 快照 id=${JSON.stringify(CI['EV-0639'])}；手牌卡号=${JSON.stringify(handOf(d10, '1').map(c => c.c))}；`
         + `EV-0639 在宣言区=${declOf(d10, '1').some(c => c.i === CI['EV-0639'])}；`
         + `declare 后 decl 命中=${inDecl10}；`
         + `结算后仍在 decl=${stillDecl10}、在 trash=${inTrash10}；手牌(declare 后)=${handBefore10}、(结算后)=${handOf(r10, '1').length}；`
