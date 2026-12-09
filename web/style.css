@@ -819,6 +819,24 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
   0%,100%{opacity:1;   box-shadow:0 0 0 0 rgba(200,40,40,.55)}
   50%    {opacity:.82; box-shadow:0 0 0 4px rgba(200,40,40,0)}
 }
+/* ── シールド区数量角标（规则 0450）────────────────────────────────────
+ * 它不是「第八个区」：不带 .zone / 不带 data-zone，也不参与区矩形统计
+ * （L-04 断言「每座位恰好七个合法区」、L-09 断言「卡组列只剩两块」都必须继续成立）。
+ * 只做一个浮在卡组堆右上角的小标，`pointer-events:none` 以免挡住卡组堆的拖拽与右键。
+ * 定位由 app.js 内联 right/top 提供（只写一边，避免 absolute 两边钉住被拉伸）。 */
+.shield-badge{
+  position:absolute;
+  z-index:6;                     /* 高于区容器（区默认 z 较低）但低于 modal(60) */
+  padding:1px 6px;
+  border-radius:9px;
+  font-size:11px; font-weight:700; line-height:1.6;
+  color:#fff;
+  background:#3f6fa8;
+  border:1px solid rgba(255,255,255,.45);
+  box-shadow:0 1px 4px rgba(0,0,0,.3);
+  pointer-events:none;           /* 只是提示：不吃拖拽 / 右键 / 点桌面 */
+  white-space:nowrap;
+}
 .badge-down{
   position:absolute;
   font-size:11px; font-weight:700; line-height:1.5;

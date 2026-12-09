@@ -148,6 +148,35 @@ function paintBattleBar(dz, p) {
   dz.appendChild(bar);
 }
 
+/* ── シールド区数量角标（规则 0450）───────────────────────────────────────
+ * 为什么是「角标」而不是「第八个区」：
+ *   桌面几何已经排满（右侧卡组列只放 deck+trash，exile/tapped 在左侧托盘行），
+ *   再塞一个区会破坏 L-04「每座位恰好七个合法区」与 L-09「卡组列只剩两块」两条既有断言。
+ *   而シールド区的实际信息只需要「有几张」—— 卡本身是公开的，点开列表能看到，不需要它占一块地。
+ *
+ * 三条实现约束（都是踩过的坑）：
+ *   ① 用**非区语义**的 class `.shield-badge`（不带 `.zone` / 不带 `data-zone`）→ 不会被 L-04 计入第八个区。
+ *   ② 独立 appendChild 到 `#table`，**不塞进 renderPile** —— renderPile 负责标准区矩形与事件绑定，
+ *      改它等于动既有 DOM 结构。
+ *   ③ absolute + left/right 只写一边（这里写 right），避免「两边同时钉住把盒子拉伸」（AGENTS §5 第 3 条同类坑）。
+ *
+ * N=0 时不渲染：无盾是常态，零值角标只是视觉噪音。
+ */
+function paintShieldBadge(t, p, cards) {
+  const n = Array.isArray(cards) ? cards.length : 0;
+  if (n <= 0) return;                                  // 无盾 → 什么都不画
+  const [dx, dy, dw] = ZR[slotOf(p)].deck;             // 贴在卡组堆的右上角
+  const b = document.createElement('div');
+  b.className = 'shield-badge';
+  b.dataset.seat = p;
+  b.textContent = '盾 ' + n;
+  // 定位：卡组堆右上角往内收 4px。只写 right/top，不写 left（见上文约束③）
+  b.style.cssText = `right:${Math.max(2, 1600 - (dx + dw) + 4)}px;top:${dy + 4}px`;
+  b.title = 'シールド区：' + n + ' 张。受到战斗伤害时可以选择用这里的 1 张代替牌库破弃'
+    + '（代替后牌库不减，但仍算受到伤害）。卡是公开的，双方都能看到卡号。';
+  t.appendChild(b);
+}
+
 // 守方选防御者：列出「自己 DF 上、与攻击者同列、未行动」的角色。
 // 复用 modal()；一条都没有时不弹，改为 toast 说明原因（比弹一个空列表好）。
 function battleDefendMenu() {
@@ -1536,6 +1565,7 @@ function renderTable() {
     bindDeclZone(dz, p, zs.decl || []);
     paintChainBar(dz, p);   // v4.0 自动结算：区名那一行显示「当前窗口 + 谁有优先权」（chain 空则什么都不画）
     paintBattleBar(dz, p);  // v4.0 战斗：显示「谁在打谁 / 轮到谁」并给出当前该做的动作（无战斗则什么都不画）
+    paintShieldBadge(t, p, zs.shield || []);   // v4.0 シールド区：卡组列上的「盾 N」数量角标
   }
   for (const tk of S.tokensUi||[]) renderToken(t, tk);
   // labels：放在两个场地区之间那条 430–470 的空白横带里，避免压住新布局下左/右两侧的个人竖栏

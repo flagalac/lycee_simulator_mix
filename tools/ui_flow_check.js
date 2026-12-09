@@ -3738,8 +3738,7 @@ function tapOps(w) {
         })()
       `);
 
-      chk('BE-01', '战斗 UI：无战斗不显示战斗条 / 攻击入口按条件出现 / 状态条随阶段给出正确按钮',
-        '① battle=null 时 #battleBar 不存在；攻击者在 main+自己回合+AF+未行动时右键菜单出现「攻击」；'
+      chk('BE-01', '战斗 UI：无战斗不显示战斗条 / 攻击入口按条件出现 / 状态条随阶段给出正确按钮',        '① battle=null 时 #battleBar 不存在；攻击者在 main+自己回合+AF+未行动时右键菜单出现「攻击」；'
         + '② ph="defend" 且轮到我 → 战斗条存在，且同时有「指定防御者」与「不指定」两个出口'
         + '（不指定是规则允许的操作，不能只给一个按钮）；'
         + '③ 点「不指定」发出 {op:"defend", ids:[]}；'
@@ -3761,6 +3760,63 @@ function tapOps(w) {
         '规则 0845/1845「防御側プレイヤーは防御の指定を行わないことができます」→ 「不指定」必须是**一等公民按钮**，'
         + '不能藏在角落或干脆不提供；否则玩家会以为非选不可，而服务端 defend 空 ids 本来就是合法的。'
         + '另一方面，优先权不在自己时绝不能给按钮 —— 点了只会收到一条拒绝提示，等于先罚玩家一次');
+
+      // ── SB-01：シールド区数量角标（规则 0450）──
+      // 核心是「角标不能变成第八个区」：带了 data-zone 或 .zone 类就会被 L-04 的区统计抓进去。
+      const sb0 = await db.w.eval(`
+        (function(){
+          S.zones['1'].shield = [];
+          renderTable();
+          return { none: !!document.querySelector('.shield-badge') };
+        })()
+      `);
+      const sb3 = await db.w.eval(`
+        (function(){
+          S.zones['1'].shield = [
+            { i: 201, c: 'CH-0009', f: true, r: 0 },
+            { i: 202, c: 'CH-0005', f: true, r: 0 },
+            { i: 203, c: 'CH-0011', f: true, r: 0 }
+          ];
+          renderTable();
+          const b = document.querySelector('.shield-badge');
+          if(!b) return { found: false };
+          const r = b.getBoundingClientRect();
+          return {
+            found: true,
+            text: b.textContent,
+            hasZoneClass: b.classList.contains('zone'),
+            hasZoneData: b.hasAttribute('data-zone'),
+            // 不能吃掉卡组堆的拖拽/右键
+            pe: getComputedStyle(b).pointerEvents,
+            hasTitle: !!b.title,
+            rect: [r.width|0, r.height|0]
+          };
+        })()
+      `);
+      await sleep(60);
+      // ⚠️ pointer-events 不能用 getComputedStyle 验：jsdom **不加载外部样式表**，
+      //    计算值恒为 'auto'，会把这个正确的实现判成红的（实测踩到）。
+      //    改为直接读 style.css 里 .shield-badge 规则，确认它声明了 pointer-events:none。
+      const cssHasPE = (() => {
+        try {
+          const css = require('fs').readFileSync(require('path').join(__dirname, '..', 'web', 'style.css'), 'utf8');
+          const m = css.match(/\.shield-badge\s*\{[^}]*\}/);
+          return !!m && /pointer-events\s*:\s*none/.test(m[0]);
+        } catch (e) { return false; }
+      })();
+      chk('SB-01', 'シールド区数量角标：有盾显示「盾 N」/ 无盾不渲染 / 不成为第八个区（规则 0450）',
+        'shield 为空时**不存在** .shield-badge（零值不产生视觉噪音）；有 3 张时角标文本为「盾 3」；'
+        + '角标**不带 .zone 类、不带 data-zone** → 不会被 L-04「每座位恰好七个合法区」统计进去；'
+        + 'style.css 里 .shield-badge 声明了 pointer-events:none（不吃卡组堆的拖拽与右键）；有 title 说明用途',
+        `空时角标=${sb0.none}；有3张时=${JSON.stringify(sb3)}；css 有 pointer-events:none=${cssHasPE}`,
+        sb0.none === false
+        && sb3.found === true && sb3.text === '盾 3'
+        && sb3.hasZoneClass === false && sb3.hasZoneData === false
+        && sb3.hasTitle === true && cssHasPE === true,
+        '规则 0450「シールドに置かれたカードは表向きで全てのプレイヤーに公開です」。'
+        + '**为什么不画成第八个区**：桌面几何已排满，且 L-04/L-09 两条既有断言钉死了「七个合法区 / 卡组列只剩两块」；'
+        + '而盾区的实际信息只有一个数字（卡本身公开、点列表可看），不值得占一块地。'
+        + '所以做成浮在卡组堆右上角的非区角标 —— 关键是它**必须不带 data-zone**，否则会被区统计算成第八个');
 
       await sleep(60);
       db.n.dom.window.close();
