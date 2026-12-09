@@ -26,6 +26,21 @@ php -S 127.0.0.1:8642 server/router.php      # 入口 http://127.0.0.1:8642/web/
   `server/router.php` 是唯一门禁（前缀白名单：只放行 `/web/` 与 `/server/api.php`）。
 - ⚠️ **8642 由 WB 托管**。CB 不要自己再起一个 —— 会抢端口，自己那个会被 reap 并报 exit code 1（别误判成崩溃）。
 
+**委派 Gemini Web 做代码研发的前置条件**（2026-12-09 实测，排查了很久，记下来省得再查）：
+
+1. **它读不到 gitee**，只认 **GitHub**。仓库镜像：`https://github.com/flagalac/lycee_simulator_mix`（自动同步、有延迟）。
+   发包前先核对 `GitHub HEAD == 本地 HEAD`，否则它读到旧版。
+2. **判断「能不能发包」必须测浏览器层，不能测命令行层**：本机用 ZeroOmega（Chrome 代理插件，只代理浏览器），
+   所以 `curl` / `Test-NetConnection` 访问 Google **恒为不通**，而浏览器完全正常。
+3. 它通过 **Chrome CDP** 驱动，不是 AgentLimb 那条通道（8765 是 AgentLimb 的，与它无关）。
+   CDP 端口是 **9229**（专用 AI Chrome），不是 9222。
+   启动：`python <plugin>/scripts/setup_skill.py --launch-ai-chrome`
+   profile 目录 `~/.gemini-web-chrome`（独立于日常 Chrome，不干扰）。
+4. 🚨 **该 profile 必须登录过一次 Google 账号**，否则 AI Studio 跳转登录页、
+   插件等不到输入框、报 `TimeoutError: ... textarea[aria-label="Enter a prompt"]`（看起来像选择器失效，其实是没登录）。
+5. 它的能力边界：**能分析、能写代码；不能读本地文件**（要本地读了打包进 prompt 给它）。
+   所以「读文档审计」委派不划算（读取的 token 省不掉），**划算的是「让它写代码」**。
+
 ## 2. 技术栈铁律
 
 | 层 | 约束 |
