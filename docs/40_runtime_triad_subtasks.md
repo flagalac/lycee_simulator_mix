@@ -95,8 +95,8 @@
 | P2 | T1-2 全量重跑 + stats | Gemini + 主控修正 | ✅ | inline 通道产出 792 行。主控修 2 缺口：preserved 分支回填 8 个元数据字段（否则 --stats 三桶全 unknown）、`dualRecordCards` 计数移到 early-continue 前。回归：verified/manual **1626/1626** 键+hash 不变；三桶分布 activation 3 / trigger 1591 / continuous 32；`--stats` 与重跑均正常。守门 docs 21/21 · engine 57/57 · `--check` ✅ · `data/ability_annotations.json` 已重跑（+14643 行纯元数据增量）。commit 见下 |
 | P3 | T1-3 文档数字锁 | 主控（D 域，即时调试） | ✅ | 主控直改 `tools/docs_claims_check.js`，加 3 条 CONTRACTS：① 三桶 schema 8 字段齐全（timing 允许 null，trigger 必填）；② verified≥1608/manual≥18 审核结论未回退；③ `dual_record_cards≥1`（基线 493）。即时调试抓到 1 次误报：把 `timing:null`（continuous/activation 本就无 timing）当缺失，已修锁口径而非改数据。`node --check` ✅ · docs **24/24**。commit 见下 |
 | P4 | T2-1 分层抽样样本 | 主控（E 域，即时调试） | ✅ | 新增 `tools/sample_annotation_review.js`（确定性等距抽样，只读），产出 `data/annotation_review_sample.json`：13 组 / 90 条去重样本（三桶各 3/20/20 + EV/IT/AR + 6 关键词 + manual_only 全量）。`サイドアタック`/`空想具現化` 落盘中为 0 → 如实记 0 并提示回 unclassified 源补查，不造样本。隔离验收 38/38（即时调试抓到 2 处**验收脚本口径**误报：跨组重复≠错、小池全量≠不足）。commit 见下 |
-| P5 | T2-2 复核落表 | 主控/审核 | ⬜ | 待执行 |
-| P6 | T3-1 Go/No-Go | Master + 主控 | ⬜ | 待实测 |
+| P5 | T2-2 复核落表 | 主控/审核 | ⛔ | 审核代理复核 90 条：三桶归类准确率 **77.8%**（70/90）＜95% 闸门。**不放行 T3**。主控抽查 5 条原始数据确认 3 个系统性缺陷属实：① `timing` 1591/1591 全 "activated"（`annotate_effects.js:271` 写死 + `:353` 优先级错误使 `inferTriggerTiming` 永不执行）；② `src_type` 只扫 raw_text 不扫 ability_name，1400+ 条 unknown（分型其实在卡名里：創作/ステップ/エスケープ/タックス…）；③ タックス 6/7 `auto_resolvable=true`（违反不代付铁律）。待 Master 裁决是否回 T0 修映射规则并重跑 T1 |
+| P6 | T3-1 Go/No-Go | Master + 主控 | ⛔ | 依赖 P5 复核过闸门；当前未过 |
 | P7 | T4-1 AST + effects 扩充 | Gemini | ⬜ | 待发包 |
 | P8 | T4-2 trigger 白名单镜像 | Gemini | ⬜ | 待发包 |
 | P9 | T4-3 activation EV/IT/AR | Gemini | ⬜ | 待发包 |
