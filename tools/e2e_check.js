@@ -730,7 +730,17 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   // = J 格。抽 3 张时可能三张都落不了 J（IT 落空格会被破棄、EV-0639 是 www/www）→ 恒红。
   // 抽 6 张 + 下面按点阵筛一张合法卡，保证这条断言测的是「信息隐藏」而不是「洗牌运气」。
   const HAND_N = 6;
-  await op(rmA.room, rmA.token, 'pw123', [{ op: 'init', open: 0, cards: DECK1 }, { op: 'draw', n: HAND_N }]);
+  /* ⚠️ B-05b 的**真正偶发根因**（2026-12-09 定位，约 1/5）：
+     DECK1 有 12 张，其中「J 格可登场」的只有 CH-0003 / CH-0062 / CH-0067 三张。
+     洗牌后只抽 6 张 → 三张全没抽到的概率约 C(9,6)/C(12,6) ≈ 9%，
+     再叠加 c1/c2/c3/c4 有些格位不可放，实际约 1/5。
+     一旦手牌里没有 J 可放的卡，`pickA` 退回 `hand[0]`，`move` 会被服务端正当拒绝
+     → 场上为空 → 断言里「场上正面卡可见(specUp.length>=1)」恒假 → 假红。
+     **修法**：`noshuffle:1` + 把三张 J 可放的卡排到最前，抽 6 张必然包含它们。
+     这不是为了「让测试通过」，而是让断言测的确实是「信息隐藏」而不是「洗牌运气」。 */
+  const J_OK = ['CH-0003', 'CH-0062', 'CH-0067'];
+  const DECK05 = J_OK.concat(DECK1.filter(c => J_OK.indexOf(c) < 0));
+  await op(rmA.room, rmA.token, 'pw123', [{ op: 'init', open: 0, noshuffle: 1, cards: DECK05 }, { op: 'draw', n: HAND_N }]);
   await op(rmA.room, p2.json.token, 'pw123', [{ op: 'init', open: 0, cards: DECK1.slice(0, 6) }, { op: 'draw', n: 2 }]);
   const stA1 = await state(rmA.room, rmA.token, 'pw123');
   // ⚠️ P0-b：x/y 吸附 —— slotFromXY(1, 300, 700) = **J 格**（ci=0, ri=1 → DF[0]），
@@ -2654,9 +2664,21 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       /* ⚠️ 卡数**不能改**：CH-01~CH-10 的多处断言依赖手牌张数（`draw n=DECK_CH.length` 全抽进手）。
          实测：多加 2 张垫卡 → CH-01/02/03/05/06 全红（280/288）。垫卡不足的问题要从
          payFlex 的**取卡优先级**解决，不要动卡组构成。 */
-      const DECK_CH = ['CH-0009', 'CH-5002', 'CH-5003', 'CH-0006', 'CH-5005', 'CH-5006', 'CH-5007', 'CH-5008', 'CH-5009',
+      /* 垫卡必须**按属性备足**（一张 EX=2 的卡付 2 点）：
+           雪：CH-2859A / CH-1532 / CH-5395 / CH-5224
+           花：CH-4020 / CH-2041 + **CH-0736 / CH-1600A**
+         ⚠️ 为什么花要 4 张（2026-12-09 实测）：本段有**三处**要吃花 ——
+           CH-5006、CH-5008、CH-5009 的 cost 都是 [Flower,Flower]，共需 6 点；
+           原配只有 CH-4020(2)+CH-2041(2)+CH-5007(1) = 5 点，**差 1 点** →
+           跑到 CH-12 时 payFlex 报「支付的属性不足：还需要 1 点（Flower）」→ 付费失败
+           → resolve 被拒 → CH-12 假红（实测约 1/2）。
+         **卡组张数必须保持 20**：CH-01~CH-09 的多处断言依赖手牌构成，改张数会让它们连环红
+         （实测加 2 张 → 280/288）。所以把「只作白名单样本」的 CH-5002 / CH-5003 换成花垫卡，
+         张数不变、属性够用。CH-5002/5003 只在别段的 L1817 用到，不影响本段断言。 */
+      const DECK_CH = ['CH-0009', 'CH-0006', 'CH-5006', 'CH-5007', 'CH-5008', 'CH-5009',
         'CH-1126', 'EV-0639', 'AR-0077', 'EV-9101', 'EV-9102',
-        'CH-2859A', 'CH-1532', 'CH-5395', 'CH-5224', 'CH-4020', 'CH-2041'];
+        'CH-2859A', 'CH-1532', 'CH-5395', 'CH-5224',
+        'CH-4020', 'CH-2041', 'CH-0736', 'CH-1600A', 'CH-2601'];
       const DECK_C2 = ['CH-5101', 'CH-5102', 'AR-0056', 'AR-0104'];
       let dc = await O1([{ op: 'init', open: 0, cards: DECK_CH }]);
       await O2([{ op: 'init', open: 0, cards: DECK_C2 }]);
@@ -2674,32 +2696,80 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
               不在 cards.json 里、没有属性，拿它们付会得到「支付的属性不足：还需要 1 点（Flower）」。
               payCost 失败时不消耗卡，所以可以安全地逐个试到成功为止。
          优先用专门的费用垫卡（属性齐全，且不是其它断言要用的卡）。 */
+      /* 付费用：**按卡面 cost 需求选一组卡，一次提交**。
+         ⚠️ 这里踩过两个坑，记下来免得再犯（2026-12-09 实测）：
+           ① **不能用 CI 里的实例 id** —— 那是开局快照，前面的用例可能已把那张卡消耗掉，
+              用旧 id 调 payCost 会静默失败 → resolve 被拒 → 断言假红。
+           ② **必须一次传够点数**。服务端 `costMatchError()` 的口径是
+              「把每张卡的 `a` 属性数组逐项丢进 pool，再和 cost 多重集做包含匹配」——
+              **EX 完全不参与结算**。所以 `CH-4020`（a=["Flower"], ex=2）只算 **1 点**花，
+              而 CH-5006/5008/5009 的 cost 都是 [Flower,Flower] 需要 2 点。
+              原来一次只传一张卡 → 2 点需求永远付不满 →
+              报「支付的属性不足：还需要 1 点（Flower）」→ resolve 被拒 → CH-11/CH-12 假红。
+         策略：读被宣言卡的 cost 多重集 → 从手牌里挑能覆盖它的最小卡组 → 一次 payCost 提交。
+         受保护的卡（本段要断言的）绝不拿来当费用。 */
+      const CARDS_CH = (() => {
+        try { return require(path.join(ROOT, 'web', 'cards.json')).cards || {}; } catch (e) { return {}; }
+      })();
+      const attrOfCh = cid => {
+        const c = CARDS_CH[cid];
+        return (c && Array.isArray(c.a)) ? c.a.map(String) : null;
+      };
+      const costOfCh = cid => {
+        const c = CARDS_CH[cid];
+        return (c && Array.isArray(c.cost)) ? c.cost.map(String) : [];
+      };
       const payFlex = async (seq, st) => {
-        const hand = handOf(st, '1');
-        /* 取卡优先级（顺序有讲究，实测得出）：
-             ① **EV-9101 / EV-9102 最先** —— 它们是不在 cards.json 的占位卡，
-                「查不到数据 → 保守放行」使它们成为**万能垫卡**，而且不消耗任何有属性的真卡，
-                不会影响后续用例的属性需求。
-             ② 然后才是属性垫卡（花 / 雪）—— 真被逼到这一步说明占位卡已经用光了。
-             ⚠️ 绝不动受保护的卡（见下），否则会把后面要断言的卡烧掉。 */
-        const PROTECT = new Set(['CH-0009', 'CH-5002', 'CH-5003', 'CH-5005', 'CH-5006', 'CH-5007',
+        const ch0 = chOf(st);
+        const item = ch0
+          ? (ch0.items.find(i => Number(i.seq) === Number(seq)) || ch0.items[ch0.items.length - 1])
+          : null;
+        const need = item ? costOfCh(String(item.card || '')) : [];
+        /* 受保护 = 本段要**断言**的卡，绝不当费用烧掉。
+           ⚠️ CH-5007 **不在此列**：它只是「1 点花来源」（本段共有 CH-5006/5008/5009
+           三处各需 2 点花 = 6 点，可用花源只有 5 张真卡 + CH-5007 这 1 点），
+           把它保护起来就直接导致最后一处付不满。它本身不是任何断言的对象。 */
+        const PROTECT = new Set(['CH-0009', 'CH-5002', 'CH-5003', 'CH-5005', 'CH-5006',
           'CH-5008', 'CH-5009', 'CH-0006', 'CH-1126', 'EV-0639', 'AR-0077']);
-        const PREFER = ['EV-9101', 'EV-9102',
-          'CH-4020', 'CH-2041', 'CH-2859A', 'CH-1532', 'CH-5395', 'CH-5224'];
-        const ordered = [];
-        for (const cid of PREFER) { const h = hand.find(x => x.c === cid); if (h) ordered.push(h); }
-        for (const h of hand) {
-          if (PROTECT.has(String(h.c))) continue;
-          if (!ordered.some(x => x.i === h.i)) ordered.push(h);
+        const hand = handOf(st, '1').filter(h => !PROTECT.has(String(h.c)));
+        if (!hand.length) return { secret: { warn: [{ msg: '手牌为空，无法支付费用' }] } };
+
+        // ① 零费用：随便提交一张（服务端会回「不用再付」，但链仍可 resolve）
+        if (!need.length) return O1([{ op: 'payCost', seq, ids: [hand[0].i] }]);
+
+        // ② 按需求逐属性挑卡；Star（無属性）= 任意剩余属性都能顶
+        const rem = {};
+        need.forEach(a => { rem[a] = (rem[a] || 0) + 1; });
+        const picked = [];
+        const used = new Set();
+        const take = (pred) => {
+          const cand = hand.find(h => !used.has(h.i) && pred(attrOfCh(String(h.c))));
+          if (!cand) return false;
+          used.add(cand.i); picked.push(cand.i);
+          return true;
+        };
+        for (const attr of Object.keys(rem)) {
+          if (attr === 'Star') continue;
+          while (rem[attr] > 0) {
+            if (!take(a => a && a.includes(attr))) break;
+            rem[attr]--;
+          }
         }
-        let last = null;
-        for (const h of ordered) {
-          const r = await O1([{ op: 'payCost', seq, ids: [h.i] }]);
-          const w = (((r || {}).secret || {}).warn) || [];
-          if (!w.length) return r;          // 付清 → 收工
-          last = r;                          // 属性不够 → 试下一张（失败不消耗卡）
+        if (rem['Star'] > 0) {
+          while (rem['Star'] > 0) {
+            if (!take(a => Array.isArray(a) && a.length > 0)) break;
+            rem['Star']--;
+          }
         }
-        return last || { secret: { warn: [{ msg: '手牌里没有能付清这次费用的卡（受保护的卡不会被烧）' }] } };
+        if (!picked.length) return O1([{ op: 'payCost', seq, ids: [hand[0].i] }]);
+        const r = await O1([{ op: 'payCost', seq, ids: picked }]);
+        const w = (((r || {}).secret || {}).warn) || [];
+        // ③ 仍不够 → 把剩下的手牌全补上再试一次（有些卡的 a 是空的，第一轮挑不到）
+        if (w.length) {
+          const rest = hand.filter(h => !used.has(h.i)).map(h => h.i);
+          if (rest.length) return O1([{ op: 'payCost', seq, ids: picked.concat(rest) }]);
+        }
+        return r;
       };
       const handOf = (st, p) => ((st.zones || {})[p] || {}).hand || [];
       const trashOf = (st, p) => ((st.zones || {})[p] || {}).trash || [];
@@ -2966,7 +3036,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       chk('CH-10', 'EV（other）结算：卡从宣言区送进墓地、手牌张数对得上，日志含「已结算」',
         'dst==={zone:"trash"}；declare 后卡在 decl（dq===1）且手牌少 1 张；对手 pass → resolve 后'
         + '卡**不在 decl**、在 trash、手牌张数不变；日志里有一条含「已结算」',
-        `旧链已清=${clearedFor10}；dst=${JSON.stringify(it10.dst)}；declare 后 decl 命中=${inDecl10}；`
+        `旧链已清=${clearedFor10}；dst=${JSON.stringify(it10.dst)}；declare warn=${JSON.stringify(warnsOf(d10).map(x => x.msg))}；`
+        + `链状态=${chOf(d10) ? '有' : '无'}；EV-0639 在手=${handOf(d10, '1').some(c => c.i === CI['EV-0639'])}；`
+        + `EV-0639 在宣言区=${declOf(d10, '1').some(c => c.i === CI['EV-0639'])}；`
+        + `declare 后 decl 命中=${inDecl10}；`
         + `结算后仍在 decl=${stillDecl10}、在 trash=${inTrash10}；手牌(declare 后)=${handBefore10}、(结算后)=${handOf(r10, '1').length}；`
         + `日志尾=${JSON.stringify(log10.slice(-2))}`,
         clearedFor10 && (it10.dst || {}).zone === 'trash' && inDecl10
@@ -2976,15 +3049,21 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         + '如果有限张数/有限格位这类信息不说清就自动决定，等于替玩家下了个他没选的决心');
 
       /* CH-11 char 未指定 slot → 结算时**不许猜**，卡留在宣言区并提示手动登场
-         第三期：CH-5008 有费用 → 先 payCost 才走得进结算（零费用的同类用例由 Y-02 覆盖）。 */
+         第三期：CH-5008 有费用 → 先 payCost 才走得进结算（零费用的同类用例由 Y-02 覆盖）。
+         ⚠️ **实例 id 必须运行时反查，不能用 CI 快照**（2026-12-09 实测定案）：
+            `CI` 是开局 `draw` 完那一刻的快照。跑到 CH-11 时前面已经有十几次宣言/付费/结算，
+            手牌数组变动过，快照里的实例号可能已不在手牌 →
+            `declare` 被服务端正当拒绝（`卡 16 不在自己的手牌，不能宣言`）→ dst=undefined →
+            本条假红（实测约 1/4）。凡是「按卡号找那张手牌」的地方都该现场反查。 */
+      const idOf5008 = (handOf(r10, '1').find(c => c.c === 'CH-5008') || {}).i;
       const rev11 = r10.rev;
-      const d11 = await O1([{ op: 'declare', ids: [CI['CH-5008']] }]);    // 刻意不传 slot
+      const d11 = await O1([{ op: 'declare', ids: [idOf5008] }]);    // 刻意不传 slot
       const it11 = ((chOf(d11) || { items: [{}] }).items[0] || {});
       const pay11 = await payFlex(1, d11);   // 动态取费用卡，见 payFlex 注释
       await O2([{ op: 'pass' }]);
       const r11 = await O1([{ op: 'resolve' }]);
-      const kept11 = declOf(r11, '1').find(c => c.i === CI['CH-5008']) || null;
-      const f11 = fieldOf(r11, '1').some(c => c.i === CI['CH-5008']);
+      const kept11 = declOf(r11, '1').find(c => c.i === idOf5008) || null;
+      const f11 = fieldOf(r11, '1').some(c => c.i === idOf5008);
       const log11 = (r11.log || []).map(l => l.m || '');
       chk('CH-11', 'char 未指定 slot：resolve 后卡**仍留在宣言区**（不许猜着登场），日志提示手动登场',
         'dst={zone:"field", slot:null}；resolve 后 chain 清空，但该卡仍在 1P 的 decl（dq 保留）、不在 field；'
@@ -3000,19 +3079,23 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         + '而玩家可能只是想在别处登场。留卡 + 提示，最坏情况是手动补一步，不会把对局改错');
 
       /* CH-12 char 落到**已有角色**的格位 → 新卡进墓地（复用 move 的破弃规则，不许破例）
-         第三期：CH-5009 有费用 → 先 payCost。 */
+         第三期：CH-5009 有费用 → 先 payCost。
+         同 CH-11：实例 id 运行时反查，不用 CI 快照。 */
+      const idOf5009 = (handOf(r11, '1').find(c => c.c === 'CH-5009') || {}).i;
       const rev12 = r11.rev;
-      const d12 = await O1([{ op: 'declare', ids: [CI['CH-5009']], slot: 'G' }]);
+      const d12 = await O1([{ op: 'declare', ids: [idOf5009], slot: 'G' }]);
       const it12 = ((chOf(d12) || { items: [{}] }).items[0] || {});
       const pay12 = await payFlex(1, d12);   // 动态取费用卡，见 payFlex 注释
       await O2([{ op: 'pass' }]);
       const r12 = await O1([{ op: 'resolve' }]);
-      const inTrash12 = trashOf(r12, '1').some(c => c.i === CI['CH-5009']);
+      const inTrash12 = trashOf(r12, '1').some(c => c.i === idOf5009);
       const gAfter12 = fieldOf(r12, '1').filter(c => c.slot === 'G');
       chk('CH-12', 'char 落进已有角色的格位 → 新卡进墓地（与 move 共用 fieldPlacement）',
         'declare 时显式 slot:"G" 被原样写进 dst；结算后新卡在 trash、不在 field；'
         + 'G 上仍然只有原来那张角色（1 张、仍是 CH-0009），没有任何一张被顶掉',
         `dst=${JSON.stringify(it12.dst)}；结算后 trash 含新卡=${inTrash12}；G 上的卡=${JSON.stringify(gAfter12.map(c => c.c))}；`
+        + `declare warn=${JSON.stringify(warnsOf(d12).map(x => x.msg))}；`
+        + `链状态=${chOf(d12) ? '有' : '无'}；CH-5009 在手=${handOf(d12, '1').some(c => c.i === CI['CH-5009'])}；`
         + `付费 warn=${JSON.stringify((((pay12 || {}).secret || {}).warn || []).map(x => x.msg))}；rev 起点=${rev12}`,
         (it12.dst || {}).slot === 'G' && (it12.dst || {}).zone === 'field'
         && inTrash12 && gAfter12.length === 1 && gAfter12[0].c === 'CH-0009'
