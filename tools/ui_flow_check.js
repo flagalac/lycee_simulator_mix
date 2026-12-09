@@ -120,14 +120,18 @@ async function boot(o) {
   // 默认不注入（既有用例都是在「没有增强层」的前提下写的断言，贸然全量注入会改变它们的观测面），
   // 只有显式 o.extras 的用例才按真实顺序插在 app.js 之前。
   if (o.extras) inject(SRC['extras.js']);
-  inject(SRC['app.js']); inject(SRC['gallery.js']);
-  // v2.4（docs/17 §4.4）：decl.js 是宣言区的渲染器（window.LyceeDecl）。真实 index.html 里它排在
-  // gallery.js 之后、auth.js 之前；**必须注入**，否则 app.js 里的 `window.LyceeDecl?.render?.(...)`
-  // 会静默返回 null —— 桌面上根本没有宣言区，而服务端 decl 里明明有数据（这正是「可选链吞掉整块区」的经典假绿）。
+  /* ⚠️ 注入顺序必须与真实 index.html 的**执行**顺序一致，不是与标签书写顺序一致。
+     `index.html` 里 `app.js` 是 `<script type="module">` —— module 脚本**默认 defer**，
+     所以它在所有 classic script（zh/detail/engine/rules/extras/gallery/decl/auth/decklib）**之后**才执行。
+     旧版这里把 app.js 放在 gallery/decl 之前注入，等于在测一个**生产上不存在**的加载顺序：
+     gallery.js / decl.js 先拿到 LyceeApp 再初始化，而生产里它们初始化时 LyceeApp 还不存在。
+     每个模块目前都用 `window.LyceeApp && typeof ... === 'function'` 惰性守卫，所以两种顺序都能跑；
+     但「能跑」不等于「测的是同一个东西」。改成真实顺序，闸门才对得上生产。 */
+  inject(SRC['gallery.js']);
   inject(SRC['decl.js']);
-  // docs/14 Phase 1：账号 + 卡组库两个新模块。默认不注入 —— 既有 98 条断言的观测面
-  // 是在「没有这两个模块」的前提下写的，全量注入会平白多出 authBar 文案变化等噪音。
+  // docs/14 Phase 1：账号 + 卡组库两个新模块。默认不注入 —— 既有断言观测面是在「没有这两个模块」下写的。
   if (o.auth) { inject(SRC['auth.js']); inject(SRC['decklib.js']); }
+  inject(SRC['app.js']);   // module → 最后执行（与 index.html 一致）
   const t0 = Date.now();
   while (Date.now() - t0 < 90000) {
     try { if (w.LyceeApp && Object.keys(w.LyceeApp.getCards()).length > 9000) break; } catch (e) { }

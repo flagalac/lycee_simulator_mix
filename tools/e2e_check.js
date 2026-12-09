@@ -1755,6 +1755,34 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     }
   }
 
+  /* ---------- TXT. 文案铁律守门（AGENTS §4：玩家可见字符串里不许出现规则行号）----------
+     为什么需要：`U-E11` 那条护栏只扫**前端 DOM**，扫不到服务端下发的 warn / addLog 文案 ——
+     而那些红字是玩家真会看到的。2026-12-09 审计发现 **api.php 里有 10 处**违规
+     （「（规则 1289）」「（规则 1000/1005）」…），而且当时**有 4 条断言在验证「消息里含 997/1289」**，
+     等于把违规编码成了期望值 —— 改文案反而把测试改红了。
+     这条守门把「api.php 的字符串字面量不含 规则+数字」变成硬约束。 */
+  section('TXT · 文案铁律：服务端下发给玩家的字符串里不含规则行号');
+  {
+    const fsT = require('fs');
+    const pathT = require('path');
+    const apiSrc = fsT.readFileSync(pathT.join(ROOT, 'server', 'api.php'), 'utf8');
+    const offenders = [];
+    apiSrc.split(/\r?\n/).forEach((line, i) => {
+      const tr = line.trim();
+      // 注释里的行号是**允许**的（AGENTS §4 明确「行号只允许出现在代码注释与 docs/」）
+      if (tr.startsWith('//') || tr.startsWith('*') || tr.startsWith('/*')) return;
+      const strs = [...line.matchAll(/'([^']*)'|"([^"]*)"/g)].map(m => (m[1] !== undefined ? m[1] : m[2]));
+      for (const s of strs) {
+        if (/规则\s*[0-9０-９]/.test(s)) { offenders.push('L' + (i + 1) + ': ' + s.slice(0, 60)); break; }
+      }
+    });
+    chk('TXT-01', 'api.php 的字符串字面量里不含「规则+数字」（玩家可见文案的铁律）',
+      '违规数 = 0',
+      `违规 ${offenders.length} 处 ${JSON.stringify(offenders.slice(0, 4))}`,
+      offenders.length === 0,
+      '注释里写行号是允许的（给开发者看）；但 warn/addLog 的字符串会被玩家看到，不允行号');
+  }
+
   section('MU · マリガン 引き直し（真实 HTTP 双座位）');
   {
     const DECK_MU = ['CH-0003', 'CH-0062', 'CH-0067', 'CH-0009', 'CH-0006', 'CH-1126',
@@ -2150,10 +2178,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const blocked = await O1([{ op: 'wakeup', ids: [TID[TCH[0]]] }]);                // 第 2 次 → 应被拒
     const warns = (blocked.secret && blocked.secret.warn) || [];
     chk('T-09', '同一角色在一次唤醒中不能唤醒两次（规则 990/994/997）',
-      '第 2 次唤醒被拒：rev 不变、卡仍在场上 r=1、返回 secret.warn 指明 997',
+      '第 2 次唤醒被拒：rev 不变、卡仍在场上 r=1、secret.warn 里有「已唤醒过一次」这条理由',
       `第1次唤醒=${warm1}；rev ${revB}→${blocked.rev}；仍 r=1=${(fl(blocked).find(c => c.c === TCH[0]) || {}).r}；warn=${JSON.stringify(warns)}`,
       warm1 && blocked.rev === revB && (fl(blocked).find(c => c.c === TCH[0]) || {}).r === 1
-      && warns.some(v => v.op === 'wakeup' && Array.isArray(v.ids) && v.ids.includes(TID[TCH[0]]) && /997/.test(v.msg || '')),
+      && warns.some(v => v.op === 'wakeup' && Array.isArray(v.ids) && v.ids.includes(TID[TCH[0]]) && /已唤醒过一次/.test(v.msg || '')),
       '997：「１回の抽牌で同じキャラを２回指定することはできません」');
 
     const afterEnd = await O1([{ op: 'turnEnd' }]);
@@ -2261,14 +2289,14 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const p2Warn = ((p2Still.secret || {}).warn) || [];
     const okP2Still = p2Still.rev === revP2Before
       && rOf(p2Still, '2', p2id) === 1
-      && p2Warn.some(x => x.op === 'wakeup' && Array.isArray(x.ids) && x.ids.includes(p2id) && /997/.test(x.msg || ''));
+      && p2Warn.some(x => x.op === 'wakeup' && Array.isArray(x.ids) && x.ids.includes(p2id) && /已唤醒过一次/.test(x.msg || ''));
 
     await O2([{ op: 'turnEnd' }]);                                    // P2 自己结束回合后应解锁
     const p2Ok = await p2Wake();
     const okP2Ok = rOf(p2Ok, '2', p2id) === 0;
 
     chk('V-03', 'turnEnd 只清自己座位：P1 结束后 P2 的唤醒计数不受影响',
-      'P1 结束回合后自己可再次唤醒；P2 没结束回合，其第 2 次唤醒仍被拒（rev 不变、卡仍 r=1、warn 含 997）；'
+      'P1 结束回合后自己可再次唤醒；P2 没结束回合，其第 2 次唤醒仍被拒（rev 不变、卡仍 r=1、warn 含「已唤醒过一次」）；'
       + 'P2 自己 turnEnd 后才解锁',
       `P1：第1次唤醒=${okP1First} → 第2次被拒=${okP1Blocked} → turnEnd 后唤醒=${okP1After}；`
       + `P2：第1次唤醒=${okP2First} → 第2次被拒=${okP2Blocked1} → P1 turnEnd 后仍被拒=${okP2Still}`
@@ -2464,7 +2492,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         const warns = ((r.secret || {}).warn) || [];
         return {
           label, revSame: r.rev === b.rev, stateSame: snap(r) === snap(b),
-          hit1289: warns.some(w => w.op === 'pay' && /1289/.test(w.msg || '')),
+          hasReason: warns.some(w => w.op === 'pay' && /卡 \d+/.test(w.msg || '')),
           msgs: warns.map(w => (w.msg || '').slice(0, 60)),
         };
       };
@@ -2478,13 +2506,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       await O1([{ op: 'move', ids: [ID['CH-7002']], zone: 'tapped' }]);
       const c5 = await probe('⑤横置区的卡', [ID['CH-7002']]);
       const all = [c1, c2, c3, c3b, c4, c5];
-      const fmt = a => a.map(x => `${x.label}:rev不动=${x.revSame}/状态不变=${x.stateSame}/含1289=${x.hit1289}`).join('；');
+      const fmt = a => a.map(x => `${x.label}:rev不动=${x.revSame}/状态不变=${x.stateSame}/含拒绝理由=${x.hasReason}`).join('；');
       chk('W-04', '{op:"pay"} 五条前置校验：对手卡 / 已行动(r=1) / 非角色 / 脏 id / 横置区 各自被拒',
         '①对手场上角色 ②同一张卡第二次支付（r===1，1289）③非角色(area 与 item 各一条) ④不存在的 id '
         + '⑤横置区里的卡（不是场上角色）—— '
-        + '每一条都必须：rev 不变 + 桌面状态逐字段不变 + secret.warn 的 msg 含「1289」',
+        + '每一条都必须：rev 不变 + 桌面状态逐字段不变 + secret.warn 的 msg 含拒绝理由（不能再次支付 / 不是角色卡 / 不在自己的场上 等）',
         `${fmt(all)}；msg=${JSON.stringify(all.map(x => x.msgs))}`,
-        all.length === 6 && all.every(x => x.revSame && x.stateSame && x.hit1289),
+        all.length === 6 && all.every(x => x.revSame && x.stateSame && x.hasReason),
         '五条被拒路径共用同一个 warn 前缀（规则 1286/1289），但**分流点不同**：'
         + '若某条没被挡住（例如把对手的卡按成已行动），对手会直接失去攻击与能力使用资格 —— 是能让人输掉的状态变更；'
         + '②尤其容易漏：v1.6 卡不再离开 field，判断「已行动」只能靠 r===1，漏了它同一张卡能被反复支付');
@@ -2574,7 +2602,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       const blocked1 = await op(rm6.room, rm6.token, '', [{ op: 'wakeup', ids: [cid6] }]);
       const wB1 = ((blocked1.secret || {}).warn) || [];
       const oldKeyRead = ((blocked1.zones['1'].field || []).find(c => c.i === cid6) || {}).r === 1
-        && wB1.some(x => x.op === 'wakeup' && /997/.test(x.msg || ''));
+        && wB1.some(x => x.op === 'wakeup' && /已唤醒过一次/.test(x.msg || ''));
       // turnEnd 后唤醒成功 → 再支付 [T] → 第二次唤醒仍被拒（计数没归零）
       await op(rm6.room, rm6.token, '', [{ op: 'turnEnd' }]);
       const ok1 = await op(rm6.room, rm6.token, '', [{ op: 'wakeup', ids: [cid6] }]);
@@ -2585,13 +2613,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       const wB2 = ((blocked2.secret || {}).warn) || [];
       const secondBlocked = blocked2.rev === revPre6
         && ((blocked2.zones['1'].field || []).find(c => c.i === cid6) || {}).r === 1
-        && wB2.some(x => x.op === 'wakeup' && /997/.test(x.msg || ''));
+        && wB2.some(x => x.op === 'wakeup' && /已唤醒过一次/.test(x.msg || ''));
 
       chk('W-06', '旧房间兼容：turn 键缺失时懒补默认值，老键 warmup 的值被读入且唤醒计数不归零',
         '① act=state 返回干净 JSON（无 Notice 污染）；'
         + '② turn 被懒补成 {no:1,tp:"1",phase:"start",drawn:false}（drawn 是新键，老房间默认「本回合还没抽」）；'
         + '③ wakeup 与 warmup 都不下发（私密）；'
-        + '④ 老键 warmup 里已有的名单被读到（第一次唤醒即被 997 拒），turnEnd 后唤醒成功、再支付后第二次唤醒仍被拒',
+        + '④ 老键 warmup 里已有的名单被读到（第一次唤醒即被拒，理由是「已唤醒过一次」），turnEnd 后唤醒成功、再支付后第二次唤醒仍被拒',
         `①clean=${cleanOK(raw6)}；②turn=${turnLazy}；`
         + `③下发 wakeup=${Object.prototype.hasOwnProperty.call(v6, 'wakeup')} warmup=${Object.prototype.hasOwnProperty.call(v6, 'warmup')}；`
         + `④老键读入=${oldKeyRead}（warn=${JSON.stringify(wB1.map(x => x.msg))}）；唤醒成功=${firstOK}；`

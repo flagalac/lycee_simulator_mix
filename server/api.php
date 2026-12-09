@@ -1802,7 +1802,7 @@ function wakeupSplit(array $r, string $seat, array $op): array {
         // 997 先判：已经摇醒过的卡即便此刻 r=0，也必须报「已唤醒过」而不是含糊的「不是已行动」，
         // 否则玩家会以为是 r 值没写对，反复点同一个按钮。
         if (in_array($cid, $used, true)) {
-            $blocked[] = [$cid, "卡 $cid 本回合已唤醒过一次（规则 990/994/997：同一角色不能指定两次），请先结束回合"];
+            $blocked[] = [$cid, "卡 $cid 本回合已唤醒过一次（同一角色不能指定两次），请先结束回合"];
             continue;
         }
         if ((int)($card['r'] ?? 0) !== 1) {
@@ -1855,7 +1855,7 @@ function paySplit(array $r, string $seat, array $op): array {
         //    这正是 v1.6 取代旧实现里「卡在 tapped 区」那条判断的分流点：现在卡不离开 field，
         //    判定依据变成 r===1（原地躺着）。缺了这条，同一张卡可以被反复支付，等于白送行动点。
         if ((int)($card['r'] ?? 0) === 1) {
-            $blocked[] = [$cid, "卡 $cid 已是「行動済み」状态（r=1），不能再次支付 [T]（规则 1289）"];
+            $blocked[] = [$cid, "卡 $cid 已是「行動済み」状态（r=1），不能再次支付 [T]"];
             continue;
         }
         // ⑤ 格位必须定得下来：支付后卡**仍要占据原格**（docs/13 §3.1），没有格位就没有「占哪一格」可言。
@@ -2904,7 +2904,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $secret['warn'][] = ['op' => 'rotate', 'ids' => $rotBlocked,
                                      // 归位 ＝ 唤醒（990/994/997）；抽牌（1002/1005）是「抽 2 张」，
                                      // 曾把这条写成后者 —— 玩家照提示去找「抽牌」只会找到抽牌按钮，永远归不了位（W-01 抓到）
-                                     'msg' => '已行动角色不能 rotate（r 未改变）：归位请走「唤醒」（规则 990/994/997），rotate 只用于物理横放'];
+                                     'msg' => '已行动角色不能 rotate（r 未改变）：归位请走「唤醒」，rotate 只用于物理横放'];
                 if (!$rotIds) continue;             // 全部是已行动角色 → 整条 op 跳过
                 $op['ids'] = $rotIds;               // 混选 → 只旋转没被拦的那些
             }
@@ -2932,7 +2932,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
         if ($t === 'phaseNext') {
             if (sstr($r['turn']['phase'] ?? 'start') === 'end') {
                 $secret['warn'][] = ['op' => 'phaseNext', 'ids' => [],
-                                     'msg' => '结束阶段已是最后阶段，交棒请点回合结束（规则 944-953）'];
+                                     'msg' => '结束阶段已是最后阶段，交棒请点回合结束'];
                 continue;                            // rev 不变、不压快照
             }
             // 只有 TP 能推进阶段。这是**服务端**门禁，不是只靠前端置灰 ——
@@ -2940,7 +2940,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
             // 对手的宣称窗口（0601/0602）就被单方面关闭，属于对局完整性问题而不只是错觉。
             if ($seat !== sstr($r['turn']['tp'] ?? '1')) {
                 $secret['warn'][] = ['op' => 'phaseNext', 'ids' => [],
-                                     'msg' => '只有 TP 能推进阶段（规则 980）；当前 TP 是 P' . sstr($r['turn']['tp'] ?? '1')];
+                                     'msg' => '只有 TP 能推进阶段；当前 TP 是 P' . sstr($r['turn']['tp'] ?? '1')];
                 continue;                            // rev 不变、不压快照
             }
         }
@@ -2949,7 +2949,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
             // 让 NTP 也能点，等于允许对手在自己回合里强行推进回合，比 UI 上的误点严重得多。
             if (sstr($r['turn']['tp'] ?? '1') !== $seat) {
                 $secret['warn'][] = ['op' => 'turnPass', 'ids' => [],
-                                     'msg' => '只有 TP 能交棒（规则 980）；当前 TP 是 P' . sstr($r['turn']['tp'] ?? '1')];
+                                     'msg' => '只有 TP 能交棒；当前 TP 是 P' . sstr($r['turn']['tp'] ?? '1')];
                 continue;                            // rev 不变、不压快照
             }
         }
@@ -2961,7 +2961,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 foreach ($payBlocked as $b) {
                     // 逐条给原因：混选时玩家要知道「哪张因为什么付不了」，而不是一条笼统的「支付失败」
                     $secret['warn'][] = ['op' => 'pay', 'ids' => [$b[0]],
-                                         'msg' => '无法支付 [T]（规则 1286/1289）：' . $b[1]];
+                                         'msg' => '无法支付 [T]：' . $b[1]];
                 }
                 if (!$payOk) continue;               // 全部被拦 → 整条 op 跳过，rev 不动
                 $op['ids'] = $payOk;                 // 混选 → 只支付合规的那几张
@@ -2975,17 +2975,17 @@ function applyOps(array &$r, string $seat, array $ops): array {
             $phW = sstr($r['turn']['phase'] ?? 'start');
             if ($seat !== $tpW) {
                 $secret['warn'][] = ['op' => 'warmup', 'ids' => [],
-                                     'msg' => '抽牌是 TP 的开始阶段手順（规则 1002/1005）；当前 TP 是 P' . $tpW];
+                                     'msg' => '抽牌是 TP 的开始阶段手順；当前 TP 是 P' . $tpW];
                 continue;                            // rev 不变、不压快照
             }
             if ($phW !== 'start') {
                 $secret['warn'][] = ['op' => 'warmup', 'ids' => [],
-                                     'msg' => '抽牌只在开始阶段执行（规则 1002/1005），当前是' . phaseLabel($phW)];
+                                     'msg' => '抽牌只在开始阶段执行，当前是' . phaseLabel($phW)];
                 continue;
             }
             if (!empty($r['turn']['drawn'])) {
                 $secret['warn'][] = ['op' => 'warmup', 'ids' => [],
-                                     'msg' => '本回合已经抽过牌了（规则 1005：一回合一次，到此回合结束前不重复）'];
+                                     'msg' => '本回合已经抽过牌了（一回合一次，到此回合结束前不重复）'];
                 continue;
             }
         }
