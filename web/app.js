@@ -241,7 +241,7 @@ function supportForTarget(targetI) {
   }
   // 唯一候选 → 直接执行（最常见的情况，不让人多点一次）
   if (cand.length === 1) {
-    op({ op: 'support', ids: [cand[0].i, targetI] });
+    op({ op: 'ability', name: 'サポーター', ids: [cand[0].i, targetI] });
     return true;
   }
   // 多个候选 → 让玩家挑
@@ -254,7 +254,7 @@ function supportForTarget(targetI) {
       x.className = 'mitem';
       x.textContent = `${cname(c.c)}（${c.slot} · 卡 ${c.i}）`;
       x.title = '选它作为支援者：会支付它的行动状态';
-      x.onclick = () => { closeModal(); op({ op: 'support', ids: [c.i, targetI] }); };
+      x.onclick = () => { closeModal(); op({ op: 'ability', name: 'サポーター', ids: [c.i, targetI] }); };
       w.appendChild(x);
     }
   });
@@ -2641,6 +2641,13 @@ function fieldCardMenu(p, c) {
       mk('→ 我方卡组顶', ()=>op({op:'move', ids:[c.i], zone:'deck', where:'top'}));
       mk('→ 墓地', ()=>op({op:'move', ids:[c.i], zone:'trash'}));
       mk('→ 除外', ()=>op({op:'move', ids:[c.i], zone:'exile'}));
+      // シールド（盾区）：规则 0831-0845 里它是**独立卡片置き场**、表向き公开、有顺序。
+      // 2026-12-09 发现：此前**没有任何界面入口**能把卡放进盾区（服务端有 shieldAdd op，前端从不发送），
+      // 而开局空盾是符合规则的（只有「シールド＋１/＋Ｘ」这类效果会往里放卡），
+      // 所以这等于「手工桌面下盾区永远用不了」。补一个搬运入口，走统一 move（与其它区同一实现）。
+      mk('→ 盾区（シールド）', ()=>op({op:'move', ids:[c.i], zone:'shield'}),
+         '把这张卡放进自己的盾区。盾区是公开区、有顺序；受到战斗伤害时可以选择用盾区 1 张代替牌库破弃'
+         + '（仍算受到 1 点伤害）。开局时盾区是空的 —— 只有「シールド＋１/＋Ｘ」这类效果会往里放卡');
       // 送对方场地沿用同一字母：格位是持有者视角，对方用自己的 G~L
       // 守卫：本菜单的卡在**己方 field** 上（fieldCardMenu 只由 renderField 调用），
       // deployBlocked 只认「手里还有这张卡」⇒ 这里恒放行；留着是防菜单被复用到手牌入口时漏拦。

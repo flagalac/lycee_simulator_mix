@@ -1761,6 +1761,67 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
      （「（规则 1289）」「（规则 1000/1005）」…），而且当时**有 4 条断言在验证「消息里含 997/1289」**，
      等于把违规编码成了期望值 —— 改文案反而把测试改红了。
      这条守门把「api.php 的字符串字面量不含 规则+数字」变成硬约束。 */
+  /* ---------- OPS. 前端 op 名必须存在于服务端（静默无操作是最难发现的失败）----------
+     2026-12-09 实测的真 bug：`web/app.js` 的支援入口发的是 `{op:'support'}`，
+     而服务端**根本没有 `support` 这个 op**（支援是 `ability` 的一个分支）。
+     更糟的是 `applyOps` 的 switch **没有 default 分支** → 未知 op 被**静默忽略**：
+     玩家点「支援」既不生效、也没有任何提示，看起来就像按钮坏了。
+     这条守门把「前端发了个服务端不认识的 op」变成会红的硬错误。 */
+  section('OPS · 前端发送的 op 名必须都能被服务端识别');
+  {
+    const fsO = require('fs');
+    const pathO = require('path');
+    const apiSrcO = fsO.readFileSync(pathO.join(ROOT, 'server', 'api.php'), 'utf8');
+    const serverOps = new Set([...apiSrcO.matchAll(/^\s+case '([a-zA-Z]+)': \{/gm)].map(m => m[1]));
+
+    const webFilesO = ['app.js', 'rules.js', 'extras.js', 'gallery.js', 'detail.js', 'decl.js', 'auth.js', 'decklib.js'];
+    const unknown = [];
+    const used = new Set();
+    for (const f of webFilesO) {
+      const p = pathO.join(ROOT, 'web', f);
+      if (!fsO.existsSync(p)) continue;
+      const src = fsO.readFileSync(p, 'utf8');
+      for (const m of src.matchAll(/op\s*:\s*'([a-zA-Z]+)'/g)) {
+        used.add(m[1]);
+        if (!serverOps.has(m[1])) unknown.push(f + ': ' + m[1]);
+      }
+    }
+    chk('OPS-01', '前端发起的每个 op 名都能在 server 的 applyOps 里找到对应 case',
+      '未知 op = 0',
+      `前端用到 ${used.size} 个 op；服务端 ${serverOps.size} 个；未知 ${unknown.length} 个 ${JSON.stringify([...new Set(unknown)].slice(0, 6))}`,
+      unknown.length === 0,
+      '服务端 applyOps 没有 default 分支：未知 op 会被静默跳过，'
+      + '玩家看到的是「点了没反应」—— 这种失败没有任何日志可查');
+
+    /* SH-01：盾区必须能靠界面搬运进去。
+       规则 0831-0845：シールド 是独立卡片置き场、**表向き公开**、有顺序。
+       开局空盾是符合规则的（只有「シールド＋１/＋Ｘ」这类效果会往里放卡），
+       但 2026-12-09 之前**没有任何界面入口**能放卡进去 —— 手工桌面下盾区永远用不了。
+       这里钉两件事：① move → shield 能成功；② 盾区是公开区，对手看得见卡号。 */
+    {
+      const rmSh = await mkRoom('sh-shield-zone', '');
+      const jSh = await srvPost('join', { player: 'P2sh', room: rmSh.room, pass: '' });
+      const S2sh = jSh.json.token;
+      await op(rmSh.room, rmSh.token, '', [{ op: 'init', open: 0, cards: ['CH-0003', 'CH-0062', 'CH-0067', 'CH-4630'], noshuffle: 1 }, { op: 'draw', n: 4 }]);
+      await op(rmSh.room, S2sh, '', [{ op: 'init', open: 0, cards: ['CH-0404B', 'CH-2041', 'CH-0736', 'CH-1600A'], noshuffle: 1 }, { op: 'draw', n: 4 }]);
+      const st0 = await state(rmSh.room, rmSh.token, '', 0);
+      const mvCard = (st0.zones['1'].hand || [])[0];
+      const mvR = await op(rmSh.room, rmSh.token, '', [{ op: 'move', ids: [mvCard.i], zone: 'shield' }]);
+      const stMine = await state(rmSh.room, rmSh.token, '', 0);
+      const stFoe = await state(rmSh.room, S2sh, '', 0);
+      const mineShield = (stMine.zones['1'].shield || []);
+      const foeSees = (stFoe.zones['1'].shield || []);
+      chk('SH-01', '盾区可由界面搬运进入，且是**公开区**（对手看得见卡号）',
+        'move→shield 成功；自己的盾区 1 张；对手视角下同一张卡号不为 null',
+        `warn=${JSON.stringify(((mvR.secret || {}).warn || []).map(x => x.msg))}；`
+        + `我方盾区=${mineShield.length} 张；对手看到的=${JSON.stringify(foeSees.map(c => c.c))}`,
+        mineShield.length === 1
+        && foeSees.length === 1 && foeSees[0].c === mvCard.c,
+        '盾区是表向き公开（规则 0839-0840），所以它必须和手牌/牌库走**相反**的可见性 —— '
+        + '如果这里也变成 null，说明 hideCard 把公开区误判成私密区');
+    }
+  }
+
   section('TXT · 文案铁律：服务端下发给玩家的字符串里不含规则行号');
   {
     const fsT = require('fs');
@@ -3224,6 +3285,25 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       dc = await O1([{ op: 'draw', n: DECK_CH.length }]);
       const d2ch = await O2([{ op: 'draw', n: DECK_C2.length }]);
       const CI = {}, C2 = {};
+      /* 确保某张卡号**当前真的在手牌**里，返回它的实例 id（找不到返回 undefined）。
+         为什么需要：本段与 DC 段同房、共用执行顺序，前面的用例会消耗卡；
+         后面断言若「假定某张卡还在手」，就会随执行顺序偶发假红
+         （CH-10 的 EV-0639、CH-11 的 CH-5008、CH-12 的 CH-5009 都踩过）。
+         不在手就从自己的任意区搬回来 —— 这是**测试准备**，不改产品行为：
+         服务端 move 本来就允许手牌与各区互搬。 */
+      const ensureInHand = async (cid) => {
+        let st = await state(RD, rmD.token, '', 0);
+        const got = (handOf(st, '1').find(c => c.c === cid) || {}).i;
+        if (got) return got;
+        for (const zn of ['decl', 'trash', 'exile', 'field', 'tapped', 'deck']) {
+          const one = ((st.zones['1'] || {})[zn] || []).find(c => c.c === cid);
+          if (!one) continue;
+          await O1([{ op: 'move', ids: [one.i], zone: 'hand' }]);
+          st = await state(RD, rmD.token, '', 0);
+          return (handOf(st, '1').find(c => c.c === cid) || {}).i;
+        }
+        return undefined;
+      };
       for (const c of dc.zones['1'].hand) CI[c.c] = c.i;
       for (const c of d2ch.zones['2'].hand) C2[c.c] = c.i;
       const chOf = st => st.chain || null;
@@ -3563,23 +3643,24 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       const st09c = await O1([{ op: 'resolve' }]);
       const clearedFor10 = chOf(st09c) === null;           // 三条都结算完 → 链清空
       const rev10 = st09c.rev;
-      const d10 = await O1([{ op: 'declare', ids: [CI['EV-0639']] }]);   // EV 不需要 slot
+      const ev10 = await ensureInHand('EV-0639');   // 见 ensureInHand 注释：不假定它还在手
+      const d10 = await O1([{ op: 'declare', ids: [ev10] }]);   // EV 不需要 slot
       const it10 = ((chOf(d10) || { items: [{}] }).items[0] || {});
-      const inDecl10 = declOf(d10, '1').some(c => c.i === CI['EV-0639'] && Number(c.dq) === 1);
+      const inDecl10 = declOf(d10, '1').some(c => c.i === ev10 && Number(c.dq) === 1);
       const handBefore10 = handOf(d10, '1').length;
       await O2([{ op: 'pass' }]);
       const r10 = await O1([{ op: 'resolve' }]);
-      const stillDecl10 = declOf(r10, '1').some(c => c.i === CI['EV-0639']);
-      const inTrash10 = trashOf(r10, '1').some(c => c.i === CI['EV-0639']);
+      const stillDecl10 = declOf(r10, '1').some(c => c.i === ev10);
+      const inTrash10 = trashOf(r10, '1').some(c => c.i === ev10);
       const log10 = (r10.log || []).map(l => l.m || '');
       chk('CH-10', 'EV（other）结算：卡从宣言区送进墓地、手牌张数对得上，日志含「已结算」',
         'dst==={zone:"trash"}；declare 后卡在 decl（dq===1）且手牌少 1 张；对手 pass → resolve 后'
         + '卡**不在 decl**、在 trash、手牌张数不变；日志里有一条含「已结算」',
         `旧链已清=${clearedFor10}；dst=${JSON.stringify(it10.dst)}；declare warn=${JSON.stringify(warnsOf(d10).map(x => x.msg))}；`
-        + `链状态=${chOf(d10) ? '有' : '无'}；EV-0639 在手=${handOf(d10, '1').some(c => c.i === CI['EV-0639'])}；`
+        + `链状态=${chOf(d10) ? '有' : '无'}；EV-0639 在手=${handOf(d10, '1').some(c => c.i === ev10)}；`
         + `EV-0639 按卡号在手=${JSON.stringify(handOf(d10, '1').filter(c => c.c === 'EV-0639').map(c => c.i))}；`
-        + `EV-0639 快照 id=${JSON.stringify(CI['EV-0639'])}；手牌卡号=${JSON.stringify(handOf(d10, '1').map(c => c.c))}；`
-        + `EV-0639 在宣言区=${declOf(d10, '1').some(c => c.i === CI['EV-0639'])}；`
+        + `EV-0639 快照 id=${JSON.stringify(ev10)}；手牌卡号=${JSON.stringify(handOf(d10, '1').map(c => c.c))}；`
+        + `EV-0639 在宣言区=${declOf(d10, '1').some(c => c.i === ev10)}；`
         + `declare 后 decl 命中=${inDecl10}；`
         + `结算后仍在 decl=${stillDecl10}、在 trash=${inTrash10}；手牌(declare 后)=${handBefore10}、(结算后)=${handOf(r10, '1').length}；`
         + `日志尾=${JSON.stringify(log10.slice(-2))}`,
@@ -3596,7 +3677,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
             手牌数组变动过，快照里的实例号可能已不在手牌 →
             `declare` 被服务端正当拒绝（`卡 16 不在自己的手牌，不能宣言`）→ dst=undefined →
             本条假红（实测约 1/4）。凡是「按卡号找那张手牌」的地方都该现场反查。 */
-      const idOf5008 = (handOf(r10, '1').find(c => c.c === 'CH-5008') || {}).i;
+      /* ⚠️ 宣言前**确保 CH-5008 真的在手**（这条曾偶发假红，约 1/4）。
+         现象：`declare` 被拒「只能指定手牌里的卡」→ dst=undefined → 断言红。
+         排查确认：跑到 CH-11 时手牌里已经没有 CH-5008（CH-10 的手牌快照可以作证）。
+         本段与 DC 段同房、共用顺序，前面的用例会消耗卡；具体哪一步吃掉的不重要 ——
+         **测试不该依赖「前面恰好没动这张卡」**。先看它在不在手，不在就从任意区搬回来。
+         搬回来是**测试准备**（服务端 move 本来就允许手牌↔各区互搬），不是改产品行为。 */
+      const idOf5008 = await ensureInHand('CH-5008');
       const rev11 = r10.rev;
       const d11 = await O1([{ op: 'declare', ids: [idOf5008] }]);    // 刻意不传 slot
       const it11 = ((chOf(d11) || { items: [{}] }).items[0] || {});
@@ -3611,7 +3698,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         + '日志含「请手动登场」',
         `dst=${JSON.stringify(it11.dst)}；结算后仍在 decl=${!!kept11}、进 field=${f11}；`
         + `declare warn=${JSON.stringify(warnsOf(d11).map(x => x.msg))}；`
-        + `链状态=${chOf(d11) ? '有' : '无'}；CH-5008 在手=${handOf(d11, '1').some(c => c.i === CI['CH-5008'])}；`
+        + `链状态=${chOf(d11) ? '有' : '无'}；CH-5008 在手=${handOf(d11, '1').some(c => c.i === idOf5008)}；`
         + `日志尾=${JSON.stringify(log11.slice(-2))}；付费 warn=${JSON.stringify((((pay11 || {}).secret || {}).warn || []).map(x => x.msg))}；rev 起点=${rev11}`,
         (it11.dst || {}).zone === 'field' && (it11.dst || {}).slot === null
         && !!kept11 && !f11 && chOf(r11) === null
@@ -3622,7 +3709,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       /* CH-12 char 落到**已有角色**的格位 → 新卡进墓地（复用 move 的破弃规则，不许破例）
          第三期：CH-5009 有费用 → 先 payCost。
          同 CH-11：实例 id 运行时反查，不用 CI 快照。 */
-      const idOf5009 = (handOf(r11, '1').find(c => c.c === 'CH-5009') || {}).i;
+      const idOf5009 = await ensureInHand('CH-5009');
       const rev12 = r11.rev;
       const d12 = await O1([{ op: 'declare', ids: [idOf5009], slot: 'G' }]);
       const it12 = ((chOf(d12) || { items: [{}] }).items[0] || {});
@@ -3636,7 +3723,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         + 'G 上仍然只有原来那张角色（1 张、仍是 CH-0009），没有任何一张被顶掉',
         `dst=${JSON.stringify(it12.dst)}；结算后 trash 含新卡=${inTrash12}；G 上的卡=${JSON.stringify(gAfter12.map(c => c.c))}；`
         + `declare warn=${JSON.stringify(warnsOf(d12).map(x => x.msg))}；`
-        + `链状态=${chOf(d12) ? '有' : '无'}；CH-5009 在手=${handOf(d12, '1').some(c => c.i === CI['CH-5009'])}；`
+        + `链状态=${chOf(d12) ? '有' : '无'}；CH-5009 在手=${handOf(d12, '1').some(c => c.i === idOf5009)}；`
         + `付费 warn=${JSON.stringify((((pay12 || {}).secret || {}).warn || []).map(x => x.msg))}；rev 起点=${rev12}`,
         (it12.dst || {}).slot === 'G' && (it12.dst || {}).zone === 'field'
         && inTrash12 && gAfter12.length === 1 && gAfter12[0].c === 'CH-0009'
