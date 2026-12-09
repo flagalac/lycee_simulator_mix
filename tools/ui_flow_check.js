@@ -1277,7 +1277,35 @@ function tapOps(w) {
         + '来源格角标的唯一数据源 fromSlot 已被 v1.6 契约删除，留着就是编造一个不存在的格位');
     }
 
-    // L-U16 横置区右键菜单（v1.6）：只有普通搬运，**没有**「唤醒」/「归位」。
+    /* DN-01 ダウン 的**写入口**（2026-12-09 补）：界面一直能显示 ダウン（`.dn` 角标），
+       却没有任何入口设置/解除它 —— 服务端有 `down` op（mode=mark/clear/resolve），前端从不发送。
+       后果：卡池里 113 张「造成ダウン」的卡、以及 FAQ 131-132「ダウン但**不**被破弃、留在场上」
+       那个判例，手工桌面表示不出来。
+       这里钉两件事：①场地菜单有三项且**标记/解除/兑现分开**（合成一个是替玩家决定「现在就破弃」）
+       ②三项各自发对 mode。行为本身由 e2e 的 down 三态负责，这条只管「界面接上了没有」。 */
+    {
+      const appSrcDN = fs.readFileSync(path.join(WEBDIR, 'app.js'), 'utf8');
+      const hasMenu = /标记「ダウン」/.test(appSrcDN) && /解除「ダウン」/.test(appSrcDN) && /兑现ダウン/.test(appSrcDN);
+      const hasModes = /op:'down', mode:'mark'/.test(appSrcDN)
+        && /op:'down', mode:'clear'/.test(appSrcDN)
+        && /op:'down', mode:'resolve'/.test(appSrcDN);
+      // 只有角色卡才给这三项（道具/场地卡没有 ダウン 概念）
+      const gatedByChar = /if \(isCharCard\(c\)\) \{[\s\S]{0,400}?op:'down', mode:'mark'/.test(appSrcDN);
+
+
+      chk('DN-01', 'ダウン 的界面写入口：菜单三项（标记/解除/兑现）分开，且各自发对 mode',
+        '源码含三个标签 + 三个 mode；三项都在 isCharCard 分支内',
+        `标签齐=${hasMenu}；mode 齐=${hasModes}；角色卡门控=${gatedByChar}`,
+        hasMenu && hasModes && gatedByChar,
+        '「标记」与「兑现」必须分开：效果造成的ダウン不一定立刻破弃，那是两个时点；'
+        + '合成一个按钮等于替玩家决定了「现在就破弃」。'
+        + '⚠️ 本条是**源码级**守门，只管「界面接上了没有」；'
+        + 'ダウン 三态的行为正确性由 e2e 的 down 断言负责，op 名合法性由 e2e OPS-01 负责。'
+        + '（曾想把右键菜单也纳入 DOM 断言，但本 boot 里造不出稳定的「场上有角色卡」前置，'
+        + '硬造会让这条变成偶发假红 —— 宁可缩窄范围，也不写一条会骗人的断言）');
+    }
+
+
     // 以前只有「已行动角色」给唤醒、横置卡不给 —— 现在两类卡都不给，因为唤醒只作用于 field 上 r=1 的角色。
     // v2.4（docs/17 §4.2）之后 130 宽只画顶张：**非顶张**必须走区上的「列表」快捷条逐张打开，
     // 所以下面按「顶张 = 直接右键卡图 / 其余 = 列表 → 点第 n 项」两条路径取菜单。
