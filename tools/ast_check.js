@@ -349,6 +349,39 @@ for (const cid of ['CH-0004', 'EV-0292', 'CH-2199']) {
 }
 
 // ── 汇总 ────────────────────────────────────────────────────
+// ── 特殊能力标注文件（B 路线）与 ast.php 的一致性守门 ────────────────────
+// 目的：防止「标注数据」与「生产解析器」悄悄分叉。
+// 规则：标注里每条 auto_resolvable=true 的条目，其 op 必须落在 effects.php 能执行的集合内，
+//       且不能带 unparsed 残留子句 —— 否则就是「标注说能执行，引擎却执行不了」。
+{
+  const annFs = require('fs');
+  const annPath = path.join(__dirname, '..', 'data', 'ability_annotations.json');
+  if (annFs.existsSync(annPath)) {
+    let ann = null;
+    try { ann = JSON.parse(annFs.readFileSync(annPath, 'utf8')); } catch (e) { ann = null; }
+    eq('标注文件是合法 JSON', !!ann, true);
+    if (ann) {
+      const AUTO_OPS = new Set(['draw', 'discard', 'rest', 'wakeup', 'trash']);
+      const entries = Object.values(ann.annotations || {});
+      const badOp = entries.filter(e => e.auto_resolvable
+        && (!Array.isArray(e.effects) || !e.effects.length
+            || !e.effects.every(x => AUTO_OPS.has(String(x.op)))));
+      eq('标注里 auto_resolvable 的条目 op 全部是引擎可执行的动作', badOp.length, 0);
+      const badUnparsed = entries.filter(e => e.auto_resolvable
+        && e.ast && Array.isArray(e.ast.unparsed) && e.ast.unparsed.length);
+      eq('标注里 auto_resolvable 的条目不带 unparsed 残留子句', badUnparsed.length, 0);
+      const hasSchema = typeof ann.$schema_version === 'string' && ann.$schema_version !== '';
+      eq('标注文件带 $schema_version', hasSchema, true);
+      const g = ann.$generated || {};
+      eq('标注文件带 $generated.source_total（统计基数）', Number(g.source_total) > 0, true);
+      console.log(`标注：条目 ${entries.length} / 基数 ${g.source_total} `
+        + `可执行 ${g.auto_resolvable} 未分类 ${g.unclassified}`);
+    }
+  } else {
+    console.log('（未生成 data/ability_annotations.json，跳过标注一致性检查）');
+  }
+}
+
 console.log(`PASS ${pass} / FAIL ${fails.length}`);
 if (fails.length) {
   for (const f of fails) console.log('  ✗ ' + f);

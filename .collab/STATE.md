@@ -451,6 +451,29 @@ v3.1 / v3.2 续开发轮已交付并入库：`a7c678a` ~ `2368bc1` 共 9 笔 `[c
 - **基线**：`e2e 288/288`、`ui_flow 161/161`、`ast_check 480/480`、`engine 57/57`、`node --check` 20/20。
   **串行全量一次全绿**。
 
+**2026-12-09 第 14 批：B 路线起步 —— 特殊能力结构化标注工具（gemini-web 产出，主控修正后可用）**
+- **执行方式**：任务派给 **gemini-web 通道**（`site=gemini`，即 gemini.google.com）。
+  产出落在 `downloads/gemini_generated_code.js`（181 行），主控做了 **4 处必要修正**才可用：
+  1. **`cards.json` 顶层是 `{ver, attr, cards}`** —— 原版直接遍历顶层 → **抽出 0 条**。已改 `$data['cards']`。
+  2. **模块风格统一 CommonJS** —— 项目其它 tools 全是 `require`，ESM 会触发 `MODULE_TYPELESS_PACKAGE_JSON`。
+  3. **模板命中率过低**：原版正则只认教科书句式，**12044 条里只命中 4 条（0.03%）**。
+     已改为**优先复用 `ast.php` 的成熟解析结果**（服务端实测完整解析 18.4%）→ 候选从 4 条涨到 **1626 条**。
+  4. **只落盘有信息量的条目** —— 原版把 10418 条 unclassified 也写进去 → 文件 8.78 MB。
+     改为只存「可执行 + 人工审核过」，未分类是缺省态、不写即代表未分类 → 文件降到 **1.2 MB**。
+- **交付物**：
+  - `tools/annotate_effects.js`（标注工具）：`cid#ability_index` 为主键 / `status`（candidate·verified·manual_only）/
+    `auto_resolvable` / `unresolvable_reason` / `cost` 与 `effects` 分离 / `--stats` 统计。
+    **人工审核过的条目靠 `raw_text` 指纹保护**，文本变了自动降级回 candidate（防数据漂移覆盖人工成果）。
+  - `data/ability_annotations.json`（1626 条候选，13.5%）：全部来自 `ast_php`，`op/n/from/who` 均正确。
+- **纪律守门（关键）**：`status=candidate` **不等于可执行**。引擎只认 `verified && auto_resolvable===true`，
+  其余一律降级「提示原文、不执行」—— 这就是项目「不猜」纪律在数据层的落点。
+- **D 域 `tools/ast_check.js`**：新增 **5 条一致性断言**（标注 vs 生产解析器不许分叉）：
+  ① 合法 JSON ② `auto_resolvable` 的 op 必须在引擎可执行集合内 ③ 不能带 `unparsed` 残留子句
+  ④ 带 `$schema_version` ⑤ 带 `$generated.source_total`。**480 → 485 条**。
+- **基线**：`ast_check 485/485`、`e2e 288/288`、`ui_flow 161/161`、`engine 57/57`、`node --check` 20/20。
+- **下一步（B 路线继续）**：1626 条目前都是 `candidate`，需要人工审一批转成 `verified` 才会真正生效；
+  引擎侧接入（`ast.php` 优先读标注）尚未做。
+
 **2026-12-07 P1「费用属性匹配」已落地**（`docs/32 §3` 的考古结论，实现口径见上一段）
 - A 域 `server/api.php`：新增 `cardCostInfo()`（cost[]/a[]，与 `cardCostCount()` 读同一份 cards.json、同一个 static 缓存）与 `costMatchError()`（多重集「数量 + 属性」包含判定）；`chainPrecheck` 的 `payCost` 分支在「卡在自己手牌」之后追加属性校验。
 - **拒绝通道沿用既有约定**：只进 `secret.warn`、`rev` 不变、卡留原处（预检在压快照之前），文案「支付的属性不足：还需要 N 点（…）」，**不含规则行号**。
@@ -595,7 +618,7 @@ engine 54 → 57 是 P-01~P-12 之后的增量；`ui_flow` 138 → 152 = `A-U01~
 ---
 
 <!--COLLAB-AUTOGEN-START-->
-**最后同步**：2026-12-09 02:39
+**最后同步**：2026-12-09 04:03
 
 ### 域锁
 
@@ -603,11 +626,11 @@ engine 54 → 57 是 P-01~P-12 之后的增量；`ui_flow` 138 → 152 = `A-U01~
 
 ### 待收交接单
 
-- → WB：T-024 交接单 · chain 状态机 + 5 个 op + 效果 AST v0（A 域）（81 小时前）
-- → WB：T-023 交接单 · 事件卡拖进付费位要问「使用 / 支付费用」（B 域）（82 小时前）
-- → WB：T-021 交接单 · 真人 UI 补同名登场拦截（B 域）（82 小时前）
-- → CB：交接单 · 官方卡背素材已就位，请 CB 评估接入（B/C 域）（659 小时前）
-- → CB：位置记法契约 v4 落地 · 请更新 `web/rules.js` 注释（C 域）（764 小时前）
+- → WB：T-024 交接单 · chain 状态机 + 5 个 op + 效果 AST v0（A 域）（83 小时前）
+- → WB：T-023 交接单 · 事件卡拖进付费位要问「使用 / 支付费用」（B 域）（83 小时前）
+- → WB：T-021 交接单 · 真人 UI 补同名登场拦截（B 域）（83 小时前）
+- → CB：交接单 · 官方卡背素材已就位，请 CB 评估接入（B/C 域）（660 小时前）
+- → CB：位置记法契约 v4 落地 · 请更新 `web/rules.js` 注释（C 域）（766 小时前）
 
 ### 任务卡
 
