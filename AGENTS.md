@@ -14,7 +14,7 @@ LYCEE OVERTURE 卡牌游戏的 Web 复刻（原版 Unity 2021，已停服）。�
 **v4.0 起边界反转（Master 2026-12-06 01:09 裁决）**：默认**开启自动结算** —— 宣言 → 支付 → 询问对应 →
 无对应才结算，由服务端规则引擎执行并把每一步写进日志；玩家仍可用顶栏开关退回纯手动桌面。
 自动结算只做**能一眼定死**的效果（抽/弃/横置/唤醒/登场/进墓这类），涉及目标选择或延后时点的效果一律
-降级为「提示原文、不执行」——**不猜、不静默结算**。规划与契约见 `docs/28`，原始立项见 `docs/27`。
+降级为「提示原文、不执行」——**不猜、不静默结算**。规划与契约见 `docs/28`，原始立项见 `docs/27`。**运行时按 `activation/trigger/continuous` 三桶调度，元数据保留原分型（docs/39/40）。**
 
 ## 1. 启动（唯一正确命令）
 
@@ -32,27 +32,34 @@ php -S 127.0.0.1:8642 server/router.php      # 入口 http://127.0.0.1:8642/web/
    发包前先核对 `GitHub HEAD == 本地 HEAD`，否则它读到旧版。
 2. **判断「能不能发包」必须测浏览器层，不能测命令行层**：本机用 ZeroOmega（Chrome 代理插件，只代理浏览器），
    所以 `curl` / `Test-NetConnection` 访问 Google **恒为不通**，而浏览器完全正常。
-3. 它通过 **Chrome CDP** 驱动，不是 AgentLimb 那条通道（8765 是 AgentLimb 的，与它无关）。
-   CDP 端口是 **9229**（专用 AI Chrome），不是 9222。
-   启动：`python <plugin>/scripts/setup_skill.py --launch-ai-chrome`
-   profile 目录 `~/.gemini-web-chrome`（独立于日常 Chrome，不干扰）。
-4. 🚨 **该 profile 必须登录过一次 Google 账号**，否则 AI Studio 跳转登录页、
-   插件等不到输入框、报 `TimeoutError: ... textarea[aria-label="Enter a prompt"]`（看起来像选择器失效，其实是没登录）。
-5. **能力边界与成本结论**（2026-12-09 实测，决定「值不值得委派」）：
+3. 它通过 **AgentLimb（8765）** 驱动即可，**不需要 CDP 9229**。插件配置里把 `connectionMode` 固定为
+   `agentlimb`（`/api/gemini-web/config`），避免探测超时后静默回落到 CDP 分支而报「未检测到 Chrome CDP」。
+   > 历史：早期用 CDP 9229（专用 AI Chrome，profile `~/.gemini-web-chrome`）也能跑，
+   > 启动命令 `python <plugin>/scripts/setup_skill.py --launch-ai-chrome`；但 AgentLimb 更省事。
+4. 🚨 **Chrome 里必须已登录 Google 账号**，否则页面跳转登录页、插件等不到输入框、
+   报 `TimeoutError: ... textarea[aria-label="Enter a prompt"]`（看起来像选择器失效，其实是没登录）。
+5. **能力边界**（2026-12-09 复测修正，旧结论有误）：
 
    | 环节 | 状态 |
    |---|---|
-   | 通道（登录 / CDP 9229 / 收发） | ✅ 已打通，能正常返回 |
-   | 让它自己读 GitHub 仓库 | ❌ 不支持（AI Studio 与官网都回「无法获取仓库/提交号」） |
-   | `files` 参数上传本地文件 | ❌ **不生效**：传了 3 个文档，它回「消息里还没有附带文档」 |
-   | 把文件内容塞进 prompt | ✅ 能，但要**本地读一遍 + 再发一遍** |
+   | 通道（登录 / AgentLimb / 收发） | ✅ 已打通 |
+   | **让它自己读 GitHub 仓库** | ✅ **可用**：`site=gemini` + `githubRepo=URL`，模型能读出目录树与提交号 |
+   | `files` 参数上传本地文件 | ⚠️ 机制已通（能传上去、模型能读到），但插件端响应检测仍会超时 |
+   | 把文件内容塞进 prompt | ✅ 能，但要**本地读一遍 + 再发一遍**（吃 token） |
 
-   ⚠️ **所以「我读 → 它分析」的委派，token 成本永远高于我自己做**：
-   读 `docs/29`（114 行）≈2K + 发≈2K = **4K**，而我自己读+分析≈3K；`server/api.php`（4900 行）
-   塞进 prompt 要 ≈**120K**（读 60K + 发 60K），而自己做≈60K。
+   **导入仓库的正确用法**（实测 2026-12-09）：
+   ```json
+   { "task": "你的问题", "site": "gemini", "githubRepo": "https://github.com/flagalac/lycee_simulator_mix" }
+   ```
+   - ⚠️ 必须 `site=gemini`：AI Studio 菜单里**没有**「导入代码」，只有官网有。
+   - ⚠️ 附件卡片要 **20~30 秒**才出现（GitHub 克隆），整轮约 **130 秒**。
+   - ⚠️ 卡片文字是仓库名（`flagalac/l...ulat or_mix`，中间省略），**不含 `github.com`**；
+     按 slug（owner+repo 名）匹配，按 URL 匹配会永远等不到、白耗超时。
 
-   → **只适合小材料委派**：让它写新代码（我给签名+期望行为）、纯知识问题（规则/算法/正则）、
-     复核一个具体结论（贴一小段代码问对错）。**不适合**：整仓库审计、逐文档对照。
+   ✅ **这条通道的最大价值：它自己读仓库，不消耗本地 token**。所以「整仓库审计、逐文档对照」
+   这类原先判定「成本不可接受」的委派，现在**可行**了（代价是 ~130 秒延迟，不是 token）。
+
+   ⚠️ 仍建议：发包前核对 `GitHub HEAD == 本地 HEAD`（镜像有同步延迟），否则它读到旧版。
 
 ## 2. 技术栈铁律
 
