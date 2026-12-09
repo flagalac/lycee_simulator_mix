@@ -4310,6 +4310,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
      判据来源：`data/card_poslimit.json` 的 `"CH-0071":"www/RRR"` = AF 三格全白（G/H/I 不能登场）、
      DF 三格全红（J/K/L 可以）—— 正是「前端只拦前卫、后卫放行」那条用例服务端化所需的样本。 */
   section('Z · P0-b 服务端权威站位校验（绕过前端直发 move/declare）');
+  // 点阵条目数直接从数据文件读 —— 硬编码 9827 时每加/删一条都会让这条假红（实测踩到）
+  const POS_FILE_COUNT = Object.keys(JSON.parse(require('fs').readFileSync(
+    require('path').join(ROOT, 'data', 'card_poslimit.json'), 'utf8'))).length;
   {
     const rmZ = await mkRoom('QA-站位权威', '');
     const jZ = await srvPost('join', { player: 'P2z', room: rmZ.room, pass: '' });
@@ -4393,13 +4396,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const zpl = await srvGetText('poslimit', {});
     const zplj = zpl.json || {};
     const zkeys = Object.keys(zplj);
-    chk('Z-05', 'act=poslimit 仍返回 9827 条点阵，且顶层只有公开字段（无房间 / token / 账号）',
-      'HTTP 200；count===9827；poslimit 是对象且 CH-0071==="www/RRR"、CH-0003==="wRw/RwR"；'
+    chk('Z-05', 'act=poslimit 返回全部点阵条目（数量与 data/card_poslimit.json 一致），且顶层只有公开字段（无房间 / token / 账号）',
+      'HTTP 200；count === 文件条目数；poslimit 是对象且 CH-0071==="www/RRR"、CH-0003==="wRw/RwR"；'
       + '顶层键只有 ok/count/poslimit（不含 room/token/pass/uid/seats 等）；响应无 PHP Notice/Fatal',
       `status=${zpl.status} count=${zplj.count} 顶层键=${JSON.stringify(zkeys)}；`
       + `CH-0071=${JSON.stringify((zplj.poslimit || {})['CH-0071'])} CH-0003=${JSON.stringify((zplj.poslimit || {})['CH-0003'])}；`
       + `干净 JSON=${cleanOK(zpl)}`,
-      zpl.status === 200 && zplj.count === 9827 && isObj(zplj.poslimit)
+      zpl.status === 200 && zplj.count === POS_FILE_COUNT && isObj(zplj.poslimit)
       && (zplj.poslimit || {})['CH-0071'] === 'www/RRR' && (zplj.poslimit || {})['CH-0003'] === 'wRw/RwR'
       && zkeys.every(k => ['ok', 'count', 'poslimit'].includes(k))
       && cleanOK(zpl),
@@ -4415,6 +4418,52 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
          规则 282/285 讲的是**需求侧**（無属性需求可被任意属性满足），方向相反。
        · 余剰不得挪用（NOTES 1230/1235/1279）⇒ 逐条宣言独立结算。
      本段不走前端，直接发真实 HTTP op —— 与 Z 段同一条纪律：服务端自己说了算。 */
+
+  /* ---------- DAT. 卡池数据完整性（这类问题不会让别的断言变红，但会让对局算错）---------- */
+  section('DAT · 卡池数据完整性（点阵覆盖 / dmg 口径 / 点阵字符集）');
+  {
+    const fsD = require('fs');
+    const pathD = require('path');
+    const CARDS_ALL = JSON.parse(fsD.readFileSync(pathD.join(ROOT, 'web', 'cards.json'), 'utf8')).cards || {};
+    const POS_ALL = JSON.parse(fsD.readFileSync(pathD.join(ROOT, 'data', 'card_poslimit.json'), 'utf8'));
+
+    /* DAT-01：卡池里每张角色卡都必须有点阵记录。
+       为什么重要：缺记录时前端/服务端都「放行任意格位」（软辅助纪律），
+       于是**该受限制的卡能被摆到非法格位**，而且不报错、别的断言也不会红。
+       实测就漏过一张：CH-5613B（与 CH-5613 / CH-5613A 所有字段完全一致，那两张都有记录）。 */
+    const chIds = Object.keys(CARDS_ALL).filter(id => CARDS_ALL[id].t === 'CH');
+    const noPos = chIds.filter(id => !(id in POS_ALL));
+    chk('DAT-01', '卡池里每张角色卡都有站位点阵记录（缺记录 = 任意格位放行，会算错）',
+      '角色卡缺记录数 = 0',
+      `角色卡 ${chIds.length} 张；缺记录 ${noPos.length} 张 ${JSON.stringify(noPos.slice(0, 6))}`,
+      noPos.length === 0,
+      '缺记录走「软辅助放行」是给脏数据留的退路，不该成为常态。'
+      + '这条把「数据漏抓」变成会红的硬错误');
+
+    /* DAT-02：dmg 必须是独立数值字段。
+       ⚠️ 只钉「存在且是数字」，**不钉等于 ap** —— 导入 LO 旧卡后 ap != dmg 是正常的。 */
+    const badDmg = [];
+    for (const [id, c] of Object.entries(CARDS_ALL)) {
+      if (c.t !== 'CH') continue;
+      if (typeof c.dmg !== 'number') badDmg.push(id);
+    }
+    chk('DAT-02', '每张角色卡都有独立的 dmg 数值字段（AGENTS §5：绝不能运行时从 ap 派生）',
+      '缺 dmg 或非数字的角色卡 = 0',
+      `坏 ${badDmg.length} 张 ${JSON.stringify(badDmg.slice(0, 6))}`,
+      badDmg.length === 0,
+      'dmg 一旦退化成从 ap 派生，导入旧版卡（ap != dmg）之后所有伤害计算都会错，且没有任何报错');
+
+    /* DAT-03：点阵字符集与长度。位序固定 a 段 G/H/I + b 段 J/K/L。 */
+    const badChar = Object.entries(POS_ALL)
+      .filter(([, v]) => typeof v !== 'string' || v.length !== 7 || /[^Rw/]/.test(v))
+      .map(([k]) => k);
+    chk('DAT-03', '点阵取值只有 R / w / /，且长度恒为 7',
+      '非法点阵条目 = 0',
+      `非法 ${badChar.length} 个 ${JSON.stringify(badChar.slice(0, 6))}`,
+      badChar.length === 0,
+      '长度或字符集一变，posLimitSlots 的位序假设就会静默失效（不会报错，只是开始放行/拦截错格）');
+  }
+
   section('P · P1 费用属性匹配（cost[] 多重集 vs 支付卡 a[]）');
   {
     const rmP = await mkRoom('QA-费用属性', '');
