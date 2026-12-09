@@ -1,0 +1,265 @@
+{
+  "$schema_version": "1.0",
+  "note": "特殊能力标注的人工审核表。键 = raw_text 的 sha256 前 16 位（免疫空白/换行差异）。decision=verified 表示「确认可以自动结算」；manual 表示「确认不可自动结算」。expect 是审核时确认的期望效果，工具会拿它与 ast.php 当前解析结果逐字段比对——不一致即自动降级回 candidate，防止解析器改动后悄悄算错。",
+  "rules": {
+    "V01_f58d32c6c16bc6c7": {
+      "hash": "f58d32c6c16bc6c7",
+      "decision": "verified",
+      "sample": "相手のデッキを１枚破棄する。",
+      "expect": [
+        {
+          "op": "discard",
+          "n": 1,
+          "from": "deck",
+          "who": "opp"
+        }
+      ],
+      "reason": "对方牌库顶破弃 1 张。语义唯一、无目标选择、无随机"
+    },
+    "V02_27d7cf037a4ba9a4": {
+      "hash": "27d7cf037a4ba9a4",
+      "decision": "verified",
+      "sample": "相手のデッキを1枚破棄する。",
+      "expect": [
+        {
+          "op": "discard",
+          "n": 1,
+          "from": "deck",
+          "who": "opp"
+        }
+      ],
+      "reason": "同上（半角数字写法）"
+    },
+    "V03_206f968c101bc0c1": {
+      "hash": "206f968c101bc0c1",
+      "decision": "verified",
+      "sample": "相手のデッキを１枚破棄する",
+      "expect": [
+        {
+          "op": "discard",
+          "n": 1,
+          "from": "deck",
+          "who": "opp"
+        }
+      ],
+      "reason": "同上（句末无句号）"
+    },
+    "V04_8ec1f43975aed8cc": {
+      "hash": "8ec1f43975aed8cc",
+      "decision": "verified",
+      "sample": "相手のデッキを２枚破棄する。",
+      "expect": [
+        {
+          "op": "discard",
+          "n": 2,
+          "from": "deck",
+          "who": "opp"
+        }
+      ],
+      "reason": "对方牌库顶破弃 2 张"
+    },
+    "V05_b2dd7f28e74d300c": {
+      "hash": "b2dd7f28e74d300c",
+      "decision": "verified",
+      "sample": "相手のデッキを2枚破棄する。",
+      "expect": [
+        {
+          "op": "discard",
+          "n": 2,
+          "from": "deck",
+          "who": "opp"
+        }
+      ],
+      "reason": "同上（半角数字）"
+    },
+    "V06_65584b0f2fbe7811": {
+      "hash": "65584b0f2fbe7811",
+      "decision": "verified",
+      "sample": "相手のデッキを３枚破棄する。",
+      "expect": [
+        {
+          "op": "discard",
+          "n": 3,
+          "from": "deck",
+          "who": "opp"
+        }
+      ],
+      "reason": "对方牌库顶破弃 3 张"
+    },
+    "V07_978f79030dbbb6d1": {
+      "hash": "978f79030dbbb6d1",
+      "decision": "verified",
+      "sample": "相手のデッキを３枚破棄する",
+      "expect": [
+        {
+          "op": "discard",
+          "n": 3,
+          "from": "deck",
+          "who": "opp"
+        }
+      ],
+      "reason": "同上（句末无句号）"
+    },
+    "V08_f70fec6287259f3c": {
+      "hash": "f70fec6287259f3c",
+      "decision": "verified",
+      "sample": "相手のデッキを４枚破棄する。",
+      "expect": [
+        {
+          "op": "discard",
+          "n": 4,
+          "from": "deck",
+          "who": "opp"
+        }
+      ],
+      "reason": "对方牌库顶破弃 4 张"
+    },
+    "V09_286c026f0edfed74": {
+      "hash": "286c026f0edfed74",
+      "decision": "verified",
+      "sample": "自分のデッキから１枚ドローする。",
+      "expect": [
+        {
+          "op": "draw",
+          "n": 1
+        }
+      ],
+      "reason": "自己从牌库抽 1 张。语义唯一"
+    },
+    "V10_bf9792696b9dac5d": {
+      "hash": "bf9792696b9dac5d",
+      "decision": "verified",
+      "sample": "自分のデッキから1枚ドローする。",
+      "expect": [
+        {
+          "op": "draw",
+          "n": 1
+        }
+      ],
+      "reason": "同上（半角数字）"
+    },
+    "V11_fdcd049b4af6b607": {
+      "hash": "fdcd049b4af6b607",
+      "decision": "verified",
+      "sample": "自分のデッキから１枚ドローする",
+      "expect": [
+        {
+          "op": "draw",
+          "n": 1
+        }
+      ],
+      "reason": "同上（句末无句号）"
+    },
+    "V12_06c1d2fec836f9f4": {
+      "hash": "06c1d2fec836f9f4",
+      "decision": "verified",
+      "sample": "自分は自分のデッキから１枚ドローする。",
+      "expect": [
+        {
+          "op": "draw",
+          "n": 1
+        }
+      ],
+      "reason": "同上（带「自分は」主语）"
+    },
+    "V13_86b207e9f96b4d4d": {
+      "hash": "86b207e9f96b4d4d",
+      "decision": "verified",
+      "sample": "自分のデッキから２枚ドローする。",
+      "expect": [
+        {
+          "op": "draw",
+          "n": 2
+        }
+      ],
+      "reason": "自己抽 2 张"
+    },
+    "V14_a1342b9ab0990f7a": {
+      "hash": "a1342b9ab0990f7a",
+      "decision": "verified",
+      "sample": "このキャラを破棄する。",
+      "expect": [
+        {
+          "op": "trash"
+        }
+      ],
+      "reason": "破弃这张卡本身。引擎的 trash 只认「宣言的那一张」，无目标歧义"
+    },
+    "V15_f7bd90abca739159": {
+      "hash": "f7bd90abca739159",
+      "decision": "verified",
+      "sample": "自分のデッキを２枚破棄する",
+      "expect": [
+        {
+          "op": "discard",
+          "n": 2,
+          "from": "deck",
+          "who": "self"
+        }
+      ],
+      "reason": "自己牌库顶破弃 2 张"
+    },
+    "V16_1dfe10a64a31d1f5": {
+      "hash": "1dfe10a64a31d1f5",
+      "decision": "verified",
+      "sample": "自分のデッキを２枚破棄する。",
+      "expect": [
+        {
+          "op": "discard",
+          "n": 2,
+          "from": "deck",
+          "who": "self"
+        }
+      ],
+      "reason": "同上（带句号）"
+    },
+    "M17_a83c8f5d9e68b83c": {
+      "hash": "a83c8f5d9e68b83c",
+      "decision": "manual",
+      "sample": "相手の手札をランダムに１枚破棄する。",
+      "reason": "含「ランダムに」：现有 discard(hand) 是取手牌数组头部（确定位置），不是真随机；而且会暴露对手手牌信息。按「宁可不结算也不能算错」判为手动"
+    },
+    "M18_86b20a8637cafd98": {
+      "hash": "86b20a8637cafd98",
+      "decision": "manual",
+      "sample": "相手の手札をランダムに２枚破棄する。",
+      "reason": "同上（2 张）"
+    },
+    "M19_27b0ae00c19fffa1": {
+      "hash": "27b0ae00c19fffa1",
+      "decision": "manual",
+      "sample": "コンバージョン:白鳥水羽]\n[デッキ・ボーナス\n相手のデッキを１枚破棄する。",
+      "reason": "文本切分不干净（残留能力名「コンバージョン」与费用标记）——效果部分虽能解析，但边界不可信"
+    },
+    "M20_2b9cb3640f29fbec": {
+      "hash": "2b9cb3640f29fbec",
+      "decision": "manual",
+      "sample": "エスケープ:[0]]\n[ペナルティ\n自分のデッキから１枚ドローする。",
+      "reason": "同上：残留能力名与费用标记"
+    },
+    "M21_8ca7c7afeaaac843": {
+      "hash": "8ca7c7afeaaac843",
+      "decision": "manual",
+      "sample": "コンバージョン:山田 まりりん]\n[ペナルティ\n自分のデッキから１枚ドローする。",
+      "reason": "同上"
+    },
+    "M22_8c6bb73f4e872e91": {
+      "hash": "8c6bb73f4e872e91",
+      "decision": "manual",
+      "sample": "エスケープ:[0]]\n[タックス・トラッシュ\n自分のデッキを１枚破棄する。",
+      "reason": "同上"
+    },
+    "M23_2431dfd116d71fe5": {
+      "hash": "2431dfd116d71fe5",
+      "decision": "manual",
+      "sample": "コンバージョン:村上 久斗]\n[オーダーステップ\n自分のデッキを１枚破棄する。",
+      "reason": "同上"
+    },
+    "M24_d9d6f4bbe125deb6": {
+      "hash": "d9d6f4bbe125deb6",
+      "decision": "manual",
+      "sample": "コンバージョン:クッキー第二形態]\n[ステップ:[0]]\n[デッキ・ボーナス\n相手のデッキを１枚破棄する。",
+      "reason": "同上"
+    }
+  }
+}

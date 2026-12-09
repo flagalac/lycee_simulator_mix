@@ -2990,6 +2990,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         'dst={zone:"field", slot:null}；resolve 后 chain 清空，但该卡仍在 1P 的 decl（dq 保留）、不在 field；'
         + '日志含「请手动登场」',
         `dst=${JSON.stringify(it11.dst)}；结算后仍在 decl=${!!kept11}、进 field=${f11}；`
+        + `declare warn=${JSON.stringify(warnsOf(d11).map(x => x.msg))}；`
+        + `链状态=${chOf(d11) ? '有' : '无'}；CH-5008 在手=${handOf(d11, '1').some(c => c.i === CI['CH-5008'])}；`
         + `日志尾=${JSON.stringify(log11.slice(-2))}；付费 warn=${JSON.stringify((((pay11 || {}).secret || {}).warn || []).map(x => x.msg))}；rev 起点=${rev11}`,
         (it11.dst || {}).zone === 'field' && (it11.dst || {}).slot === null
         && !!kept11 && !f11 && chOf(r11) === null

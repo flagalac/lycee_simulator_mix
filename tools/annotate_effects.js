@@ -15,10 +15,42 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const OUT_FILE = path.join(ROOT, 'data', 'ability_annotations.json');
+const REVIEW_FILE = path.join(ROOT, 'data', 'ability_annotations_review.json');
+
+/* raw_text 的稳定指纹（前 16 位）。
+   为什么用哈希而不是原文当键：原文含换行/半角全角数字，手写 JSON 极易打错一个字符就失配。
+   哈希对「文本完全一致」敏感、对「JSON 排版」免疫。 */
+function textHash(s) {
+  return crypto.createHash('sha256').update(String(s), 'utf8').digest('hex').slice(0, 16);
+}
+
+// 读人工审核表：{ rules: { <id>: { hash, decision, expect?, sample, reason } } }
+// 返回 hash -> rule 的索引，便于 O(1) 查。
+function loadReview() {
+  if (!fs.existsSync(REVIEW_FILE)) return new Map();
+  let raw = null;
+  try { raw = JSON.parse(fs.readFileSync(REVIEW_FILE, 'utf8')); } catch (e) { return new Map(); }
+  const map = new Map();
+  for (const [id, r] of Object.entries((raw && raw.rules) || {})) {
+    if (!r || typeof r.hash !== 'string' || r.hash === 'PLACEHOLDER') continue;
+    map.set(r.hash, { id, ...r });
+  }
+  return map;
+}
+
+// 效果数组的「语义比较」：只比 op / n / from / who 这四个已确定的字段，
+// 忽略字段顺序与 undefined。ast 以后多出别的字段不该让审核失效。
+function effectsKey(list) {
+  if (!Array.isArray(list)) return '';
+  return list.map(e => JSON.stringify([
+    String(e.op ?? ''), e.n ?? null, e.from ?? null, e.who ?? null])
+  ).join('|');
+}
 
 // 1. 通过 PHP 直接调用生产环境的 lycee_card_abilities($cid)，保证拆分边界零偏差
 function extractAbilitiesFromPhp() {
@@ -217,10 +249,14 @@ function main() {
   }
 
   const abilities = extractAbilitiesFromPhp();
+  const review = loadReview();
   const nextAnnotations = {};
   let preservedCount = 0;
   let autoCount = 0;
   let unclassified = 0;
+  let verifiedCount = 0;
+  let manualCount = 0;
+  let mismatchCount = 0;
 
   for (const item of abilities) {
     const key = `${item.cid}#${item.ability_index}`;
@@ -230,9 +266,54 @@ function main() {
       nextAnnotations[key] = prev;
       preservedCount++;
       if (prev.auto_resolvable) autoCount++;
+      if (prev.status === 'verified') verifiedCount++;
+      else manualCount++;
       continue;
     }
     const res = classifyAbility(item);
+
+    /* ★ 人工审核表覆盖自动判定。
+       这是「不猜」纪律的落点：机器只提候选，**能不能执行由人决定**。
+       并且做一道**期望效果比对**：审核时确认过 expect（例如 discard 1 from opp deck），
+       若 ast.php 以后改了解析、结果和 expect 不一致 → 自动降级回 candidate 并记 reason。
+       这样「解析器悄悄变了、结论却还是 verified」这种最危险的漂移会被拦住。 */
+    const rule = review.get(textHash(item.raw_text));
+    if (rule) {
+      if (rule.decision === 'manual') {
+        res.status = 'manual_only';
+        res.auto_resolvable = false;
+        res.unresolvable_reason = res.unresolvable_reason || 'human_manual_only';
+        res.reviewed_by = rule.id;
+        res.review_reason = rule.reason || '';
+        nextAnnotations[key] = res;
+        manualCount++;
+        continue;
+      }
+      if (rule.decision === 'verified') {
+        const want = effectsKey(rule.expect);
+        const got = effectsKey(res.effects);
+        if (want === got) {
+          res.status = 'verified';
+          res.auto_resolvable = true;
+          res.reviewed_by = rule.id;
+          res.review_reason = rule.reason || '';
+          nextAnnotations[key] = res;
+          verifiedCount++;
+          autoCount++;
+        } else {
+          // 审核时的期望与当前解析不一致 → 不许执行，退回候选并说明
+          res.status = 'candidate';
+          res.auto_resolvable = false;
+          res.unresolvable_reason = 'review_expect_mismatch';
+          res.reviewed_by = rule.id;
+          res.review_reason = `期望 ${want} / 实际 ${got}`;
+          nextAnnotations[key] = res;
+          mismatchCount++;
+        }
+        continue;
+      }
+    }
+
     if (res.auto_resolvable) { nextAnnotations[key] = res; autoCount++; }
     else unclassified++;
     /* ⚠️ **只落盘有信息量的条目**：可执行的 + 人工审核过的。
@@ -247,6 +328,9 @@ function main() {
     $generated: {
       source_total: abilities.length,     // 带文本能力条目总数（统计基数）
       auto_resolvable: autoCount,
+      verified: verifiedCount,
+      manual_only: manualCount,
+      review_mismatch: mismatchCount,
       unclassified,
       human_reviewed: preservedCount
     },
@@ -254,7 +338,8 @@ function main() {
   };
   fs.writeFileSync(OUT_FILE, JSON.stringify(result, null, 2) + '\n', 'utf8');
   console.log(`标注文件已生成: ${OUT_FILE}`);
-  console.log(`  条目总数 ${abilities.length} · 可执行 ${autoCount} · 未分类 ${unclassified}（不落盘）· 保留人工 ${preservedCount}`);
+  console.log(`  条目总数 ${abilities.length} · 自动可执行 ${autoCount} · 已核 verified ${verifiedCount}`
+    + ` · 已核 manual ${manualCount} · 期望不符 ${mismatchCount} · 未分类 ${unclassified}（不落盘）`);
   printStats(result);
 }
 
