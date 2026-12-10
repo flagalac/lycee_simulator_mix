@@ -1,0 +1,384 @@
+{
+  "$schema_version": 1,
+  "$generated_at": "2026-12-10",
+  "$source": "tools/parse_coverage_report.js",
+  "$note": "粗聚：条数是文本命中，不是可执行量；嵌套能力句与多族同句都会重复计数，需 T7-2 人工裁决。",
+  "totals": {
+    "unparsed_records": 10027,
+    "unparsed_unique_texts": 6732,
+    "sentences": 28442,
+    "matched_sentences": 14074,
+    "records_with_family": 8428,
+    "records_without_family": 1599
+  },
+  "families": [
+    {
+      "key": "discard_deck",
+      "label": "牌库破弃",
+      "records": 2338,
+      "unique_texts": 1134,
+      "sentences": 2606,
+      "choice_sentences": 1650,
+      "timing_sentences": 1299,
+      "opponent_sentences": 1822,
+      "negate_sentences": 0,
+      "examples": [
+        "自分のデッキを２枚破棄する",
+        "そのキャラは[ペナルティ:自分のデッキを２枚破棄する",
+        "相手の基本能力・特殊能力によって、相手キャラが移動したとき、相手のデッキを２枚破棄することができる"
+      ]
+    },
+    {
+      "key": "gain_ability",
+      "label": "获得能力",
+      "records": 1713,
+      "unique_texts": 352,
+      "sentences": 1849,
+      "choice_sentences": 430,
+      "timing_sentences": 436,
+      "opponent_sentences": 88,
+      "negate_sentences": 4,
+      "examples": [
+        "]を得る",
+        "]を得る",
+        "このキャラはターン終了時まで[ダッシュ][オーダーステップ:[0]][アグレッシブ]を得る"
+      ]
+    },
+    {
+      "key": "modify_stat",
+      "label": "能力值修正",
+      "records": 1200,
+      "unique_texts": 771,
+      "sentences": 1286,
+      "choice_sentences": 641,
+      "timing_sentences": 476,
+      "opponent_sentences": 261,
+      "negate_sentences": 0,
+      "examples": [
+        "このキャラの攻撃を宣言したとき、味方キャラ１体にＡＰ＋２する",
+        "このキャラのサポートを宣言したとき、対象のキャラにＡＰ＋１・ＤＰ＋１する",
+        "場に「姫百合珊瑚」が登場している場合、このキャラにＡＰ＋３する"
+      ]
+    },
+    {
+      "key": "exile",
+      "label": "除外",
+      "records": 1079,
+      "unique_texts": 503,
+      "sentences": 1173,
+      "choice_sentences": 582,
+      "timing_sentences": 389,
+      "opponent_sentences": 281,
+      "negate_sentences": 1,
+      "examples": [
+        "指定したカード名と同名のカードが自分のゴミ箱に置かれたとき、そのカードをゲームから取り除く",
+        "このキャラがＡＦに登場している場合、このキャラと同列の相手ＡＦキャラ１体をゲームから取り除く",
+        "このキャラがＤＦに登場している場合、このキャラと同列の相手ＤＦキャラ１体をゲームから取り除く"
+      ]
+    },
+    {
+      "key": "deck_bottom",
+      "label": "置牌库底",
+      "records": 1016,
+      "unique_texts": 528,
+      "sentences": 1060,
+      "choice_sentences": 605,
+      "timing_sentences": 475,
+      "opponent_sentences": 178,
+      "negate_sentences": 2,
+      "examples": [
+        "取り除いたとき、このキャラを持ち主のデッキの一番下に置く",
+        "自分のゴミ箱のカードをランダムに１枚、持ち主のデッキの一番下に置く",
+        "自分のゴミ箱のカード全てを持ち主のデッキの一番下に置く"
+      ]
+    },
+    {
+      "key": "draw",
+      "label": "抽牌",
+      "records": 1010,
+      "unique_texts": 364,
+      "sentences": 1075,
+      "choice_sentences": 907,
+      "timing_sentences": 532,
+      "opponent_sentences": 147,
+      "negate_sentences": 0,
+      "examples": [
+        "このエリアを配置したとき、自分のデッキから１枚ドローする",
+        "取り除いたとき、自分のデッキから１枚ドローすることができる",
+        "このキャラはターン終了時まで[ボーナス:自分のデッキから２枚ドローする"
+      ]
+    },
+    {
+      "key": "trash_other",
+      "label": "他人破弃",
+      "records": 1007,
+      "unique_texts": 532,
+      "sentences": 1116,
+      "choice_sentences": 644,
+      "timing_sentences": 386,
+      "opponent_sentences": 262,
+      "negate_sentences": 2,
+      "examples": [
+        "取り除いたとき、このキャラを破棄する",
+        "相手キャラの元の基本能力・特殊能力によって、味方キャラが場を離れたとき、相手キャラ１体を破棄する",
+        "相手ターン終了時、このキャラを破棄する"
+      ]
+    },
+    {
+      "key": "rest_other",
+      "label": "他人横置",
+      "records": 789,
+      "unique_texts": 425,
+      "sentences": 828,
+      "choice_sentences": 609,
+      "timing_sentences": 320,
+      "opponent_sentences": 355,
+      "negate_sentences": 2,
+      "examples": [
+        "味方DFキャラ１体を行動済み状態にする",
+        "行動済み状態にしたとき、そのキャラと同列でない相手キャラ１体を行動済み状態にする",
+        "取り除いたとき、そのキャラと同名のキャラ１体を行動済み状態にする"
+      ]
+    },
+    {
+      "key": "wake_other",
+      "label": "他人唤醒",
+      "records": 670,
+      "unique_texts": 324,
+      "sentences": 678,
+      "choice_sentences": 319,
+      "timing_sentences": 317,
+      "opponent_sentences": 79,
+      "negate_sentences": 0,
+      "examples": [
+        "行動済み状態のこのキャラを未行動状態にする",
+        "このターン中、この処理を行う以前に、相手のイベント・特殊能力の効果によって、行動済み状態になったキャラ１体を未行動状態にする",
+        "相手ターン開始時、行動済み状態のこのキャラを未行動状態にする"
+      ]
+    },
+    {
+      "key": "shuffle",
+      "label": "洗牌",
+      "records": 448,
+      "unique_texts": 18,
+      "sentences": 462,
+      "choice_sentences": 0,
+      "timing_sentences": 22,
+      "opponent_sentences": 15,
+      "negate_sentences": 0,
+      "examples": [
+        "デッキをシャッフルする",
+        "このキャラが登場したとき、自分のデッキをシャッフルする",
+        "デッキをシャッフルする"
+      ]
+    },
+    {
+      "key": "cost",
+      "label": "支付代价",
+      "records": 433,
+      "unique_texts": 171,
+      "sentences": 442,
+      "choice_sentences": 48,
+      "timing_sentences": 48,
+      "opponent_sentences": 86,
+      "negate_sentences": 0,
+      "examples": [
+        "相手キャラが４体以上の場合、[宙宙]を支払う",
+        "そのカードをターン終了時まで、使用代償を支払い使用する、またはコストとして支払うことができる",
+        "そのカードをターン終了時まで、使用代償を支払い使用する、またはコストとして支払うことができる"
+      ]
+    },
+    {
+      "key": "move",
+      "label": "移动",
+      "records": 385,
+      "unique_texts": 218,
+      "sentences": 403,
+      "choice_sentences": 181,
+      "timing_sentences": 108,
+      "opponent_sentences": 143,
+      "negate_sentences": 3,
+      "examples": [
+        "自分のエリア１枚を相手のフィールドに移動する",
+        "このキャラを中央列の空き味方ＡＦに移動する",
+        "このキャラを空き味方フィールドに移動する"
+      ]
+    },
+    {
+      "key": "discard_hand",
+      "label": "手牌破弃",
+      "records": 351,
+      "unique_texts": 141,
+      "sentences": 368,
+      "choice_sentences": 322,
+      "timing_sentences": 158,
+      "opponent_sentences": 138,
+      "negate_sentences": 0,
+      "examples": [
+        "入れたとき、自分の手札を１枚破棄する",
+        "バトル中、相手の元のイベント・特殊能力によってこのキャラが場を離れるとき、相手は相手の手札を３枚破棄する",
+        "このキャラが登場したとき、相手は相手の手札を1枚破棄する"
+      ]
+    },
+    {
+      "key": "look_deck",
+      "label": "看牌库",
+      "records": 328,
+      "unique_texts": 181,
+      "sentences": 333,
+      "choice_sentences": 243,
+      "timing_sentences": 90,
+      "opponent_sentences": 173,
+      "negate_sentences": 0,
+      "examples": [
+        "相手のデッキの内容を見て、カード２枚までを選び、相手に見せてから横に置く",
+        "このキャラが場からゴミ箱に置かれたとき、このキャラの持ち主は自分のデッキの内容を見て、カード１枚を選び自分の手札に入れる",
+        "相手のデッキの内容を見て、カードを１枚選び、相手に見せてから横に置く"
+      ]
+    },
+    {
+      "key": "wake_self",
+      "label": "自身唤醒",
+      "records": 313,
+      "unique_texts": 104,
+      "sentences": 314,
+      "choice_sentences": 21,
+      "timing_sentences": 168,
+      "opponent_sentences": 22,
+      "negate_sentences": 0,
+      "examples": [
+        "行動済み状態のこのキャラを未行動状態にする",
+        "相手ターン開始時、行動済み状態のこのキャラを未行動状態にする",
+        "移動したとき、このキャラを未行動状態にする"
+      ]
+    },
+    {
+      "key": "deck_top",
+      "label": "置牌库顶",
+      "records": 194,
+      "unique_texts": 131,
+      "sentences": 198,
+      "choice_sentences": 110,
+      "timing_sentences": 76,
+      "opponent_sentences": 56,
+      "negate_sentences": 0,
+      "examples": [
+        "このイベントを自分のデッキの一番上に置く",
+        "残りを好きな順番に並び替え、持ち主のデッキの一番上に置く",
+        "デッキをシャッフルし、そのカードを相手のデッキの一番上に置く"
+      ]
+    },
+    {
+      "key": "trash_self",
+      "label": "自身破弃",
+      "records": 183,
+      "unique_texts": 69,
+      "sentences": 198,
+      "choice_sentences": 5,
+      "timing_sentences": 57,
+      "opponent_sentences": 12,
+      "negate_sentences": 1,
+      "examples": [
+        "取り除いたとき、このキャラを破棄する",
+        "相手ターン終了時、このキャラを破棄する",
+        "ターン終了時、このキャラを破棄する"
+      ]
+    },
+    {
+      "key": "equip",
+      "label": "装备",
+      "records": 167,
+      "unique_texts": 114,
+      "sentences": 219,
+      "choice_sentences": 118,
+      "timing_sentences": 31,
+      "opponent_sentences": 38,
+      "negate_sentences": 0,
+      "examples": [
+        "女性キャラの装備している、使用代償がコスト１点以下のアイテム１枚を、使用代償を支払わず、キャラ１体に装備する",
+        "キャラ１体が装備しているアイテム１枚を、別のキャラに使用代償を支払わずに装備する",
+        "自分のゴミ箱の「松永納豆」１枚を使用代償を支払いキャラ１体に装備する"
+      ]
+    },
+    {
+      "key": "rest_self",
+      "label": "自身横置",
+      "records": 123,
+      "unique_texts": 50,
+      "sentences": 125,
+      "choice_sentences": 34,
+      "timing_sentences": 74,
+      "opponent_sentences": 22,
+      "negate_sentences": 0,
+      "examples": [
+        "このキャラを行動済み状態にする",
+        "取り除いたとき、このキャラを行動済み状態にする",
+        "このキャラを行動済み状態にする"
+      ]
+    },
+    {
+      "key": "damage",
+      "label": "伤害",
+      "records": 120,
+      "unique_texts": 82,
+      "sentences": 139,
+      "choice_sentences": 70,
+      "timing_sentences": 129,
+      "opponent_sentences": 87,
+      "negate_sentences": 0,
+      "examples": [
+        "このエリアと同列の相手キャラが自分のデッキにダメージを与えたとき、そのキャラとこのエリアを破棄する",
+        "このエリアと同列の相手キャラが自分のデッキにダメージを与えたとき、そのキャラとこのエリアを破棄する",
+        "このバトルの結果、相手のデッキにダメージを与えたとき、そのダメージの値だけ、自分のゴミ箱のカードをランダムに１枚、持ち主のデッキの一番下に置く"
+      ]
+    },
+    {
+      "key": "declare",
+      "label": "宣言",
+      "records": 52,
+      "unique_texts": 31,
+      "sentences": 61,
+      "choice_sentences": 11,
+      "timing_sentences": 12,
+      "opponent_sentences": 5,
+      "negate_sentences": 3,
+      "examples": [
+        "この特殊能力は、このキャラの特殊能力の使用を宣言するためのコストとして宣言する",
+        "この特殊能力はコストとして宣言する",
+        "そのキャラを対象に、使用代償を支払わずに、行動済み状態のこのキャラのサポートを宣言する"
+      ]
+    },
+    {
+      "key": "appear",
+      "label": "登场",
+      "records": 13,
+      "unique_texts": 7,
+      "sentences": 14,
+      "choice_sentences": 13,
+      "timing_sentences": 13,
+      "opponent_sentences": 10,
+      "negate_sentences": 14,
+      "examples": [
+        "このバトルの結果、対戦キャラがダウンしたとき、次の相手ターン終了時までそのフィールドにキャラを登場させることができない",
+        "このバトルの結果、対戦キャラがダウンしたとき、次の相手ターン終了時までそのフィールドにキャラを登場させることができない",
+        "このキャラが登場したとき、相手ターン終了時まで、このキャラと同列または同オーダーのフィールドはキャラを登場させることができない"
+      ]
+    },
+    {
+      "key": "shield",
+      "label": "盾",
+      "records": 3,
+      "unique_texts": 1,
+      "sentences": 3,
+      "choice_sentences": 3,
+      "timing_sentences": 3,
+      "opponent_sentences": 0,
+      "negate_sentences": 3,
+      "examples": [
+        "ターン終了時まで自分の「シールド」は処理されない",
+        "ターン終了時まで自分の「シールド」は処理されない",
+        "ターン終了時まで自分の「シールド」は処理されない"
+      ]
+    }
+  ]
+}

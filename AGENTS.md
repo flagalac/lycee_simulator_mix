@@ -96,7 +96,7 @@ node tools/docs_claims_check.js # 25 条（卡池数字 + 契约结构），纯�
 node tools/ast_check.js         # 485 条，纯 Node + php CLI，零服务器（AST v1 定档与守门断言，docs/29；含 AST v2 结构切分/trigger/数量句式；**已进 collab verify**）
 ```
 
-- 语法基线：`node --check` 全 **23** 个 js
+- 语法基线：`node --check` 全 **24** 个 js
 - 三个脚本全部依赖 `node --check` 全通过的 js
 - 🚨 **测试残留房间会污染房间列表，必须先清理**（2026-12-09 实证，最坑的一条）：
   `server/rooms/` 累积到 **525 个**后，`ui_flow` 的 H 段（建房/加入）会**按列表找错房间** ——

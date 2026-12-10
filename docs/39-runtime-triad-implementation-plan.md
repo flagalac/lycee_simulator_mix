@@ -24,7 +24,7 @@
 | ast_check（已进 verify） | 485 |
 | docs_claims_check | 25 |
 | store_json_check / store_parity_check | 37 / 19 |
-| `node --check` js | 23 |
+| `node --check` js | 24 |
 
 已知可复用资产：
 
