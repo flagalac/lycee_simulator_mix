@@ -102,14 +102,21 @@ const CONTRACTS = [
       + '没有 cards 拿不到同批道具；没有 card 则不知道条目的主卡是什么',
   },
   {
-    where: 'docs/28 §6.2',
-    label: '多张宣言已实现（chainCollect 存在）',
+    where: 'docs/31 §2.2（2026-12-10 废止多张同批）',
+    label: '单张宣言已生效（chainBatchCheck 拒 >1，chainMountItems 不存在）',
     run() {
-      const ok = API.includes('chainCollect(') && API.includes('chainMountItems(');
-      return { ok, detail: 'chainCollect/chainMountItems' };
+      // 规则 0810 / 0814：角色登场与道具装备是两个独立行动；
+      // 「角色 + 道具同批宣言」在 2026-12-10 复核后废止（cea6f16）。
+      const rejectsMulti = API.includes('chainBatchCheck(') && API.includes('一次宣言只能指定一张卡');
+      const noMount = !API.includes('chainMountItems(');
+      return {
+        ok: rejectsMulti && noMount,
+        detail: `chainBatchCheck+拒多张=${rejectsMulti} chainMountItems 已删=${noMount}`,
+      };
     },
-    why: '§6.2 是「当时不做」的历史记录，已补注但保留原文；'
-      + '若这两个函数消失，说明实现被回退了，文档与代码要一起改',
+    why: '若 chainBatchCheck 的「>1 张」拒绝被删、或 chainMountItems 又被加回来，'
+      + '说明「同批挂载」被静默回退 —— 那会让道具绕过「对场上已有角色单独宣言」的规则 0814。'
+      + 'docs/28 §6.2 与 docs/31 §2.2 同步改写；不要再照旧多张契约实现',
   },
   {
     where: 'docs/32 §1 P1',
