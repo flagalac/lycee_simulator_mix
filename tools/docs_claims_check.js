@@ -308,6 +308,33 @@ const CONTRACTS = [
       + '抽样准确率会从 94.3% 掉回 ~87%，而这种回退不会让任何既有断言变红 —— 只能靠契约锁',
   },
   {
+    where: 'docs/39 §2.1（P7g 修订）',
+    label: 'IT/AR 纯授予效果段恒为 continuous',
+    run() {
+      // P7g：装备/配置期间的「授予」是持续效果，不是一次性执行。
+      // 只锁「纯授予」（授予在句首附近、前面无一次性动作/时点、非自失型）；
+      // 混合效果与自失型本来就不在强制范围内。
+      const S = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'annotation_review_sample.json'), 'utf8'));
+      const sec = (S.sections || []).find(s => s.section === 'unlanded:record_role:effect');
+      const effects = (sec || { samples: [] }).samples;
+      const G = /このキャラは[\s\S]*?を得る|キャラ[０-９0-9１-９]*体は[\s\S]*?を得る|次の(?:特殊|基本)能力を得る/;
+      const SL = /この特殊能力は[^。]*失われる/;
+      const grants = effects.filter((e) => {
+        const t = String(e.raw_text || '');
+        const m = t.match(G);
+        if (!m || SL.test(t)) return false;
+        const before = t.slice(0, m.index);
+        if (/破棄する|移動する|取り除く|行動済み|登場|ドロー|配置する|使用する|装備する/.test(before)) return false;
+        if (/とき|時/.test(before)) return false;
+        return true;
+      });
+      const bad = grants.filter((e) => e.runtime_kind !== 'continuous').length;
+      return { ok: grants.length > 0 && bad === 0, detail: `纯授予样本 ${grants.length} 条，非 continuous ${bad}` };
+    },
+    why: '若授予段回退成 activation，engine 只会在 resolve 时执行一次，装备/配置期间授予的能力会消失。'
+      + '这条锁防止「授予 = 一次性」的静默回归。',
+  },
+  {
     where: 'docs/38 §1',
     label: '卡级 auto 仍是 51 张（0.52%）',
     run() {

@@ -200,7 +200,8 @@ const NAME_TO_SRCTYPE = {
   'エンゲージ': '特殊型', 'アシスト': '特殊型', 'サプライズ': '特殊型'
 };
 function srcTypeFromName(abilityName) {
-  const n = String(abilityName || '').trim();
+  // P7g：OCR 半角中点变体（`タックス･トラッシュ`）归一成 `・`，否则名称映射整条失效。
+  const n = String(abilityName || '').trim().replace(/[･·]/g, '・');
   if (!n) return null;
   if (NAME_TO_SRCTYPE[n]) return NAME_TO_SRCTYPE[n];
   for (const [k, v] of Object.entries(NAME_TO_SRCTYPE)) if (n.includes(k)) return v;
@@ -252,13 +253,16 @@ function extractSrcType(rawText) {
    连带 timing 写成 on_bonus、桶被 hasInstantKw 翻成 trigger（审核代理实测 13 条误判）。
    判定口径与 srcTypeFromRawText 一致：**整行就是一个能力名**才算。 */
 function detectAbilityKeyword(rawText, abilityName) {
-  const n = String(abilityName || '').trim();
+  // P7g：与 srcTypeFromName 同一份归一化（半角中点 `･` / `·` → `・`），否则
+  // `タックス･トラッシュ` 这种 OCR 变体会绕过 keyword 判定 → era/timing 全错。
+  const norm = (s) => String(s || '').replace(/[･·]/g, '・');
+  const n = norm(abilityName).trim();
   if (n) {
     for (const k of OLD_ONLY_NAMES) if (n === k || n.includes(k)) return { era: 'old', keyword: k };
     for (const k of LO_ONLY_NAMES) if (n === k || n.includes(k)) return { era: 'lo', keyword: k };
   }
   // raw_text 兜底：整行独占的能力名（复合脏记录「[タックス・トラッシュ」独占一行）
-  const lines = String(rawText || '').split('\n').map(s => s.trim()).filter(Boolean);
+  const lines = String(rawText || '').split('\n').map(s => norm(s).trim()).filter(Boolean);
   for (const line of lines) {
     const m = line.match(/^\[?([^\[\]【】()（）:：\s、。]{1,24})\]?$/);
     if (!m) continue;
@@ -330,7 +334,7 @@ function hasTimingSignalAnywhere(rawText) {
  *  用途：兜底分支区分「一次性动作」（起动）vs「持续生效」（常時）。
  *  P7 修（审核代理实测 4 条漏判）：动词表补「〜に入れる/〜に置く/〜に戻す/ドローし」，
  *  并补「宣言/可选执行」语言（docs/39 §2：宣言型/コスト型 → activation）。 */
-const ONE_SHOT_VERBS = /破棄する|移動する|取り除く|ゲームから取り除く|行動済み状態にする|未行動状態にする|配置する|登場させる|ドローする|ドローし|公開する|指定する|に入れる|に置く|に戻す|除去する|破壊する/;
+const ONE_SHOT_VERBS = /破棄する|移動する|取り除く|ゲームから取り除く|行動済み状態にする|未行動状態にする|配置する|登場させる|装備する|ドローする|ドロ[-－]する|ドローし|公開する|指定する|に入れる|に置く|に戻す|除去する|破壊する/;
 /** 宣言/可选执行语言 → activation（宣言型・コスト型） */
 const DECLARE_SIGNAL = /として宣言する|を宣言する|宣言する。|ことができる|できる。|できる$|宣言する$/;
 function hasOneShotOp(rawText) {
@@ -677,6 +681,30 @@ function splitDualText(rawText) {
   };
 }
 
+/* ── P7g：IT/AR「纯授予型」效果段 = continuous ────────────────────────────────
+   实测（2026-12-10 复核）：493 条 IT/AR 效果记录里约 99 条是
+   「このキャラは[ボーナス:…]を得る。」「次の特殊能力を得る。…」这类**授予**，
+   却因为授予内容里含「破棄する/使用する」等一次性动词被判成 activation。
+   运行时语义：装备/配置期间**持续**授予该能力 → 必须归 continuous（派生重算），
+   否则 engine 只执行一次，授予会消失。
+
+   只改「纯授予」：授予出现在句首（前面没有一次性动作），且不是
+   「この特殊能力は…失われる」的自失型。混合效果（先一次性、后授予）
+   与自失型保持原判 —— 它们的语义需要逐条裁决，不能整族放。 */
+const GRANT_EFFECT = /このキャラは[\s\S]*?を得る|キャラ[０-９0-9１-９]*体は[\s\S]*?を得る|次の(?:特殊|基本)能力を得る/;
+const SELF_LOST_GRANT = /この特殊能力は[^。]*失われる/;
+function isPureGrantEffect(text) {
+  const t = String(text || '');
+  const m = t.match(GRANT_EFFECT);
+  if (!m) return false;
+  if (SELF_LOST_GRANT.test(t)) return false;
+  const before = t.slice(0, m.index);
+  // 授予之前已有一次性动作 / 时点条件 → 混合效果或时点授予，保持原判（逐条裁决）。
+  if (/破棄する|移動する|取り除く|行動済み|登場|ドロー|配置する|使用する|装備する/.test(before)) return false;
+  if (/とき|時/.test(before)) return false;
+  return true;
+}
+
 function classifyAbilityRecords(rawTextOrItem, cidArg) {
   const item = (typeof rawTextOrItem === 'object' && rawTextOrItem !== null)
     ? rawTextOrItem
@@ -759,6 +787,11 @@ function classifyAbilityRecords(rawTextOrItem, cidArg) {
     }
     const effAnalysis = analyzeText(split.effectText, item.ability_name, cardType);
     const effBucket = decideBucket(effAnalysis, split.effectText, cardType);
+    // P7g：纯授予型效果段按运行时语义归 continuous（见 isPureGrantEffect 注释）。
+    if (isPureGrantEffect(split.effectText)) {
+      effBucket.runtimeKind = 'continuous';
+      effBucket.processVal = effBucket.era === 'old' ? 'sustained' : 'n/a';
+    }
     recs.push(finalizeRecord({
       runtime_kind: effBucket.runtimeKind,
       process: effBucket.processVal,
