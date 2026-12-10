@@ -1836,9 +1836,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         const stMe = await state(c.room, c.t1, '', 0);
         const stFoe = await state(c.room, c.tf, '', 0);
         const atk = (stMe.zones[c.me].hand || []).find(x => x.c === 'CH-4426B');
-        const mains = (stMe.zones[c.me].hand || []).filter(x => x.c === 'CH-1899');
-        const tgt = mains[1] || mains[0];
-        const main = mains[0];
+        // ⚠️ 主要素与目标必须是**不同卡名**：两张 CH-1899 会触发同名登场拦截（规则 1406）。
+        // 目标换成 CH-0009（RRR/RRR，J 可放；SP 值不影响本条断言——本条只判加 AP 还是 DP）。
+        const main = (stMe.zones[c.me].hand || []).find(x => x.c === 'CH-1899');
+        const tgt = (stMe.zones[c.me].hand || []).find(x => x.c === 'CH-0009');
         const dfd = (stFoe.zones[c.foe].hand || []).find(x => x.c === 'CH-4630');
         await op(c.room, c.t1, '', [{ op: 'move', ids: [atk.i], zone: 'field', slot: 'G' }]);
         await op(c.room, c.t1, '', [{ op: 'move', ids: [main.i], zone: 'field', slot: 'H' }]);
@@ -6314,28 +6315,37 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         + '交棒前必须已完成手札调整，否则玩家可以带着 9 张手牌进入对手回合');
     }
 
-    // ── AR-04：服务端同名角色拦截（规则 1406） ──
+    // ── AR-04：服务端同名角色拦截（规则 1406；manual 也拦） ──
     {
-      // auto 房间（权威守门模式）：move 带 `testNoTurnLimit:1`（e2e 的全局旁路）绕开「手牌必须走宣言」，
-    // 专门验证 fieldPlacement 的同名拦截本身。manual 模式不判同名（纯手动桌面，由前端软提示负责）。
-      const c = await mkAuto('AR-同名服务端');
-      await op(c.room, c.t1, '', [{ op: 'init', cards: ['CH-5208C', 'CH-5208K'], open: 2, noshuffle: 1 }]);
-      let s = await state(c.room, c.t1, '', 0);
+      /* manual 房间：本段要证明「同名不是 auto 专属」。
+         另把 G 上的角色**翻到背面**再放第二张：场上的角色卡没有裏向き（只有 charge 类指示物会盖着），
+         所以 f=false 不能成为同名判定的豁免；否则「翻个面就能绕过 1406」。 */
+      const rm = await mkRoom('AR-同名服务端', '');
+      await op(rm.room, rm.token, '', [{ op: 'init', cards: ['CH-5208C', 'CH-5208K'], open: 2, noshuffle: 1 }]);
+      let s = await state(rm.room, rm.token, '', 0);
+      const mode0 = s.mode;
       const c1 = s.zones['1'].hand.find(x => x.c === 'CH-5208C');
       const c2 = s.zones['1'].hand.find(x => x.c === 'CH-5208K');
-      const r1 = await op(c.room, c.t1, '', [{ op: 'move', ids: [c1.i], zone: 'field', slot: 'G' }]);
-      const r2 = await op(c.room, c.t1, '', [{ op: 'move', ids: [c2.i], zone: 'field', slot: 'H' }]);
-      s = await state(c.room, c.t1, '', 0);
+      const r1 = await op(rm.room, rm.token, '', [{ op: 'move', ids: [c1.i], zone: 'field', slot: 'G' }]);
+      const rFlip = await op(rm.room, rm.token, '', [{ op: 'flip', ids: [c1.i] }]);
+      s = await state(rm.room, rm.token, '', 0);
+      const gCard = (s.zones['1'].field || []).find(x => x.c === 'CH-5208C') || {};
+      const r2 = await op(rm.room, rm.token, '', [{ op: 'move', ids: [c2.i], zone: 'field', slot: 'H' }]);
+      s = await state(rm.room, rm.token, '', 0);
       const field = (s.zones['1'].field || []).map(x => x.c);
       const stillHand = (s.zones['1'].hand || []).some(x => x.i === c2.i);
-      chk('AR-04', '同名角色（不同编号、同卡名）第二次登场被**服务端**拒绝（规则 1406）',
-        'CH-5208C 放到 G 成功；CH-5208K 放到 H → warn 含「同名」、H 没有卡、场上仍只有 1 张、K 留在手牌',
-        `①warn=${JSON.stringify(warnOf(r1))}；②warn=${JSON.stringify(warnOf(r2))}；场上=${JSON.stringify(field)}；`
-        + `K 仍在手牌=${stillHand}`,
-        warnOf(r1).length === 0 && field.length === 1 && field[0] === 'CH-5208C'
+      chk('AR-04', '同名角色第二次登场被**服务端**拒绝（规则 1406；manual 房间 + 翻面也不放过）',
+        'manual 房间：CH-5208C 放到 G 成功 → flip 后 f=false；CH-5208K 放到 H → warn 含「同名」、'
+        + 'H 没有卡、场上仍只有 1 张、K 留在手牌（翻面不能绕过同名）',
+        `房间 mode=${JSON.stringify(mode0)}；①warn=${JSON.stringify(warnOf(r1))}；flip warn=${JSON.stringify(warnOf(rFlip))}；`
+        + `G 的 f=${JSON.stringify(gCard.f)}；②warn=${JSON.stringify(warnOf(r2))}；场上=${JSON.stringify(field)}；K 仍在手牌=${stillHand}`,
+        mode0 === 'manual'
+        && warnOf(r1).length === 0 && warnOf(rFlip).length === 0 && gCard.f === false
+        && field.length === 1 && field[0] === 'CH-5208C'
         && warnOf(r2).length === 1 && /同名/.test(warnOf(r2)[0]) && stillHand,
         '同名判定看**卡名文字列**（含サブネーム），不看卡号 —— 256-257 / 262。'
-        + '这条以前只在前端 validate.js 作为软提示，绕过前端直接发包就能让同名角色同场，属于服务端缺口');
+        + '2026-12-11 起不再按 f 跳过：场上的角色卡没有裏向き，翻面只是手动桌面的视觉状态，'
+        + '用它当豁免等于「翻个面就能无视 1406」；同时 manual 也纳入服务端拦截（房间卡缓存让这条不再有性能代价）');
     }
 
     // ── AR-05：「優先/通常」两段判定（规则 1864-1902） ──

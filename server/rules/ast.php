@@ -82,6 +82,9 @@ function ast_cards(): array
 /** 取一张卡的效果原文；卡号不在库 / 无 eff → 空串（绝不猜） */
 function ast_card_text(string $cid): string
 {
+    // 2026-12-11：房间级缓存优先（api.php 的 cardMetaApply 装填）。CLI/单测没有这个全局时照旧读文件。
+    $ov = $GLOBALS['CARD_EFF_OVERRIDE'] ?? null;
+    if (is_array($ov) && array_key_exists($cid, $ov)) return (string)$ov[$cid];
     $cards = ast_cards();
     $c = $cards[$cid] ?? null;
     if (!is_array($c)) return '';

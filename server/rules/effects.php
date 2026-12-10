@@ -50,6 +50,10 @@ function effectStr($v): string { return is_scalar($v) ? (string)$v : ''; }
  */
 function lycee_card_eff(string $cid): string
 {
+    // 2026-12-11：房间级缓存优先（api.php 的 cardMetaApply 装填）。效果原文在房间的 cardData 里
+    // 已经有一份时，不再读 5.4MB 的 cards.json；CLI/单测没有这个全局时照旧走文件。
+    $ov = $GLOBALS['CARD_EFF_OVERRIDE'] ?? null;
+    if (is_array($ov) && array_key_exists($cid, $ov)) return (string)$ov[$cid];
     static $cards = null;
     if ($cards === null) {
         $cards = [];

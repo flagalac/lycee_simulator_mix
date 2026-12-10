@@ -95,7 +95,17 @@ function cardRecords(): array {
 // 卡号 → 整条卡数据（唯一入口：所有需要读 cards.json 字段的函数都走这里，共用同一份 static 缓存）。
 // 为什么统一：cardCostCount / cardCostInfo / cardDmg / cardAbility 各读一遍文件的话，
 // 迟早有一处忘了刷新缓存，或对「字段缺失」的处理口径不一致 —— 那类不一致不会报错，只会静默算错。
+//
+// 2026-12-11：**先看房间级缓存** `$GLOBALS['CARD_DATA_OVERRIDE']`（由 roomCardMeta() 从房间的
+// `cardData` 装填）。理由见 roomCardMeta()：对局开始后，一局用到的卡是**确定的那些**，没有理由
+// 每张手牌上场都重新解 5.4MB 的 cards.json。override 里没有的卡（占位号 / 客户端乱传的卡号）
+// 才退回全库读取 —— 这样“游戏内卡”走房间缓存，“库外卡”走原路径，两条都保留。
 function cardRecord(string $cid): ?array {
+    $ov = $GLOBALS['CARD_DATA_OVERRIDE'] ?? null;
+    if (is_array($ov) && array_key_exists($cid, $ov)) {
+        $c = $ov[$cid];
+        return is_array($c) ? $c : null;
+    }
     $cards = cardRecords();
     $c = $cards[$cid] ?? null;
     return is_array($c) ? $c : null;
@@ -106,23 +116,16 @@ function cardRecord(string $cid): ?array {
    正是本次要补的服务端缺口。两份的口径必须一致，所以下面逐条对应：
      · 卡名 = cards.json 的 `n`（キャラクター名＋サブネーム 已在同一字符串里，规则 254）
      · 记载同一即同名；汉字/假名/片假名各自不同、符号半角全角不判（256-260）→ 只做已知变体归一
-     · 旧版コンバージョン：在场期间与构成角色视为同名（docs/08 §6.3-3）→ 用并查集合并别名
+     · 旧版コンバージョン：在场期间与构成角色视为同名（docs/08 §6.3-3）→ 别名表直接比对
    返回 null = 查不到这张卡（缺数据一律放行：软辅助纪律，绝不把正常操作变成死键）。 */
 function normCardName(string $s): string {
     // 采集数据里「リ-スリット」与「リースリット」混用（CH-5153C）—— 唯一登记在案的 OCR 变体
     return $s === 'リ-スリット・ノエル' ? 'リースリット・ノエル' : $s;
 }
-// 卡号 → 归一后的卡名（缺卡/缺名返回 null）。
-function cardNameKey(string $cid): ?string {
-    $c = cardRecord($cid);
-    if ($c === null) return null;
-    $n = normCardName(sstr($c['n'] ?? ''));
-    return $n === '' ? null : $n;
-}
 // 该卡的旧版コンバージョン别名（在场期间与构成角色视为同名，docs/08 §6.3-3）。
-// 只读这一张卡的 eff，**不遍历全库** —— 遍历 9728 张做并查集虽然正确，但每个 HTTP 请求都要重算一次
-// （PHP 的 static 不跨请求），等于把一次卡名读取放大成一次全库扫描。别名关系本身是星形的一层，
-// 直接在两张卡之间比对就够（见 sameNameCards）。
+// 只读这一张卡的 eff，**不遍历全库** —— 别名关系本身是星形的一层，直接在两张卡之间比对就够
+// （见 roomSameName）。遍历 9728 张做并查集虽然正确，但每个 HTTP 请求都要重算一次（PHP 的
+// static 不跨请求），等于把一次卡名读取放大成一次全库扫描。
 function cardNameAliases(string $cid): array {
     $c = cardRecord($cid);
     if ($c === null) return [];
@@ -137,18 +140,75 @@ function cardNameAliases(string $cid): array {
     }
     return array_keys($out);
 }
-// 两张卡是否同名（规则 256-262）：卡名一致，或一方的コンバージョン别名等于另一方的卡名。
-// 与前端 validate.js 的 union-find 口径等价（该别名关系在卡池里是「派生 ⇄ 构成角色」的一层星形，
-// 没有多级链 —— 真要出现链，两端都各带别名时会自然命中）。
-function sameNameCards(string $cidA, string $cidB): bool {
-    $ka = cardNameKey($cidA);
-    $kb = cardNameKey($cidB);
-    if ($ka === null || $kb === null) return false;
-    if ($ka === $kb) return true;
-    $aa = cardNameAliases($cidA);
-    $ab = cardNameAliases($cidB);
-    if (in_array($kb, $aa, true) || in_array($ka, $ab, true)) return true;
-    foreach ($aa as $x) if (in_array($x, $ab, true)) return true;
+/* ── 房间级卡信息缓存（2026-12-11）──────────────────────────────────────────
+   问题：`cards.json` 5.4MB / 9728 张；PHP 的 static 不跨请求，所以任何一次需要卡名的请求
+   （最典型是每次「手牌上场」）都会重新读+解码整库（本机实测约 95ms）。
+   但一局用到的卡是**确定的**：卡只从 `init` 的卡组表进来，之后只在区内搬。
+   → 在第一次需要卡数据的 op 时，把**当前房间里出现的卡**的整条记录存进房间状态
+     `cardData`（cid → record|null），并装填到进程级 override；之后所有 cardRecord() 直接命中，
+     不再读全库。老房间第一次也会补建（一次），init 重装卡组后失效重建。
+   为什么存整条记录而不是只存卡名：cost/a/dmg/ap/dp/sp 都走 cardRecord；只存名字的话
+   declare/战斗仍会退回全库读，等于没解决。整条记录平均 ~307 字节，一局 120 张约 36KB。
+   ⚠️ 它包含双方卡组的卡名/卡号信息，`sanitize()` 必须整键剥掉（与 deck 同一隐私级别）。
+   ⚠️ 它是**派生数据**：不放进 hist 快照；undo 后只失效标记，下一次重建时补齐。 */
+function roomCardMeta(array &$r): void {
+    if (!empty($r['cardDataOk'])) return;
+    $map = (isset($r['cardData']) && is_array($r['cardData'])) ? $r['cardData'] : [];
+    foreach (['1', '2'] as $p) {
+        foreach (array_merge(ZONES, [TAPPED]) as $zn) {
+            foreach (($r['zones'][$p][$zn] ?? []) as $c) {
+                if (!is_array($c)) continue;
+                $cid = sstr($c['c'] ?? '');
+                if ($cid !== '' && !array_key_exists($cid, $map)) $map[$cid] = cardRecord($cid);
+                // 叠放子卡也缓存：stack 里的 c 同样可能被查询（叠放是手动桌面操作）
+                if (!empty($c['stack']) && is_array($c['stack'])) {
+                    foreach ($c['stack'] as $sc) {
+                        $sid = is_array($sc) ? sstr($sc['c'] ?? '') : '';
+                        if ($sid !== '' && !array_key_exists($sid, $map)) $map[$sid] = cardRecord($sid);
+                    }
+                }
+            }
+        }
+    }
+    $r['cardData'] = $map;
+    $r['cardDataOk'] = true;
+    cardMetaApply($map);
+}
+// 把房间缓存装填进进程级 override。loadRoom 与 roomCardMeta 共用这一处，
+// 避免「先设数据、忘了设 eff」这种两处各写一半的漂移。
+function cardMetaApply(array $map): void {
+    $GLOBALS['CARD_DATA_OVERRIDE'] = $map;
+    $eff = [];
+    foreach ($map as $cid => $rec) {
+        if (!is_array($rec)) continue;                 // 占位号：没有原文
+        // 没有 eff 字段也写空串：否则效果解析会误以为“缓存里没有这张卡”而退回读全库
+        $eff[(string)$cid] = array_key_exists('eff', $rec) ? sstr($rec['eff']) : '';
+    }
+    $GLOBALS['CARD_EFF_OVERRIDE'] = $eff;
+}
+// 单张卡的「同名判定原料」：房间缓存优先；缓存里没有（老房间 / 库外卡号）才读全库。
+function roomNameEntry(array $r, string $cid): ?array {
+    $map = (isset($r['cardData']) && is_array($r['cardData'])) ? $r['cardData'] : null;
+    $rec = null;
+    if ($map !== null && array_key_exists($cid, $map)) {
+        $rec = $map[$cid];
+        if (!is_array($rec)) return null;           // 已知「卡库没有这张」（占位号）
+    } else {
+        $rec = cardRecord($cid);
+        if ($rec === null) return null;
+    }
+    $n = normCardName(sstr($rec['n'] ?? ''));
+    if ($n === '') return null;
+    return ['n' => $n, 'al' => cardNameAliases($cid)];
+}
+// 房间感知的同名判定。与前端 validate.js 的 union-find 口径等价（别名关系是星形的一层），
+// 只是原料优先取房间缓存。
+function roomSameName(array $r, string $cidA, string $cidB): bool {
+    $ea = roomNameEntry($r, $cidA); $eb = roomNameEntry($r, $cidB);
+    if ($ea === null || $eb === null) return false;
+    if ($ea['n'] === $eb['n']) return true;
+    foreach ($ea['al'] as $x) if ($x === $eb['n'] || in_array($x, $eb['al'], true)) return true;
+    foreach ($eb['al'] as $x) if ($x === $ea['n']) return true;
     return false;
 }
 /**
@@ -261,6 +321,10 @@ function loadRoom(string $id): ?array {
     ensureWakeup($r);   // 含老房间 'warmup' → 'wakeup' 的兼容读取
     ensureChain($r);    // v4.0：老房间没有 'chain' 键 → 补 null（读的时候照样一律 ?? null）
     ensureTriggers($r); // v4.0：老房间没有 'triggers' / 'triggerState' 键 → 补空结构
+    // 房间级卡缓存装填（2026-12-11）：把本房间已经缓存过的卡记录设成**本请求**的 override，
+    // 之后 cardRecord()/效果解析全部命中缓存，不再读 5.4MB 全库。
+    // 老房间没有 cardData → override 为空，仍走全库；下一次需要卡数据的 op 会补建一次。
+    cardMetaApply((isset($r['cardData']) && is_array($r['cardData'])) ? $r['cardData'] : []);
     // M7 → v1.4：6h 无活动 = 死房间，**直接删除**。
     // 旧版是 rename 到 _archive/「归档」，但归档只把垃圾从一个目录搬到另一个，
     // 磁盘照样涨，而且从来没人去捞 —— Master 2026-10-30 裁决改为删除。
@@ -355,7 +419,8 @@ function newRoom(string $name, string $pass): array {
         //     做「老键绝不能下发」的哨兵正则；一旦字段名里带上 warmup，哨兵会被自己人打红。
         'turn' => ['no' => 1, 'tp' => '1', 'phase' => 'start', 'drawn' => false],
         /* 规则模式（本次新增）：auto = 服务端按规则守门（阶段/宣言权、费用原子化、搬运收敛、
-           双边主阶段窗口）；manual = 纯手动桌面（旧行为，一字不改）。
+           双边主阶段窗口）；manual = 纯手动桌面（不拦这些，但**同名登场**仍判 —— 规则 1406 是
+           登场条件，且房间卡缓存让它没有额外成本，见 roomCardMeta）。
            ⚠️ **默认 manual 是刻意的**：本字段出现之前建的房间、以及测试/工具脚本直接 act=create 建的房间
            都没有它，全都会落进 manual —— 这样老房间与回归基线不会因为一个新开关凭空变红。
            生产前端建房时按顶栏开关显式传 auto（见 app.js 建房调用）。 */
@@ -1897,7 +1962,10 @@ function sanitize(array $r, string $seat): array {
     // 'warmup' 是 v1.3 更名前的老键，老房间的 JSON 里还有，这里也必须剔掉。
     // ⚠️ 反过来 turn **绝不能**进这个列表：它是公开信息，对手必须看得见当前回合/阶段（规则 957-960）。
     unset($out['pass'], $out['tokens'], $out['_tok'], $out['_fp'], $out['nextId'], $out['hist'],
-          $out['revealed'], $out['opSeq'], $out['lastActive'], $out['wakeup'], $out['warmup']);
+          $out['revealed'], $out['opSeq'], $out['lastActive'], $out['wakeup'], $out['warmup'],
+          // 房间级卡缓存（2026-12-11）：cid → 整条卡记录，含**双方卡组**的卡名/卡号与效果原文。
+          // 它与 zones.deck 是同一隐私级别（对手的卡组构成），绝不下发；不下发就没有泄露面。
+          $out['cardData'], $out['cardDataOk']);
     // 予約（docs/36 p10）是**支付宣言期间的临时信息**，不回传：
     // 它会暴露「对手正打算用什么、打算破弃几张牌库」—— 这是纯粹的内部处理意图，
     // 规则里予約对对手不可见（原文只说是「防止被别的处理消费」的保护信息，不是公开状态）。
@@ -2242,21 +2310,22 @@ function turnLimitDeny(array $card, string $what): string
 /* 同名角色不能重复登场（规则 1406）：服务端**权威**校验，不依赖前端软提示。
    ⚠️ 只在 `$fromHand && layer==='char'` 时调用（见 fieldPlacement）：场内换格 / 从横置区拿回 /
       卡组顶底都不是「登场」，对它们判同名会把合法搬运全拦死（与 S-U08 同一条纪律）。
-   已存在角色按「正面」计：盖伏角色（f===false）在规则上仍是场上的角色卡，但本项目的
-   同名拦截与前端一致，只对**正面**角色生效（盖伏是隐藏信息，服务端替玩家猜它叫什么不好）。
+   ⚠️ **不按正/背面跳过**（2026-12-11 修正）：本作（以及 LO）场上的角色卡没有「裏向き」，
+      只有 charge 之类的指示物可能被盖着；`f=false` 只可能来自手动桌面把卡翻面。
+      旧实现跳过 f=false，等于「翻个面就能绕过同名」——那是一条可被手动操作触发的漏洞。
+   ⚠️ 原料优先取房间缓存（`cardData`，见 roomCardMeta）：一次建好，之后每次上场不再读 5.4MB 全库。
    缺卡名 / 卡号不在库 → 放行（软辅助纪律）。 */
 function sameNameDeny(array $r, string $seat, string $cardNo, int $cidI): string {
-    if (cardNameKey($cardNo) === null) return '';
+    if (roomNameEntry($r, $cardNo) === null) return '';
     foreach (['field', TAPPED] as $zn) {
         foreach (($r['zones'][$seat][$zn] ?? []) as $c) {
             if (!is_array($c)) continue;
             if ((int)($c['i'] ?? 0) === $cidI) continue;
-            if (($c['f'] ?? true) === false) continue;
             $lay = sstr($c['layer'] ?? '');
             if (!in_array($lay, ['char', 'area', 'item', 'other'], true)) $lay = cardLayer(sstr($c['c'] ?? ''));
             if ($lay !== 'char') continue;
             $other = sstr($c['c'] ?? '');
-            if ($other !== '' && sameNameCards($cardNo, $other)) return '己方场上已有同名角色，不能重复登场';
+            if ($other !== '' && roomSameName($r, $cardNo, $other)) return '己方场上已有同名角色，不能重复登场';
         }
     }
     return '';
@@ -2272,12 +2341,11 @@ function fieldPlacement(array $r, string $seat, string $layer, string $slot, int
     }
     // 同名拦截（规则 1406）：与登场制限同一个窄范围 —— 只判「手牌角色登场」。
     // 判据在 sameNameDeny()（唯一实现），不在这里再抄一遍；失败是**拒绝**（deny），不是破弃。
-    // ⚠️ 只在 auto 模式判：它要读 cards.json 的卡名（5.4MB / 9728 张；本机 read+json_decode
-    //    实测约 95ms/次，且 PHP 的 static 不跨请求 —— 每个需要卡名的请求都要付一次）。
-    //    manual 是纯手动桌面，同名规则由前端软提示负责。回归里 `move → field` 的调用点有 120+ 处，
-    //    硬加给 manual 会累计十几秒；生产里每次手动摆卡也都会多这一下。
-    //    要把 manual 也纳进来，正确做法是先把卡名抽成轻量索引（见 docs/41 §4），而不是在这里硬读全库。
-    if (roomIsAuto($r) && $fromHand && $layer === 'char' && $cardNo !== '') {
+    // 2026-12-11：**两种模式都判**。原先只在 auto 判，理由是「每次上场都要读 5.4MB 的 cards.json」；
+    //   现在卡信息在第一次需要时缓存进房间（roomCardMeta，见该函数），之后同名的原料直接命中，
+    //   不再有「每摆一张卡读一次全库」的成本，所以 manual 也不是性能借口了。
+    //   manual 只剩“玩家手动搬运”的自由，**不是“同名规则失效”的自由**。
+    if ($fromHand && $layer === 'char' && $cardNo !== '') {
         $sn = sameNameDeny($r, $seat, $cardNo, $cidI);
         if ($sn !== '') return ['slot' => $slot, 'trash' => '', 'host' => 0, 'deny' => $sn];
     }
@@ -3311,9 +3379,16 @@ function applyOps(array &$r, string $seat, array $ops): array {
     ensureWakeup($r);
     ensureTriggers($r);
     $sawUndo = false;   // 见函数末尾：这一次请求里跑过 undo 就跳过后置胜负判定
+    /* 需要卡数据的 op：第一次会从 cards.json 建**房间级缓存**（roomCardMeta），之后同房间直接命中。
+       为什么不放在 loadRoom：state 轮询不需要卡数据，放那里等于让每个 700ms 的轮询都读全库。
+       为什么不只建一次：init 会换卡组、undo 会把 zones 退回旧状态 —— 两者都会失效缓存。 */
+    $cardDataOps = ['move', 'declare', 'respond', 'payCost', 'resolve', 'attack', 'defend',
+                    'battleResolve', 'damage', 'ability', 'modify', 'down'];
     foreach ($ops as $op) {
         if (!is_array($op)) continue;   // 脏元素（字符串/数字/null）静默跳过，避免 offset 警告混入响应
         $t = $op['op'] ?? '';
+        if (in_array($t, $cardDataOps, true)) roomCardMeta($r);
+        if ($t === 'undo') $sawUndo = true;
         if ($t === 'undo') $sawUndo = true;
         // v1.6：rotate 只拦「field 上已行动的角色」（layer=char × r=1）。
         // 必须在**压快照 / 递增 opSeq 之前**就分流掉，否则撤销栈里会多一帧「什么都没变」的空快照，
@@ -3639,6 +3714,9 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $st = array_splice($r['zones'][$target]['deck'], 0, $sn);
                 foreach ($st as $k => $c) $st[$k]['f'] = true;   // 抽到手牌即正面
                 $r['zones'][$target]['hand'] = array_merge($r['zones'][$target]['hand'], $st);
+                // 新卡组 = 房间里出现了一批新卡号 → 房间级卡缓存失效，下一次需要卡数据的 op 重建。
+                // 只失效标记、不清 map：同一张卡的记录是静态的，重装卡组时大多还能命中。
+                unset($r['cardDataOk']);
                 addLog($r, $seat, ($target === $seat ? '' : "P$target ")
                     . "装载卡组（$n 张）" . ($noShuffle ? '（测试模式：未洗牌）' : '并洗牌')
                     . ($sn > 0 ? "，起始手牌 $sn 张" : '')
@@ -4543,6 +4621,9 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     $r['triggerState'] = is_array($snap['ts']) ? $snap['ts'] : ['once' => [], 'recovery' => []];
                 }
                 ensureTriggers($r);
+                // zones 可能退回到「缓存里没有的旧卡组」→ 标记失效；下一次需要卡数据的 op 重建。
+                // 保留 map：卡记录是静态的，重建时只补差集。
+                unset($r['cardDataOk']);
                 $r['opSeq'][$seat]--;               // 回退本座位操作计数，支持连续 undo
                 addLog($r, $seat, '撤销上一步');
                 break;
@@ -4566,6 +4647,10 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $r['chain'] = null;
                 $r['triggers'] = [];
                 $r['triggerState'] = ['once' => [], 'recovery' => []];
+                // 全场清空 → 房间级卡缓存也清掉（下一次 init 之前不会再有卡）
+                $r['cardData'] = [];
+                unset($r['cardDataOk']);
+                cardMetaApply([]);
                 addLog($r, $seat, '请求重新开局');
                 break;
             }
