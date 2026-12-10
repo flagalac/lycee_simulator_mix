@@ -3944,11 +3944,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     }
   }
 
-  /* ---------- Y. 第三期契约（docs/31 §2）：类型限制 / paid / 多张 declare / ast 接入 ----------
+  /* ---------- Y. 第三期契约（docs/31 §2）：类型限制 / paid / 单张 declare / ast 接入 ----------
      为什么另开一间房：这八条要的是**牌组内容可控**（零费用卡 / 有费用卡 / 占位付费卡各就各位），
      DC/CH 那副牌组已经被前两段用掉了大半手牌，再塞进去只会让每条断言的证据都变成「先减掉前面用掉的」。
      编号用 Y- 不用 C-：C 段已被 CT/CD 系列占用，同号两条断言在失败清单里分不清是哪一条红。 */
-  section('Y · 第三期契约：respond 类型限制 / paid / 多张 declare / ast 接入（真实 HTTP 双座位）');
+  section('Y · 第三期契约：respond 类型限制 / paid / 单张 declare / ast 接入（真实 HTTP 双座位）');
   {
     const rmY = await mkRoom('QA-v4契约房', '');
     const jY = await srvPost('join', { player: 'P2y', room: rmY.room, pass: '' });
@@ -3958,12 +3958,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     // 牌组为什么长这样（全部是**真实卡号**，validCardId 白名单要过）：
     //   CH-1126 / CH-5335B / CH-5436B  零费用角色（cards.json 里 cost=[]）→ 「免费卡当场 paid=true」
     //   CH-0006                        有费用角色 → 「未付清时 resolve 被拒」
-    //   IT-0001                        道具 → 与角色**同批**宣言（一条 item、同一 dq）
+    //   IT-0001                        有费用道具 → 用来证明「角色 + 道具」不能同批宣言
+    //   IT-0191                        零费用道具 → 角色落场后单独宣言、装到该角色
     //   EV-0656                        本期 ast 白名单：costed + requires=[cost-declare] + steps=[draw 1]
     //   CH-0004                        costed + requires 含 tap → 一步都不许执行（[T] 无法被验证）
     //   EV-0136                        choice → 一步都不许执行
     //   EV-9101~EV-9105                不在 cards.json 的占位号（cost 查不到 = 0 费），只当**付费用手牌**
-    const DECK_Y1 = ['CH-1126', 'CH-5335B', 'CH-5436B', 'CH-0006', 'IT-0001', 'EV-0656', 'CH-0004', 'EV-0136',
+    const DECK_Y1 = ['CH-1126', 'CH-5335B', 'CH-5436B', 'CH-0006', 'IT-0001', 'IT-0191', 'EV-0656', 'CH-0004', 'EV-0136',
       'EV-9101', 'EV-9102', 'EV-9103', 'EV-9104', 'EV-9105'];
     const DECK_Y2 = ['CH-5101', 'AR-0056'];
     let dy = await O1([{ op: 'init', open: 0, cards: DECK_Y1 }]);
@@ -4060,44 +4061,47 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       + '费用白嫖。被拒还必须**不改状态**（rev 不变、链不动），否则撤销栈里多一帧空快照，'
       + '玩家按 undo 只看到画面不动；而后半段保证这条拒绝是「可恢复」的，不是死锁');
 
-    /* Y-04 一次 declare 带 [角色, 道具] → 一条 item、同一 dq（docs/31 §2.2） */
+    /* Y-04 一次 declare 带 [角色, 道具] → 拒绝（规则 0810 / 0814） */
+    const revY4 = dy.rev;
     dy = await O1([{ op: 'declare', ids: [YI['CH-5436B'], YI['IT-0001']], slot: 'K' }]);
-    const itemsY4 = ((dy.chain || { items: [] }).items) || [];
-    const itY4 = itemsY4[0] || {};
-    const cardsY4 = Array.isArray(itY4.cards) ? itY4.cards : [];
-    const declY4 = declY(dy).filter(c => c.i === YI['CH-5436B'] || c.i === YI['IT-0001']);
-    chk('Y-04', '多张 declare：[角色, 道具] 一次提交 → chain.items 长度 1、cards 长度 2、同一 dq',
-      'items 长度 1（道具不单独占 seq）；该条 cards 长度 2 且分别是角色/道具、两张的 dq 都等于 1；'
-      + 'i 与 card 仍等于第 1 张（向后兼容）；两张卡都进了 1P 的 decl 且 dq 相同；'
-      + 'needsCost 取**第 1 张**（角色，零费用）→ paid===true',
-      `items 长度=${itemsY4.length}；cards=${JSON.stringify(cardsY4)}；i=${itY4.i} card=${itY4.card} layer=${itY4.layer}；`
-      + `decl=${JSON.stringify(declY4.map(c => ({ i: c.i, c: c.c, dq: c.dq })))}；`
-      + `needsCost=${JSON.stringify(itY4.needsCost)} paid=${JSON.stringify(itY4.paid)}`,
-      itemsY4.length === 1 && cardsY4.length === 2
-      && cardsY4[0].i === YI['CH-5436B'] && cardsY4[1].i === YI['IT-0001']
-      && Number(cardsY4[0].dq) === 1 && Number(cardsY4[1].dq) === 1
-      && itY4.i === cardsY4[0].i && itY4.card === 'CH-5436B' && itY4.layer === 'char'
-      && declY4.length === 2 && declY4.every(c => Number(c.dq) === 1)
-      && itY4.needsCost === false && itY4.paid === true,
-      '拆成两条 item 就毁了对应逆序：结算会先把「角色的道具」处理掉，可它挂的那条角色还没上场；'
-      + '同一条 dq 是前端分组、日志对账、undo 快照三处的共同依据');
+    const wY4 = warnY(dy);
+    const handY4 = handY(dy).map(c => c.i);
+    chk('Y-04', '角色 + 道具同批宣言被拒：一次宣言只能指定一张卡（先落角色，再单独宣言道具）',
+      'declare ids=[角色, 道具] → warn 含「一次宣言只能指定一张卡」；rev 不变、chain 仍为 null；'
+      + '两张卡都还在自己手牌（拒绝必须无副作用）',
+      `warn=${JSON.stringify(wY4.map(x => x.msg))}；rev ${revY4}→${dy.rev}；chain=${JSON.stringify(dy.chain)}；`
+      + `角色仍在手=${handY4.includes(YI['CH-5436B'])} 道具仍在手=${handY4.includes(YI['IT-0001'])}`,
+      dy.rev === revY4 && wY4.some(x => /一次宣言只能指定一张卡/.test(x.msg || ''))
+      && dy.chain === null
+      && handY4.includes(YI['CH-5436B']) && handY4.includes(YI['IT-0001']),
+      '规则 0810 只指定 1 张角色卡登场；0814 的道具使用目标必须是**已经登场**的角色。'
+      + '全卡池核对过，没有任何一张卡给出「角色与道具同时登场」的异能 —— '
+      + '放行等于凭空造出一条通用能力');
 
-    /* Y-05 resolve 后：角色先落格，道具再挂到它身上（host = 角色的实例 id） */
+    /* Y-05 角色单独宣言落场 → 道具作为另一条 declare 装到它身上（host = 场上角色实例 id） */
+    dy = await O1([{ op: 'declare', ids: [YI['CH-5436B']], slot: 'K' }]);
     dy = await O2([{ op: 'pass' }]);
     dy = await O1([{ op: 'resolve' }]);
     const fChar5 = fieldY(dy).find(c => c.i === YI['CH-5436B']) || null;
-    const fItem5 = fieldY(dy).find(c => c.i === YI['IT-0001']) || null;
-    chk('Y-05', 'resolve 后角色落 dst.slot，同批道具挂到该角色（layer=item 且 host=角色的 i）',
-      'chain 清空；角色在 1P 的 field 且 slot K、layer char；道具也在 field 且 slot K、'
-      + 'layer==="item"、host===角色的实例 id；日志里有「装到卡 <角色 i>」',
+    const host5 = fChar5 ? fChar5.i : 0;
+    dy = await O1([{ op: 'declare', ids: [YI['IT-0191']], host: host5 }]);
+    const itY5 = ((dy.chain || { items: [{}] }).items[0] || {});
+    dy = await O2([{ op: 'pass' }]);
+    dy = await O1([{ op: 'resolve' }]);
+    const fItem5 = fieldY(dy).find(c => c.i === YI['IT-0191']) || null;
+    chk('Y-05', '角色先单独落格，道具再单独宣言装到它（host=场上角色实例 id，不是链上的 seq）',
+      '角色落 K；随后道具独自开链，dst.host 等于角色的实例 id；结算后道具在 K、layer==="item"、'
+      + 'host===角色实例 id；日志里有「装到卡 <角色 i>」',
       `角色=${JSON.stringify(fChar5 && { i: fChar5.i, slot: fChar5.slot, layer: fChar5.layer })}；`
+      + `道具条目 dst=${JSON.stringify(itY5.dst)}；`
       + `道具=${JSON.stringify(fItem5 && { i: fItem5.i, slot: fItem5.slot, layer: fItem5.layer, host: fItem5.host })}；`
       + `chain=${JSON.stringify(dy.chain)}；日志尾=${JSON.stringify(tailY(dy, 3))}`,
       dy.chain === null && !!fChar5 && fChar5.slot === 'K' && fChar5.layer === 'char'
+      && itY5.dst && itY5.dst.host === host5 && host5 > 0
       && !!fItem5 && fItem5.slot === 'K' && fItem5.layer === 'item' && fItem5.host === fChar5.i
       && tailY(dy, 4).some(m => m.indexOf('装到卡 ' + fChar5.i) >= 0),
-      '顺序必须是「角色先落格、道具再挂」：反过来的话道具找不到宿主，只能猜一格塞进去，'
-      + '而道具的 host 是它全部规则效果的锚点 —— 挂错了，之后的「このキャラ」全都指错人');
+      '规则 0814 的「対象」是**フィールドに置かれているキャラクターカード**：'
+      + '指着还没结算的角色宣言，等于让道具跟着角色一起登场 —— 那需要卡面异能，默认不许');
 
     /* Y-06 ast 接入后 EV-0656 的抽 1 必须保留（docs/31 §2.5 的 v0 白名单） */
     dy = await O1([{ op: 'declare', ids: [YI['EV-0656']] }]);

@@ -2051,10 +2051,17 @@ function fieldPlacement(array $r, string $seat, string $layer, string $slot, int
         if (slotArea($zones['field'] ?? [], $slot)) return ['slot' => $slot, 'trash' => "格 $slot 已有场地卡，新场地卡被破坏", 'host' => 0, 'deny' => ''];
     } elseif ($layer === 'item') {
         if ($hostId > 0) {
-            // 宿主由 chain 按 seq 锁定（docs/28 §3.1 dst.host）：可能还在宣言区没上场，
-            // 所以这里**不要求它此刻就在 field 上**，只校验装备上限（同一宿主不能塞第二张）。
+            // 规则 0814：道具的目标必须是**自己场上已存在的角色**（不是还在宣言区的角色）。
+            // chainDst / chainSendCard 已各查一次，这里保留同一份判据作唯一实现的兜底。
+            $host = null;
+            foreach (($zones['field'] ?? []) as $c)
+                if ((int)($c['i'] ?? 0) === $hostId) { $host = $c; break; }
+            if ($host === null) return ['slot' => $slot, 'trash' => '', 'host' => 0, 'deny' => '道具只能装到自己场上的角色'];
+            $hl = sstr($host['layer'] ?? '');
+            if (!in_array($hl, ['char', 'item', 'area', 'other'], true)) $hl = cardLayer(sstr($host['c'] ?? ''));
+            if ($hl !== 'char') return ['slot' => $slot, 'trash' => '', 'host' => 0, 'deny' => '道具只能装到角色上'];
             if (count(slotItems($zones, $hostId)) >= ITEM_LIMIT) return ['slot' => $slot, 'trash' => '角色已装备道具，新道具被破坏', 'host' => 0, 'deny' => ''];
-            return ['slot' => $slot, 'trash' => '', 'host' => $hostId, 'deny' => ''];
+            return ['slot' => sstr($host['slot'] ?? $slot), 'trash' => '', 'host' => $hostId, 'deny' => ''];
         }
         // 手动搬运（move）没有 host 参数：一如既往按格反查宿主，前端给的 host 一律不认
         $hc = slotCharAnywhere($zones, $slot) ?? findCharInSlot($zones['field'] ?? [], $slot);   // 后者仅兜底没 layer 的老数据
@@ -2459,7 +2466,7 @@ function chainAbilityItem(string $seat, int $seq, array $hit): array {
                           'text' => sstr($hit['text'] ?? '')],
             'ast' => ['type' => 'unknown', 'raw' => '能力宣言（没有卡：效果与使用代偿都请手动处理）']];
 }
-// 一次宣言要处理的所有卡（docs/31 §2.2）：ids[0] 本体 + ids[1..] 同批道具。
+// 一次宣言要处理的卡：现在恒为 1 张（预检已拒 ids.length>1）；数组形状保留给调用方。
 // 返回 null = 有任何一张不在自己手牌（调用方按双保险直接放弃），否则 [['card'=>手牌原文,'layer'=>层], ...]。
 // 空 ids → []（能力宣言：没有卡要送）。
 function chainCollect(array $r, string $seat, array $ids): ?array {
@@ -2474,30 +2481,16 @@ function chainCollect(array $r, string $seat, array $ids): ?array {
     }
     return $out;
 }
-// 多张宣言的前置校验（docs/31 §2.2）：ids[1..] **只能是道具**，且 ids[0] **必须是角色**。
-// 单独成函数：declare / respond 两条分支跑的是同一套判据，各写一份的话「道具只能挂角色」迟早有一边漏掉。
+/* 一次宣言 = 一张卡（规则 0810 / 0814）：角色登场与道具装备是**两个行动**。
+   「角色 + 道具同批登场」不是通用规则 —— 只有卡面明确写出这种异能时才可能成立，
+   卡池目前没有任何一张卡给出这个许可（web/cards.json 全量核对过），所以默认一律拒绝。
+   declare / respond 两条分支共用这一份判据，避免一边放过去、另一边又拒绝。 */
 function chainBatchCheck(array $r, string $seat, array $ids, ?array $ch, string $verb): string {
     if (count($ids) <= 1) return '';
-    $lead = chainCollect($r, $seat, [$ids[0]]);
-    if ($lead === null) return '';      // 第一张不在手牌：沿用各分支已有的文案，不另造一条
-    if ($lead[0]['layer'] !== 'char') return '同批只允许「角色 + 道具」：第一张必须是角色卡';
-    $rest = array_slice($ids, 1);
-    $got  = chainCollect($r, $seat, $rest);
-    if ($got === null) {
-        foreach ($rest as $one)
-            if (!is_scalar($one) || chainInHand($r, $seat, (int)$one) === null)
-                return '卡 ' . (int)$one . ' 不在自己的手牌，不能' . $verb;
-        return '同批的卡必须都在自己的手牌';
-    }
-    foreach ($got as $g)
-        if ($g['layer'] !== 'item')
-            return '同批只能附带道具卡（' . sstr($g['card']['c'] ?? '') . ' 不是道具），其他类型请单独宣言';
-    if ($ch !== null) foreach ($rest as $one)
-        if (chainHasCard($ch, (int)$one)) return '卡 ' . (int)$one . ' 已经在连锁里了';
-    return '';
+    return '一次宣言只能指定一张卡：角色与道具不是同时登场，先把角色结算落场，再单独宣言道具装备';
 }
-// 把一次宣言涉及的所有卡从手牌搬进宣言区（同一条 dq）。返回写进 chain.items[].cards 的元数据。
-// ⚠️ 只写一条 dq：前端按 dq 分组时它们是一条宣言；逆序结算也以宣言为单位，角色和它的道具不能分家。
+// 把一次宣言涉及的卡从手牌搬进宣言区（同一条 dq）。返回写进 chain.items[].cards 的元数据。
+// ⚠️ 只写一条 dq：前端按 dq 分组时它是一条宣言；cards[] 保留数组形状（现在恒为一张）。
 function chainPullDecl(array &$r, string $seat, array $got, int $seq): array {
     $meta = [];
     foreach ($got as $g) {
@@ -2511,51 +2504,13 @@ function chainPullDecl(array &$r, string $seat, array $got, int $seq): array {
     }
     return $meta;
 }
-// 同批道具挂载（docs/31 §2.2 第 3 条）：**角色先落格，道具再挂**。
-// 道具上限 1 / 角色、已有道具时如何破弃 —— 全部交给 fieldPlacement()（与 case 'move' 同一份实现），
-// 这里绝不另写一套判据：两套实现迟早变成「这里破弃、那里硬塞」。
-// 承载角色没落场（落点未指定 → 留在宣言区，或被破弃）→ 道具留在宣言区 + 手动提示，不猜它该去哪。
-function chainMountItems(array &$r, string $seat, array $item): string {
-    $list = (isset($item['cards']) && is_array($item['cards'])) ? array_slice(array_values($item['cards']), 1) : [];
-    if (!$list) return '';
-    $hostId = (int)($item['i'] ?? 0);
-    $slot = '';
-    foreach (($r['zones'][$seat]['field'] ?? []) as $c)
-        if ((int)($c['i'] ?? 0) === $hostId) { $slot = sstr($c['slot'] ?? ''); break; }
-    if (!in_array($slot, SLOTS, true)) return '；同批道具留在宣言区（承载角色未落场，请手动装备）';
-    $txt = '';
-    foreach ($list as $m) {
-        $cidI = (int)($m['i'] ?? 0);
-        if ($cidI <= 0) continue;
-        $k = null;
-        foreach (($r['zones'][$seat]['decl'] ?? []) as $idx => $c)
-            if ((int)($c['i'] ?? 0) === $cidI && !isset($c['g'])) { $k = $idx; break; }
-        if ($k === null) continue;          // 已不在宣言区（手动搬走了）：不追
-        $card = $r['zones'][$seat]['decl'][$k];
-        array_splice($r['zones'][$seat]['decl'], $k, 1);
-        unset($card['dq'], $card['pd'], $card['g'], $card['ref']);
-        $v = fieldPlacement($r, $seat, 'item', $slot, $cidI, $hostId);
-        if ($v['trash'] !== '') {           // 「角色已装备道具」等 → 破弃而非拒绝（与 move 口径一致）
-            trashCard($r, $seat, $card);
-            $txt .= '；道具 ' . $cidI . ' 破弃（' . $v['trash'] . '）';
-            continue;
-        }
-        $card['slot'] = $v['slot']; $card['layer'] = 'item';
-        $card['f'] = true; $card['r'] = 0;  // 落到场上：正面、未行动（与 move 一致）
-        $card['host'] = (int)$v['host'];
-        unset($card['fromSlot'], $card['x'], $card['y']);
-        $r['zones'][$seat]['field'][] = $card;
-        $txt .= '；道具 ' . $cidI . ' 装到卡 ' . $hostId;
-    }
-    return $txt;
-}
 // 按 layer 算出**结算落点** dst（docs/28 §3.1）。返回 null 只有一种含义：**给定了但判定不合法**
-// （道具的 host 指向不存在/不是自己那条角色宣言）。「没给 slot/host」不算不合法 —— 那属于
+// （道具的 host 不是自己场上那张角色）。「没给 slot/host」不算不合法 —— 那属于
 // 「落点不确定」，按 AGENTS §0 的边界**一律不猜**：dst 里留 null，结算时卡留在宣言区，日志提示玩家手动登场。
 // 卡的实际位置是 zones[seat].decl（dq=seq）；dst 只描述「结算时送去哪」，不重复存卡。
 //   other（EV）      → trash
 //   char / area      → field + slot（null = 未指定，结算时留在宣言区）
-//   item             → field + host（host 是**链上那条角色宣言**的 seq；null = 未指定）
+//   item             → field + host（host 是**自己场上已存在的角色实例 id**，规则 0814；null = 未指定）
 //   能力宣言（无卡） → null（卡不动）
 function chainDst(array $r, string $seat, string $layer, array $op): ?array {
     if ($layer === 'other') return ['zone' => 'trash'];
@@ -2567,22 +2522,23 @@ function chainDst(array $r, string $seat, string $layer, array $op): ?array {
     if ($layer === 'item') {
         $hs = (int)($op['host'] ?? 0);
         if ($hs <= 0) return ['zone' => 'field', 'host' => null];   // 没指定承载角色：不猜
-        $ch = chainOf($r);
-        if ($ch === null) return null;
-        foreach ($ch['items'] as $it)
-            if ((int)($it['seq'] ?? 0) === $hs && sstr($it['layer'] ?? '') === 'char') {
-                // 只能装到**自己**那条角色宣言上：host 是服务端唯一的跨座位入口，
-                // 不挡的话对方一条角色宣言就能被我的道具挂着，装完还落在我的场上（跨座位改状态）。
-                if (sstr($it['seat'] ?? '') !== $seat) return null;
-                return ['zone' => 'field', 'host' => $hs];
-            }
+        // 规则 0814 的目标条件：自己场上已存在、且未装备道具的角色。
+        // 绝不指「还在宣言区里的角色宣言」—— 那是把两个行动揉成一个，Master 已明确驳回。
+        foreach (($r['zones'][$seat]['field'] ?? []) as $c) {
+            if ((int)($c['i'] ?? 0) !== $hs) continue;
+            $lay = sstr($c['layer'] ?? '');
+            if (!in_array($lay, ['char', 'item', 'area', 'other'], true)) $lay = cardLayer(sstr($c['c'] ?? ''));
+            if ($lay !== 'char') return null;
+            $slot = sstr($c['slot'] ?? '');
+            return ['zone' => 'field', 'host' => $hs, 'slot' => in_array($slot, SLOTS, true) ? $slot : null];
+        }
         return null;
     }
     return null;
 }
 // 把一张真卡从宣言区按 dst 送出去（docs/28 §3.2 resolve 第①步），返回一句给日志用的落点描述。
 // ⚠️ 必须**先送卡再执行效果**：反过来的话「登场后触发」这类效果会对着还没上场的目标算。
-// $items 传的是结算时的链快照（只读），用来把 dst.host（seq）翻成宿主卡实例 id。
+// $items 是结算时的链快照（只读）；dst.host 现在直接就是场上角色的实例 id，不再翻 seq。
 function chainSendCard(array &$r, string $seat, array $item, array $items): string {
     $cid = (int)($item['i'] ?? 0);
     if ($cid <= 0) return '';                            // 能力宣言：没有卡要送
@@ -2609,14 +2565,19 @@ function chainSendCard(array &$r, string $seat, array $item, array $items): stri
     if ($hostSeq <= 0 && !in_array($slot, SLOTS, true)) {
         return '卡 ' . $cid . ' 留在宣言区（未指定格位，请手动登场到指定格）';
     }
-    // 道具：把 dst.host（seq）翻回「宿主卡实例 id」，格位沿用那条角色宣言的 dst.slot
+    // 道具：dst.host 就是**宣言时指定的场上角色实例 id**（规则 0814）。
+    // 结算这一拍必须复查角色还在自己场上 —— 玩家可能在这期间用别的操作把它搬走了；
+    // 找不到就留在宣言区，绝不猜一个新宿主。
     $hostId = 0;
     if ($hostSeq > 0) {
-        foreach ($items as $it)
-            if ((int)($it['seq'] ?? 0) === $hostSeq) { $hostId = (int)($it['i'] ?? 0); $slot = sstr($it['dst']['slot'] ?? ''); break; }
-        if ($hostId === 0) {                             // 宿主宣言已结算掉：按 dq 在宣言区兜底找（卡还没被送出时能命中）
-            foreach (($r['zones'][$seat]['decl'] ?? []) as $c)
-                if ((int)($c['dq'] ?? 0) === $hostSeq && !isset($c['g'])) { $hostId = (int)($c['i'] ?? 0); break; }
+        foreach (($r['zones'][$seat]['field'] ?? []) as $c) {
+            if ((int)($c['i'] ?? 0) !== $hostSeq) continue;
+            $hl = sstr($c['layer'] ?? '');
+            if (!in_array($hl, ['char', 'item', 'area', 'other'], true)) $hl = cardLayer(sstr($c['c'] ?? ''));
+            if ($hl !== 'char') continue;
+            $hostId = $hostSeq;
+            if (!in_array($slot, SLOTS, true)) $slot = sstr($c['slot'] ?? '');
+            break;
         }
         if ($hostId === 0) return '卡 ' . $cid . ' 留在宣言区（承载角色不在场，请手动装备）';
     }
@@ -2735,7 +2696,7 @@ function chainPrecheck(array $r, string $seat, array $op): string {
             if ($abil !== null) return '一次对应只能选一种方式：指定手牌卡，或使用场上角色的能力';
             if (!is_scalar($ids[0]) || (int)$ids[0] <= 0) return '只能指定手牌里的卡';
             $cid = (int)$ids[0];
-            // ids 从 1 张变 1~N 张（docs/31 §2.2）：ids[1..] 只能是道具，且 ids[0] 必须是角色。
+            // 一次宣言只收一张卡（规则 0810 / 0814）：角色不能带着道具一起登场。
             // 判据与 declare / respond 共用一份 —— 两条分支各写一套，迟早有一边漏掉。
             $batchMsg = chainBatchCheck($r, $seat, $ids, $ch, $t === 'declare' ? '宣言' : '用于对应');
             if ($batchMsg !== '') return $batchMsg;
@@ -2782,7 +2743,7 @@ function chainPrecheck(array $r, string $seat, array $op): string {
                 $lay = sstr($src['layer'] ?? '');
                 if (!in_array($lay, ['char', 'area', 'item', 'other'], true)) $lay = cardLayer(sstr($src['c'] ?? ''));
                 if (chainDst($r, $seat, $lay, $op) === null)
-                    return '道具的 host 必须指向连锁里自己那条角色宣言（host = 那条宣言的 seq）';
+                    return '道具的 host 必须指向自己场上那张角色（先把角色宣言结算落场，再宣言道具）';
                 // P0-b 登场制限（docs/32 §2.4 的尾巴）：宣言阶段就把非法格位挡下来。
                 // 判据仍是 fieldPlacement()（唯一实现），这里只把它当 dry-run 调用；
                 // 卡来自手牌、layer=char、且玩家**明确给了**六格之一才判 —— dst 留 null（未指定格位）
@@ -2873,7 +2834,7 @@ function chainPrecheck(array $r, string $seat, array $op): string {
             if (!in_array($lay, ['other', 'item', 'area'], true))
                 return '这类卡不能用于对应（只允许事件/支持/具对应能力的角色）';
             if (chainDst($r, $seat, $lay, $op) === null)
-                return '道具的 host 必须指向连锁里自己那条角色宣言（host = 那条宣言的 seq）';
+                return '道具的 host 必须指向自己场上那张角色（先把角色宣言结算落场，再宣言道具）';
             return '';
         }
         case 'resolve': {
@@ -4280,7 +4241,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
             case 'declare': {
                 $idsIn = is_array($op['ids'] ?? null) ? array_values($op['ids']) : [];
                 // 预检已确认「卡在自己手牌」；这里再查一次是为了避开竞态（同一请求内前面几条 op 刚把它付掉）
-                $got = chainCollect($r, $seat, $idsIn);      // ids[0]=本体，ids[1..]=同批道具（docs/31 §2.2）
+                $got = chainCollect($r, $seat, array_slice($idsIn, 0, 1));  // 一次宣言只取一张（预检已拒多张）
                 if ($got === null) break;
                 $card = $got ? $got[0]['card'] : null;
                 $ch = chainOf($r);
@@ -4293,9 +4254,9 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 // docs/28 §3.1：**卡的实际位置 = zones[seat].decl（dq=seq）** —— 宣言阶段卡就已经离开手牌。
                 // chain.items 只是元数据索引，不另存卡本体（存两份 = 迟早对不上，还多一份要 undo 的东西）。
                 // dst 在 declare 时一次定死：结算时照着送，不在结算那一刻再算一遍。
-                // 同批道具不单独占 dst：结算时挂到 cards[0] 那条角色身上（chainMountItems）。
+                // 道具的 dst.host 指向自己场上的角色实例 id（规则 0814），不是链上的 seq。
                 $dst = $card ? chainDst($r, $seat, $layer, $op) : null;
-                // 一次宣言 = 一条 dq：角色和它的道具进同一个 seq，逆序结算时不会被拆成两次
+                // 一次宣言 = 一条 dq（现在恒为一张卡）：cards[] 保留数组形状，兼容旧断言/AI
                 $cards0 = chainPullDecl($r, $seat, $got, $seqNext);
                 if ($got && !$cards0) break;                 // 竞态：一张都没搬进来 → 不留半截条目
                 // 费用由**卡库的 cost 数组**决定（docs/31 §2.4）：免费卡当场就算付清，
@@ -4313,7 +4274,6 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $r['chain'] = ['items' => array_values($items), 'priority' => chainSeat($seat),
                                'window' => 'response', 'passes' => ['1' => false, '2' => false]];
                 addLog($r, $seat, '宣言 #' . $seqNext . '：' . ($cardId !== '' ? $cardId : '能力宣言')
-                    . (count($cards0) > 1 ? '（同批 ' . count($cards0) . ' 张：道具挂到角色上）' : '')
                     . '（进宣言区，等待 P' . chainSeat($seat) . ' 对应）');
                 break;
             }
@@ -4407,13 +4367,13 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     break;
                 }
                 $idsIn = is_array($op['ids'] ?? null) ? array_values($op['ids']) : [];
-                $got = chainCollect($r, $seat, $idsIn);      // ids[0]=本体，ids[1..]=同批道具（docs/31 §2.2）
+                $got = chainCollect($r, $seat, array_slice($idsIn, 0, 1));  // 一次对应也只有一张
                 if ($got === null || !$got) break;
                 $card = $got[0]['card'];
                 $cardId = sstr($card['c'] ?? '');
                 $layer  = $got[0]['layer'];
                 $dst = chainDst($r, $seat, $layer, $op);
-                // 与 declare 完全相同的一条路（同一条 dq、同一份 cards[]）：对应也可以是「角色 + 道具」一批
+                // 与 declare 完全相同的一条路（同一条 dq、cards[] 恒为一张）
                 $cards0 = chainPullDecl($r, $seat, $got, $seqNext);
                 if (!$cards0) break;
                 $needsCost = cardCostCount($cardId) > 0;
@@ -4429,7 +4389,6 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 // passes 重置：新的对应宣言出现 = 所有人都要重新表态一次
                 $r['chain']['passes'] = ['1' => false, '2' => false];
                 addLog($r, $seat, '对应 #' . $seqNext . '：' . $cardId
-                    . (count($cards0) > 1 ? '（同批 ' . count($cards0) . ' 张）' : '')
                     . '（进宣言区，等待 P' . chainSeat($seat) . ' 应对）');
                 break;
             }
@@ -4452,8 +4411,8 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $keep = [];
                 foreach ($items as $k => $it) if ($k !== $bi) $keep[] = $it;
                 // ① 先按 dst 把宣言区的卡送出去（Master：「把宣言处理区域的卡各自送去所应到达的区域」）
-                // ② 再把同批道具挂到刚落到场上的那个角色（角色必须先落格，否则不知道挂谁）
-                // ③ 最后执行 ast —— **顺序不能反**：否则「登场后触发」这类效果会对着还没上场的目标算。
+                // ② 再执行 ast —— **顺序不能反**：否则「登场后触发」这类效果会对着还没上场的目标算。
+                // 道具装备是另一条独立宣言（规则 0814），不在这里顺带挂载。
                 // ⚠️ 能力对应（P2-b）走**完全独立**的一跳：没有卡要送（i=0 → chainSendCard 返回 ''），
                 // 效果也一步都不执行 —— 能力效果几乎都涉及目标选择/延后时点，按 AGENTS §0 必须
                 // 「降级为提示原文、不执行」。直接把 ast 交给 applyEffect 是不行的：它的 unknown 分支
@@ -4471,7 +4430,6 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     if ($at !== '') addLog($r, $ownSeat, '能力原文：' . $at);   // 原文照抄，不删行、不猜
                 } else {
                     $w = chainSendCard($r, $ownSeat, $item, $items);
-                    $w .= chainMountItems($r, $ownSeat, $item);
                     applyEffect($r, $ownSeat, $item);
                 }
                 // 同一条连锁的费用卡在结算后进墓地（费用不退，但卡必须离场，见 chainFlushCost）。

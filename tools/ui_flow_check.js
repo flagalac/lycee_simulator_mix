@@ -3422,7 +3422,7 @@ function tapOps(w) {
    *
    * 状态一律走真实 op（同 A 段口径）：往内部 S 里塞假 chain 只能证明「渲染函数能画一个对象」，
    * 证明不了「服务端吐出来的 chain 能画出来」。 */
-  section('O. 第三期落点手势（slot / 多张 declare / needsCost）');
+  section('O. 第三期落点手势（slot / 单张 declare / needsCost）');
   {
     /* 建房 + boot + 接管座位：四条用例各占一间房（chain 是共用的一条串，串味就测不清） */
     const mkDesk = async (label, bootOpt) => {
@@ -3491,50 +3491,46 @@ function tapOps(w) {
       d1.n.dom.window.close();
     }
 
-    /* ── B-U02 多张 declare 的 ids 顺序（角色先、道具后；一条 wire）──
-       契约（docs/31 §2.2）：一次宣言 = 一条 item，ids[0] 必须是角色，ids[1..] 只能是道具；
-       服务端结算时「角色先落格、道具再挂」。所以前端交出去的**顺序**就是契约本身。 */
+    /* ── B-U02 角色宣言绝不顺带道具（规则 0810 / 0814）──
+       手牌里有 IT 时拖角色到格位：不能弹「要不要带上道具」的选择器，wire 只发 1 条 declare，
+       ids 必须只有那张角色；道具是另一条宣言，目标是已经登场的角色。 */
     {
-      const d2 = await mkDesk('UI三期多张');
+      const d2 = await mkDesk('UI三期单张宣言');
       const w2b = d2.w, sent2b = d2.sent;
       // P0-b：本条也把角色拖到自己的 G 格 → 用六格皆可的 RELCH 替掉 CH-0003（同样的 cost>0 角色卡）。
       await w2b.LyceeApp.op({ op: 'init', open: 0, cards: [RELCH, 'IT-0191'] });
       await w2b.LyceeApp.op({ op: 'draw', n: 2 });
       await sleep(240);
-      const st2b = w2b.LyceeApp.getState().zones['1'];
+      let st2b = w2b.LyceeApp.getState().zones['1'];
       const idC2 = (st2b.hand.find(c => c.c === RELCH) || {}).i;
       const idI2 = (st2b.hand.find(c => c.c === 'IT-0191') || {}).i;
       const [gx2, gy2] = slotCenter(w2b, '1', 'G');
       sent2b.length = 0;
       const elC2 = handImgAt(w2b, idC2);
       if (elC2) await dragCardTo(w2b, elC2, gx2, gy2);
-      await sleep(200);
+      await sleep(400);
       const pickOpen2 = modalShown(w2b);
       const hint2 = String(((w2b.document.querySelector('#modalBox .hint') || {}).textContent) || '');
       const picks2 = Array.from(w2b.document.querySelectorAll('#modalBox .peekcard'));
-      if (picks2[0]) picks2[0].dispatchEvent(new w2b.MouseEvent('click', { bubbles: true, cancelable: true, view: w2b }));
-      const go2 = w2b.document.querySelector('#declItemGo');
-      if (go2) go2.dispatchEvent(new w2b.MouseEvent('click', { bubbles: true, cancelable: true, view: w2b }));
-      await sleep(600);
       const decs2 = sent2b.filter(o => o.op === 'declare');
       const dec2 = decs2[0] || null;
       const ch2 = (w2b.LyceeApp.getState() || {}).chain || null;
       const items2 = (ch2 && Array.isArray(ch2.items)) ? ch2.items : [];
       const cards2 = (items2[0] && Array.isArray(items2[0].cards)) ? items2[0].cards.map(m => m.i) : [];
-      chk('B-U02', '角色 + 道具随一次宣言提交：wire 恰 1 条 declare，ids 顺序 = [角色, 道具]，chain 里同属一条 item',
-        '拖 CH-0003 到 G → 弹「要不要带上道具」的选择器（.peekcard 列出自己手牌里的 IT，hint 含「道具会随这次宣言挂到该角色」）；'
-        + '选中 IT-0191 后点「确认宣言」→ wire 里**只有 1 条** declare，ids 恰为 [CH-0003 的实例, IT-0191 的实例]（角色在前）；'
-        + 'state.chain.items 长度 1，items[0].cards 的 i 顺序同上（一条 item，不拆两条）',
+      st2b = w2b.LyceeApp.getState().zones['1'];
+      const itemStillInHand = (st2b.hand || []).some(c => c.i === idI2);
+      chk('B-U02', '角色宣言不带道具：手牌有 IT 也不弹选择器，wire 只有 1 条 declare、ids 仅角色',
+        '拖 RELCH 到 G（手牌同时有 IT-0191）→ 不弹道具选择器；wire 恰 1 条 declare，'
+        + 'ids 恰为 [角色实例]、slot="G"；IT 仍在手牌；chain.items[0].cards 只有角色',
         `选择器=${pickOpen2} hint=${JSON.stringify(hint2.slice(0, 40))} IT 候选=${picks2.length}；`
         + `declare 次数=${decs2.length} ids=${JSON.stringify(dec2 ? dec2.ids : null)} slot=${JSON.stringify(dec2 ? dec2.slot : null)}；`
-        + `chain.items=${items2.length} cards=${JSON.stringify(cards2)}`,
-        pickOpen2 && /道具会随这次宣言挂到该角色/.test(hint2) && picks2.length >= 1
-        && decs2.length === 1 && !!dec2 && JSON.stringify(dec2.ids) === JSON.stringify([idC2, idI2])
-        && dec2.slot === 'G' && items2.length === 1
-        && JSON.stringify(cards2) === JSON.stringify([idC2, idI2]),
-        '「角色 + 它的道具」在规则上是一次宣言（逆序结算以宣言为单位，1092-1099）：拆成两条 declare，'
-        + '先结算的那条就找不到宿主，道具只能留在宣言区。ids 的顺序同样是契约 —— ids[0] 必须是角色，'
-        + '服务端据此判「同批只能挂角色」，顺序反了整条会被拒');
+        + `IT 仍在手=${itemStillInHand}；chain.items=${items2.length} cards=${JSON.stringify(cards2)}`,
+        !pickOpen2 && picks2.length === 0 && !/道具会随这次宣言/.test(hint2)
+        && decs2.length === 1 && !!dec2 && JSON.stringify(dec2.ids) === JSON.stringify([idC2])
+        && dec2.slot === 'G' && itemStillInHand && items2.length === 1
+        && JSON.stringify(cards2) === JSON.stringify([idC2]),
+        '规则 0810 的角色使用只指定 1 张角色卡，0814 的道具使用目标是**已登场**的角色：'
+        + '把两者揉成一次宣言等于凭空造出一条通用异能，卡池里没有任何卡给出这个许可');
       await sleep(60);
       d2.n.dom.window.close();
     }
