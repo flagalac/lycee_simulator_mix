@@ -258,7 +258,7 @@ const CONTRACTS = [
     run() {
       const ANN = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'ability_annotations.json'), 'utf8'));
       const dual = Number((ANN.$generated || {}).dual_record_cards || 0);
-      // P7c 修订后基线 82（按文本拆：只有含「装備/配置/使用」声明形子句的 IT/AR 才出动作记录）。
+      // P7d 修订后基线 75（按文本拆：只有含「装備/配置/使用」声明形子句、且句内无 とき/時 的 IT/AR 才出动作记录）。
       // 只锁「≥1」：若归零说明 IT/AR 拆分逻辑被回退。
       return { ok: dual >= 1, detail: `dual_record_cards=${dual}` };
     },
@@ -283,7 +283,8 @@ const CONTRACTS = [
       const effects = (sec('unlanded:record_role:effect') || { samples: [] }).samples;
       const badActionText = actions.filter(e =>
         !/(?:装備|配置|使用)(?:する|します)/.test(String(e.raw_text || ''))
-        || /(?:装備|配置|使用)(?:した|とき|時|されて|して|しない)/.test(String(e.raw_text || ''))
+        || /とき|時/.test(String(e.raw_text || ''))
+        || /(?:装備|配置|使用)(?:した|されて|して|しない)/.test(String(e.raw_text || ''))
       ).length;
       const badActionKind = actions.filter(e => e.runtime_kind !== 'activation').length;
       const effectKinds = new Set(effects.map(e => e.runtime_kind));

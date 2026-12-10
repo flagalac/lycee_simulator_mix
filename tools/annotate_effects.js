@@ -624,10 +624,16 @@ function splitSentencesKeep(rawText) {
   const t = String(rawText || '').replace(/[｜|]/g, '\n');
   return t.match(/[^。\n]+。?/g) || [];
 }
-/** 声明形：「〜を装備する」「〜に配置する」「〜を使用する」——排除触发形与「装備しないとき」 */
+/** 声明形：「〜を装備する」「〜に配置する」「〜を使用する」——排除触发形与「装備しないとき」
+ *  P7d：只查「动作动词紧邻 とき」会漏掉**后果句**——
+ *    「このアイテムが破棄されたとき、…このアイテムを…装備する。」
+ *    动作动词在句尾，触发标记在句首，原判据两个条件都命中不到 → 整句被当成声明形。
+ *    实测 82 条动作记录里 8 条是这种触发句。修法：只要句内出现任何 `とき/時`，
+ *    这句就是「条件成立时做什么」，不是「宣言式使用」，一律归效果段。 */
 function isActionDeclSentence(s) {
   if (!/(?:装備|配置|使用)(?:する|します)/.test(s)) return false;
-  if (/(?:装備|配置|使用)(?:した|とき|時|されて|して|しない)/.test(s)) return false;
+  if (/とき|時/.test(s)) return false;
+  if (/(?:装備|配置|使用)(?:した|されて|して|しない)/.test(s)) return false;
   return true;
 }
 function splitDualText(rawText) {
