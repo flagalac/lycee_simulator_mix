@@ -8,6 +8,13 @@
 v3.1 / v3.2 续开发轮已交付并入库：`a7c678a` ~ `2368bc1` 共 9 笔 `[cb]` 提交。2026-11-07 WB 侧两笔 `[wb]`：契约 v4 `7e7039a`、T-009 结案 `91fd8d3`；2026-11-08 T-001 文档口径统一 `b42a934`；2026-11-11 卡背素材 + T-004 收口 `480a189`。当前 **HEAD = `480a189`**，与 `origin/main` 同步（ahead/behind `0 0`，**已 push**），工作区干净；后续看板同步类小提交以 `git log -1` 为准。
 2026-11-11 WB 复跑全量验收：**18 个 js 语法全过 · `engine 54/54` · `ui_flow 138/138` · `e2e 221/221`**（`collab verify --full`，107.4s）。⚠️ 本行以及下方 v4.0 各期的所有数字都是**当时的历史快照，不是当前基线** —— 当前基线见第四期 `ui_flow 159/159`，以 `AGENTS.md §3` 为唯一真源。
 
+**2026-12-10 进房装载卡组口径修正（Master）**：进入房间先选卡组、手动装入**自己的 P 位**，不替对手预装。
+- 旧行为：对侧空着时 `refreshLoadDeckButtons()` 会多给一个「装载到 2P」按钮 —— 1P 替对手预装后，对手进房会看到座位里已有卡组、构筑器还被 `backfillDeckFromRoom()` 回填成这套牌，等于系统替他选了卡组。
+- 新行为：`web/app.js` 的 `loadDeckTo()` 固定 `dstSeat=mySeat()`（不再有第二目标）；`refreshLoadDeckButtons()` 只保留一个入口并写明座位；`maybeOfferDeckLoad()` 在自己座位无牌时自动摆出构筑器（只提示「请选择卡组 → 装入 XP」，不代装）。服务端 `init.dstSeat` 仍保留给 AI / 测试（`docs/21`）。
+- `docs/10` §14.3 / §14.5 同步改口径。基线：`ui_flow 164 → 165`（新增 `H-07b`「只有自己的座位一个装载入口」）、`engine 57/57`。
+  本会话在 workspace-write 沙箱下直跑：`ui_flow 165/165`、`e2e 302/316`、`docs_claims 24/25`，
+  失败项全部是 `spawnSync curl/php EPERM` 环境假红（真实失败 0）；同轮全量验收记录见提交 `983961b`（`e2e 316/316`，223.4s）。
+
 **2026-12-06 v4.0 第一期已入库**（`AGENTS.md §0` 边界反转：默认开启自动结算，顶栏开关可退回手动桌面）：
 `chain` 状态机 5 op（declare / payCost / pass / respond / resolve，含 `dst` 送卡与逆序结算）· 前端自动结算开关与窗口提示 · `AI` 走同一接口 · AST v1 解析器（`docs/29`）· 全卡池效果普查（`docs/30`）。
 **WB 复跑全量：20 个 js 语法全过 · `engine 57/57` · `ui_flow 152/152` · `e2e 234/234`**（`collab verify --full`，114.4s）。
