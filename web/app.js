@@ -348,6 +348,8 @@ const myDeck = () => deckBySeat[mySeat()];
 const setDeck = list => { deckBySeat[mySeat()] = Array.isArray(list) ? list : []; };
 // 已回填过的「房间+座位」：避免用户刻意清空卡组后又被每次渲染填回来
 let deckBackfillKey = '';
+// 已提示过「先选卡组」的「房间+座位」：每个座位进房只摆一次选卡组面板，关掉后不再骚扰
+let deckPromptKey = '';
 let qPage = 0, qPage2 = 0;
 let drag = null;                      // {ids, ox, oy, ghost}
 let selected = new Set();
@@ -959,6 +961,7 @@ function enterTable(j, passOverride) {
   $('#seatLabel').textContent = j.seat==='s' ? '（观战）' : `（${j.seat==='1'?'1P':'2P'}）`;
   applySeatGating();                        // 观战门禁：进桌即生效，不等到点了才拦
   deckBackfillKey = '';                     // 换了房间/座位 → 允许重新回填一次
+  deckPromptKey = '';                       // 换了房间/座位 → 允许重新提示选卡组
   applyLogPanel();
   refreshLoadDeckButtons();
   startPolling();
@@ -1069,12 +1072,14 @@ function backfillDeckFromRoom() {
   setDeck(ids); deckChanged();
   toast(`已从房间回填卡组 ${ids.length} 张（${seatText(mySeat())}）`);
 }
-/* ── 装入卡组：目标座位显式化（§14.3 / §14.4）──
- * 服务端 init 支持 dstSeat；双人房里目标座位已被他人占用时服务端会拒绝并写日志。
- * 单人演练（对侧空着）时额外给一个「装载到对侧」的入口，方便自己两边都摆上牌。
+/* ── 装入卡组：只装**自己的座位**（不做「替对手装载」）──
+ * 每位玩家进房后自己选卡组、手动装到自己的 P 位。替对手装载会把对手的卡组定死，
+ * 对手进房时还会被 backfillDeckFromRoom 回填成这套牌 —— 等于系统替他选了卡组。
+ * 服务端 init 仍保留 dstSeat（AI / 测试用），但正常对局 UI 永远只传自己的座位。
  */
-function loadDeckTo(target) {
+function loadDeckTo() {
   if (!isSeatPlayer()) return alert('观战者不能操作');
+  const target = mySeat();
   const cards = myDeck();
   if (!cards.length) return alert('卡组为空');
   op({op:'init', cards, dstSeat: target});
@@ -1082,16 +1087,35 @@ function loadDeckTo(target) {
 }
 function refreshLoadDeckButtons() {
   const host = $('#btnLoadDeck'); if (!host) return;
-  document.getElementById('btnLoadDeck2')?.remove();
-  host.textContent = `装载到 ${seatText(mySeat())}`;
-  if (!isSeatPlayer()) return;
-  const other = mySeat() === '1' ? '2' : '1';
-  if ((S && S.players && S.players[other])) return;     // 对侧有人 → 不提供「替对手装卡组」
-  const b = document.createElement('button');
-  b.id = 'btnLoadDeck2'; b.textContent = `装载到 ${seatText(other)}`;
-  b.title = '单人演练：给空着的对手座位也装一套卡组';
-  b.onclick = () => loadDeckTo(other);
-  host.insertAdjacentElement('afterend', b);
+  document.getElementById('btnLoadDeck2')?.remove();   // 清掉旧版残留的「装载到对侧」按钮
+  // 目标座位写进按钮文案：几 P 就装到几 P，只有一个入口，不存在「给对面装」的选项
+  host.textContent = isSeatPlayer() ? `装入卡组并上场（${seatText(mySeat())}）` : '装入卡组并上场';
+}
+/* ── 进房先选卡组：自己座位还空着 → 自动摆出构筑器（只提示，不代装）──
+ * Master 2026-12-10：进入房间应该先选择卡组、再手动装入自己的座位。
+ * 这里只把「选卡组」这一步摆到面前；装不装、装哪套都由玩家点按钮决定。
+ */
+function maybeOfferDeckLoad() {
+  if (!isSeatPlayer() || !S || !S.zones) return;
+  const seat = mySeat();
+  const key = `${me.room}:${seat}`;
+  if (key === deckPromptKey) return;
+  deckPromptKey = key;
+  const zs = S.zones[seat] || {};
+  if (((zs.deck || []).length + ((zs.hand || []).length)) > 0) return;   // 已装过 → 不打扰
+  const ov = $('#creatorOverlay'); if (!ov) return;
+  if (!myDeck().length) {                       // 构筑器空着 → 同步下拉里当前选中的卡组
+    const sel = $('#deckSel2');
+    if (sel && sel.value) loadDeckByName(sel.value);
+  }
+  const hint = $('#creatorHint');
+  if (hint) {
+    const hasAny = Object.keys(decks()).length > 0;
+    hint.textContent = hasAny
+      ? `请选择卡组 → 装入 ${seatText(seat)}（只装自己的座位）`
+      : '还没有保存的卡组 —— 先用「导入」或搜索卡牌构筑一套';
+  }
+  ov.hidden = false;
 }
 /* ── 日志面板显隐（DOM/CSS 由 hy4-log 负责，这里只管状态与滚动）── */
 const LOG_OPEN_KEY = 'lycee_log_open';                  // 默认 'true'（未写过即展开）
@@ -1125,7 +1149,7 @@ async function pollState() {
   if (netFail) { netFail = 0; if (netFlagged) { clearNetFlag(); toast('已重新连接'); } }
   if (j.same) { needFullSync = false; return; }   // same = 我们 rev 已与服务端最新一致，无需再全量
   S = j; needFullSync = false;
-  backfillDeckFromRoom(); refreshLoadDeckButtons();
+  backfillDeckFromRoom(); refreshLoadDeckButtons(); maybeOfferDeckLoad();
   renderTable();
   window.LyceeRules?.onState?.(S, me);   // 跨 agent 钩子（规则辅助层，可选）
 }
@@ -2923,7 +2947,7 @@ function init() {
     // 防程序化派发（dispatchEvent）或极端情况绕过 disabled 直接触发 handler。
     $('#btnCreator').onclick = ()=>{ if (!isSeatPlayer()) return; $('#creatorOverlay').hidden = false; };
     $('#btnCreatorClose').onclick = ()=>$('#creatorOverlay').hidden = true;
-    $('#btnLoadDeck').onclick = ()=>loadDeckTo(mySeat());
+    $('#btnLoadDeck').onclick = ()=>loadDeckTo();
     // docs/18 §3.2：**不能**再挂 $('#table').onclick —— #modal 是 position:fixed;inset:0;z-index:60
     // 的全屏遮罩，#table 在它下面，elementFromPoint 实测命中 modal，table 永远收不到事件
     // （旧实现的症状：点一下桌面只是触发 bindModalDismiss 的 closeModal，标记从没落下）。

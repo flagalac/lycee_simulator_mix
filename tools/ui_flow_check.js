@@ -430,6 +430,11 @@ function tapOps(w) {
   // 装入卡组并上场
   click(h1.w, '#btnCreator'); await sleep(150);
   chk('H-07', '点「构筑/换卡组」打开 overlay', '#creatorOverlay 可见', String(!h1.w.document.querySelector('#creatorOverlay').hasAttribute('hidden')), !h1.w.document.querySelector('#creatorOverlay').hasAttribute('hidden'));
+  // 2026-12-10 Master：进房先选卡组、手动装入自己的 P 位；不允许替对手预装
+  // （旧版对侧空着时会多出一个「装载到 2P」按钮，等于系统替对手选好卡组）
+  chk('H-07b', '装载入口只有自己的座位（不提供替对手装载）', '无 #btnLoadDeck2；按钮文案指向 1P',
+    `btn2=${nOf(h1.w, '#btnLoadDeck2')} / ${txt(h1.w, '#btnLoadDeck')}`,
+    nOf(h1.w, '#btnLoadDeck2') === 0 && /1P/.test(txt(h1.w, '#btnLoadDeck')));
   pick(h1.w, '#deckSel2', '测试套牌'); await sleep(200);
   const h1DeckLen = (lsDecks(h1.w)['测试套牌'] || {}).cards.length;
   click(h1.w, '#btnLoadDeck'); await sleep(700);
