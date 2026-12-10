@@ -947,8 +947,9 @@ function downResolve(array &$r, string $seat, int $cidI,
        'd'    => 防御者卡实例 id | 0      // 守方 DF 上的角色；**0 = 守方不指定**（规则 1845 允许）
        'seat' => '1'|'2'                  // 攻方座位
        'ph'   => 'defend'|'battle'|'result'|'damage'
-       'pri'  => '1'|'2'                  // 当前该谁表态（与 chain.priority 同一语义）
-       'prio' => ['1'=>bool,'2'=>bool]?    // 本场战斗里双方是否持有「優先」情報（battlePrio 写入）
+       'pri'  => '1'|'2'                  // 当前该谁表态（**宣言优先权**，与 chain.priority 同一语义）
+       'prioInfo' => ['1'=>bool,'2'=>bool]?// 本场战斗里双方是否持有**「優先」情報**（battlePrio 写入）
+                                          // ⚠️ 与上面的 pri 是**两个不同概念**：pri = 谁先表态；prioInfo = 卡的战斗结果優先情報
        'sp'   => [{i,seat,k,n}]?           // サポート 的数值修正（战斗结束时随 battle 消失）
        'pendingDmg' => int?                // ph='damage' 时：守方还没表态的战斗伤害点数
      ]
@@ -1051,21 +1052,27 @@ function battleDefendCheck(array $r, array $b, string $seat, int $cidI): string 
 /**
  * 这张参战角色是否持有「優先」情報（規則 1864-1902 的两段式判定依据）。
  *
- * 为什么需要运行时来源：卡面原文里「バトルの結果について優先の情報を得ている」只出现在
- * **特殊能力/效果文本**里，`cards.json` 没有对应的结构化字段（全库核对过）。按 AGENTS §0
- * 「不猜」，引擎不能自己从自由文本里解析它 —— 所以由玩家在战斗中用 `battlePrio` op 显式声明
- * （= 手动把卡面效果提供的「優先」情報告诉引擎），引擎据此走与规则书一致的两段式判定。
+ * ⚠️ 术语辨析（本文件里三个容易混的东西）：
+ *   · `turn.tp` / `chain.priority` / `battle.pri` —— **宣言优先权**（谁先动、谁先表态）；
+ *   · `battle.prioInfo` / `card.prioInfo` —— 本函数读的**「優先」情報**（规则 1864-1912：
+ *     「バトルの結果について『優先』の情報を得ている」，只决定战斗结果里哪几步进行）；
+ *   · 规则 0900 的「○優先」与 2312 的「否定の優先」是**规则层级优先**，与战斗无关。
+ *
+ * 为什么需要运行时来源：卡面原文里这条情報只出现在**特殊能力/效果文本**里，`cards.json` 没有对应的
+ * 结构化字段（全卡池实测：`eff` 含「優先」的卡 **0/9728**）。按 AGENTS §0「不猜」，引擎不能自己从
+ * 自由文本里解析它 —— 所以由玩家在战斗中用 `battlePrio` op 显式声明（= 把卡面给出的情報告诉引擎），
+ * 引擎据此走与规则书一致的两段式判定。
  * 两个来源都认：
- *   · `battle.prio[seat]` —— 本场战斗里该座位已声明持ち（战斗结束随 battle 清空）
- *   · 卡实例上的 `prio`   —— 由将来的效果执行器直接写在卡上（本期不写，留接口）
+ *   · `battle.prioInfo[seat]` —— 本场战斗里该座位已声明持ち（战斗结束随 battle 清空）
+ *   · 卡实例上的 `prioInfo`   —— 由将来的效果执行器直接写在卡上（本期不写，留接口）
  */
 function battleHasPriority(array $r, string $seat, array $card): bool {
-    if (!empty($card['prio'])) return true;
+    if (!empty($card['prioInfo'])) return true;
     $b = battleOf($r);
-    if ($b !== null && isset($b['prio'][$seat])) {
+    if ($b !== null && isset($b['prioInfo'][$seat])) {
         // 两种写法都认：按座位（布尔）或按角色实例 id（更精确，将来的效果执行器可直接写）
-        if ($b['prio'][$seat] === true) return true;
-        if (is_array($b['prio'][$seat]) && !empty($b['prio'][$seat][(int)($card['i'] ?? 0)])) return true;
+        if ($b['prioInfo'][$seat] === true) return true;
+        if (is_array($b['prioInfo'][$seat]) && !empty($b['prioInfo'][$seat][(int)($card['i'] ?? 0)])) return true;
     }
     // 卡面能力里若出现名为「優先」的条目也认（当前卡池无此名，留接口，不解析自由文本）
     $cid = sstr($card['c'] ?? '');
@@ -1233,7 +1240,7 @@ function battleResolve(array &$r, array $b, callable $log): array {
         10. 防御の判定（通常）—— **6 没有进行时**才进行（1899）
         11. ダウンの解決（通常）—— 任一方有ダウン情報时进行（1916）
        2026-12-10 前这里只走「通常」链（注释说数据里没有 優先 情報）。现在：
-         · `battleHasPriority()` 认 `battle.prio[seat]`（玩家用 battlePrio op 显式声明）与卡上 `prio`；
+         · `battleHasPriority()` 认 `battle.prioInfo[seat]`（玩家用 battlePrio op 显式声明）与卡上 `prioInfo`；
          · 没有 優先 情報时，两段式退化成**与旧实现逐字等价**的通常链（SL-01 前的回归基线不变）。
        ダウンの解決顺序按 1906/1907：**先守方、后攻方**。 */
     $ap = battleHasPriority($r, $seat, $atk);
@@ -4082,8 +4089,8 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $cidI = (is_array($ids) && $ids && is_scalar($ids[0])) ? (int)$ids[0] : 0;
                 $msg = battlePrioCheck($r, $seat, $cidI);
                 if ($msg !== '') { $secret['warn'][] = ['op' => 'battlePrio', 'ids' => [$cidI], 'msg' => $msg]; break; }
-                if (!isset($r['battle']['prio']) || !is_array($r['battle']['prio'])) $r['battle']['prio'] = [];
-                $r['battle']['prio'][$seat] = true;
+                if (!isset($r['battle']['prioInfo']) || !is_array($r['battle']['prioInfo'])) $r['battle']['prioInfo'] = [];
+                $r['battle']['prioInfo'][$seat] = true;
                 addLog($r, $seat, '声明「優先」情報：角色 ' . $cidI . '（本场战斗按優先判定）');
                 break;
             }

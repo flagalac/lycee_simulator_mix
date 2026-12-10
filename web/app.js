@@ -139,7 +139,7 @@ function paintBattleBar(dz, p) {
   // 引擎不能解析（不猜）—— 所以让玩家把卡面已经给出的情報录进状态。
   if (b.ph === 'battle' || b.ph === 'result') {
     const myCharId = (mySeat() === b.seat) ? Number(b.a) : Number(b.d);
-    const already = !!(b.prio && (b.prio[mySeat()] === true || (b.prio[mySeat()] && b.prio[mySeat()][myCharId])));
+    const already = !!(b.prioInfo && (b.prioInfo[mySeat()] === true || (b.prioInfo[mySeat()] && b.prioInfo[mySeat()][myCharId])));
     if (myCharId > 0 && !already && (mySeat() === b.seat || Number(b.d) > 0)) {
       mkBtn('btnBattlePrio', '标记「優先」', '本场战斗中这个角色持有卡面效果赋予的「優先」情報；标记后结算按優先 → 通常两段判定',
         () => op({ op: 'battlePrio', ids: [myCharId] }));
