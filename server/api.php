@@ -121,7 +121,8 @@ function cardNameKey(string $cid): ?string {
 }
 // 该卡的旧版コンバージョン别名（在场期间与构成角色视为同名，docs/08 §6.3-3）。
 // 只读这一张卡的 eff，**不遍历全库** —— 遍历 9728 张做并查集虽然正确，但每个 HTTP 请求都要重算一次
-// （PHP 的 static 不跨请求），回归脚本几千次请求会被这一处拖慢一个数量级。
+// （PHP 的 static 不跨请求），等于把一次卡名读取放大成一次全库扫描。别名关系本身是星形的一层，
+// 直接在两张卡之间比对就够（见 sameNameCards）。
 function cardNameAliases(string $cid): array {
     $c = cardRecord($cid);
     if ($c === null) return [];
@@ -2264,9 +2265,11 @@ function fieldPlacement(array $r, string $seat, string $layer, string $slot, int
     }
     // 同名拦截（规则 1406）：与登场制限同一个窄范围 —— 只判「手牌角色登场」。
     // 判据在 sameNameDeny()（唯一实现），不在这里再抄一遍；失败是**拒绝**（deny），不是破弃。
-    // ⚠️ 只在 auto 模式判：它要读 cards.json 的卡名（5.6MB/请求）。manual 是纯手动桌面，
-    //    同名规则由前端软提示负责；把这条硬校验强加给每个「手牌上场」请求，会让整轮回归慢一个数量级，
-    //    而 manual 本来就不承担权威守门的职责（见 newRoom 的 mode 注释）。
+    // ⚠️ 只在 auto 模式判：它要读 cards.json 的卡名（5.4MB / 9728 张；本机 read+json_decode
+    //    实测约 95ms/次，且 PHP 的 static 不跨请求 —— 每个需要卡名的请求都要付一次）。
+    //    manual 是纯手动桌面，同名规则由前端软提示负责。回归里 `move → field` 的调用点有 120+ 处，
+    //    硬加给 manual 会累计十几秒；生产里每次手动摆卡也都会多这一下。
+    //    要把 manual 也纳进来，正确做法是先把卡名抽成轻量索引（见 docs/41 §4），而不是在这里硬读全库。
     if (roomIsAuto($r) && $fromHand && $layer === 'char' && $cardNo !== '') {
         $sn = sameNameDeny($r, $seat, $cardNo, $cidI);
         if ($sn !== '') return ['slot' => $slot, 'trash' => '', 'host' => 0, 'deny' => $sn];
