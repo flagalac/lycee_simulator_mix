@@ -258,12 +258,46 @@ const CONTRACTS = [
     run() {
       const ANN = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'ability_annotations.json'), 'utf8'));
       const dual = Number((ANN.$generated || {}).dual_record_cards || 0);
-      // 基线 493（T1-2 实测）。只锁「≥1」：若归零说明 IT/AR 拆分逻辑被回退。
+      // P7c 修订后基线 82（按文本拆：只有含「装備/配置/使用」声明形子句的 IT/AR 才出动作记录）。
+      // 只锁「≥1」：若归零说明 IT/AR 拆分逻辑被回退。
       return { ok: dual >= 1, detail: `dual_record_cards=${dual}` };
     },
-    why: 'docs/39 §2.1 规定 IT/AR 一张卡拆「装備/配置 action + 持续 effect」两条。'
+    why: 'docs/39 §2.1 规定 IT/AR 一张卡拆「装備/配置 action + 效果 effect」两条。'
       + '若 dual_record_cards 归零，说明 classifyAbilityRecords 的双记录分支或计数被回退，'
-      + 'IT/AR 的 continuous 效果会静默消失',
+      + 'IT/AR 的效果会静默消失',
+  },
+  {
+    where: 'docs/39 §2.1（P7c 修订）',
+    label: 'IT/AR 动作记录只出现在「声明形子句」上，效果记录按自身分桶',
+    run() {
+      // 这条锁的是 P7c 的**新契约**（旧契约是 IT/AR 硬编码「action=activation / effect=continuous」）：
+      //   ① 动作记录（record_role='action'）的文本必须含「装備/配置/使用 + する」声明形，
+      //      且不含「〜とき/〜時/〜しない」触发形；
+      //   ② 效果记录（record_role='effect'）不再被硬编码成 continuous —— 它按自身文本分桶，
+      //      所以效果记录里必须同时存在 trigger / continuous（若全塌成 continuous = 契约被回退）；
+      //   ③ 动作记录恒为 activation。
+      // 数据源用复核样本文件（未落盘部分才有 IT/AR；落盘 1626 条全是 CH/EV）。
+      const S = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'annotation_review_sample.json'), 'utf8'));
+      const sec = (n) => (S.sections || []).find(s => s.section === n);
+      const actions = (sec('unlanded:record_role:action') || { samples: [] }).samples;
+      const effects = (sec('unlanded:record_role:effect') || { samples: [] }).samples;
+      const badActionText = actions.filter(e =>
+        !/(?:装備|配置|使用)(?:する|します)/.test(String(e.raw_text || ''))
+        || /(?:装備|配置|使用)(?:した|とき|時|されて|して|しない)/.test(String(e.raw_text || ''))
+      ).length;
+      const badActionKind = actions.filter(e => e.runtime_kind !== 'activation').length;
+      const effectKinds = new Set(effects.map(e => e.runtime_kind));
+      const ok = actions.length > 0 && effects.length > 0
+        && badActionText === 0 && badActionKind === 0
+        && effectKinds.has('trigger') && effectKinds.has('continuous');
+      return {
+        ok,
+        detail: `action=${actions.length} effect=${effects.length} 动作文本越界=${badActionText} 动作非activation=${badActionKind} 效果桶集=${JSON.stringify([...effectKinds])}`,
+      };
+    },
+    why: 'P7c 的核心修法就是「IT/AR 按文本拆 + 效果自身分桶」。'
+      + '若有人把 IT/AR 改回硬编码「action=activation / effect=continuous」，'
+      + '抽样准确率会从 94.3% 掉回 ~87%，而这种回退不会让任何既有断言变红 —— 只能靠契约锁',
   },
   {
     where: 'docs/38 §1',

@@ -88,7 +88,7 @@ node tools/store_json_check.php # 37 条，**不依赖 MySQL**：JsonFileStore �
                                 #   而 JsonFileStore 才是**默认生产后端**，所以它需要这份独立覆盖。已挂进 collab verify
 node tools/store_parity_check.php # 19 条，**不需要 MySQL**：两后端的结构对等（方法集/签名/ID 字符表/用户名正则）
                                 #   与上一行互补：上一行测「文件后端自己行为对不对」，这一行测「切后端那天会不会炸」
-node tools/docs_claims_check.js # 21 条（10 条卡池数字 + 11 条契约结构），纯读 cards.json：核对 docs 里「卡池实测 N 张」类声明
+node tools/docs_claims_check.js # 25 条（卡池数字 + 契约结构），纯读 cards.json：核对 docs 里「卡池实测 N 张」类声明
                                 #   ⚠️ 这些数字是**决策依据**（如「チャージ 0 张 → 不立项」）。卡池一变，
                                 #   决策的根据就失效，而文档不会自己变红 —— 所以要锁进代码。已挂进 collab verify
                                 #   另有 11 条**契约结构**检查（docs/28 的 chain.window 取值 / 条目 card+cards 并存 /
@@ -96,7 +96,7 @@ node tools/docs_claims_check.js # 21 条（10 条卡池数字 + 11 条契约结�
 node tools/ast_check.js         # 485 条，纯 Node + php CLI，零服务器（AST v1 定档与守门断言，docs/29；含 AST v2 结构切分/trigger/数量句式；**已进 collab verify**）
 ```
 
-- 语法基线：`node --check` 全 **22** 个 js
+- 语法基线：`node --check` 全 **23** 个 js
 - 三个脚本全部依赖 `node --check` 全通过的 js
 - 🚨 **测试残留房间会污染房间列表，必须先清理**（2026-12-09 实证，最坑的一条）：
   `server/rooms/` 累积到 **525 个**后，`ui_flow` 的 H 段（建房/加入）会**按列表找错房间** ——

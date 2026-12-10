@@ -202,6 +202,24 @@ function srcTypeFromName(abilityName) {
   return null;
 }
 
+/* P7 修：raw_text 兜底查分型时，**只认「整行就是一个能力名」的情况**。
+   旧实现对全文做 includes 匹配 → 「このキャラはターン終了時まで[ダッシュ]を得る」这类
+   **被授予**的能力名会被当成该能力自己的分型（src=常時型）→ 桶判错、落入 continuous 兜底。
+   实测误判样本：CH-2878A#2 お説教モード / CH-0810A#0 / CH-4624#2 / CH-1595#1 /
+                 CH-0925#0 抑止役 / CH-1373A#0 寶藏院流槍術 等。
+   收紧后的行首判定仍覆盖 P6 需要的复合脏记录（「[タックス・トラッシュ」独占一行）。 */
+function srcTypeFromRawText(rawText) {
+  const lines = String(rawText || '').split('\n').map(s => s.trim()).filter(Boolean);
+  for (const line of lines) {
+    // 整行 = 可选左括号 + 能力名 + 可选右括号（后面不能有别的内容）
+    const m = line.match(/^\[?([^\[\]【】()（）:：\s、。]{1,24})\]?$/);
+    if (!m) continue;
+    const t = srcTypeFromName(m[1]);
+    if (t) return t;
+  }
+  return null;
+}
+
 const LO_ONLY_NAMES = [
   'ターンリカバリー',
   'リカバリー',
@@ -223,29 +241,147 @@ function extractSrcType(rawText) {
   return anyM ? anyM[1] : 'unknown';
 }
 
+/* P7 修：keyword 判定**只认「能力自身是这个名字」**，不认「文本里提到过这个名字」。
+   旧实现对全文做 includes → 「…[ボーナス:…]を得る。」「…[ペナルティ]を得る。」这类
+   **被授予**的能力名被当成该能力自己的类型 → era=old + keyword=ボーナス →
+   连带 timing 写成 on_bonus、桶被 hasInstantKw 翻成 trigger（审核代理实测 13 条误判）。
+   判定口径与 srcTypeFromRawText 一致：**整行就是一个能力名**才算。 */
 function detectAbilityKeyword(rawText, abilityName) {
-  const hay = `${abilityName || ''}\n${rawText || ''}`;
-  for (const k of OLD_ONLY_NAMES) {
-    if (hay.includes(k)) return { era: 'old', keyword: k };
+  const n = String(abilityName || '').trim();
+  if (n) {
+    for (const k of OLD_ONLY_NAMES) if (n === k || n.includes(k)) return { era: 'old', keyword: k };
+    for (const k of LO_ONLY_NAMES) if (n === k || n.includes(k)) return { era: 'lo', keyword: k };
   }
-  for (const k of LO_ONLY_NAMES) {
-    if (hay.includes(k)) return { era: 'lo', keyword: k };
+  // raw_text 兜底：整行独占的能力名（复合脏记录「[タックス・トラッシュ」独占一行）
+  const lines = String(rawText || '').split('\n').map(s => s.trim()).filter(Boolean);
+  for (const line of lines) {
+    const m = line.match(/^\[?([^\[\]【】()（）:：\s、。]{1,24})\]?$/);
+    if (!m) continue;
+    for (const k of OLD_ONLY_NAMES) if (m[1] === k || m[1].includes(k)) return { era: 'old', keyword: k };
+    for (const k of LO_ONLY_NAMES) if (m[1] === k || m[1].includes(k)) return { era: 'lo', keyword: k };
   }
   return { era: 'ambiguous', keyword: null };
 }
 
+/* ── P7：文本信号判定（continuous 兜底桶的根因修复）───────────────────────
+   实测（P7b）：continuous 桶 7000 条里只有 122 条（1.7%）真的是「持续生效」，
+   其余全是**兜底**——分不出就被塞进 continuous。原因有两个：
+     ① 时机正则只认汉字「時、/時,」，漏掉日文卡文里绝大多数的**平假名「とき」**
+        （continuous 桶里 3135 条只含「とき」、不含「時、」）。
+     ② 完全没判「使用する」——continuous 桶里 2198 条含「使用する/使用でき」
+        （如「自ターン中に使用する。…」「バトル中に使用する。…」）明显是起动型。
+   修法：把信号提成可复用函数，**按句**（不是按行）取主句，避免从句干扰。
+   ⚠️ 优先级铁律（P7 定稿，审核代理复核确认）：**首句「とき」> 首句「使用」> 全文「使用」> 全文「とき」**。
+      - 「〜を使用できる。破棄したとき、…」→ 首句无「とき」→ activation（主效果是使用）
+      - 「このキャラを攻撃キャラに指定したとき、…使用することができる。」→ 首句有「とき」→ trigger
+      - 若把「使用」排在「とき」前面，后者的主时机就被从句里的「使用」盖住（实测 CH-5107B#2）。 */
+/* P7 修：primaryLine 原本按「行」切，但绝大多数 raw_text 是**单行**（用「。」「｜」分句），
+   于是 primaryLine == 全文 → 「使用することができる」这种从句里的使用信号
+   反过来盖住首句的「〜とき」（审核代理实测 CH-5107B#2 判错）。
+   改成按**句**切：取第一个句号/换行之前的内容。
+   ⚠️ 「このキャラを攻撃キャラに指定したとき、…」这类首句本身就是效果句 → 判 trigger ✓。 */
+function primaryLine(rawText) {
+  const t = String(rawText || '').replace(/[｜|]/g, '\n');
+  const seg = t.split(/[。\n]/).map(s => s.trim()).filter(Boolean);
+  return seg.length ? seg[0] : '';
+}
+/** 使用/起动信号：玩家主动宣言使用 → activation（首行级）
+ *  ⚠️ 「使用できない」是**否定**（限制），不能当使用信号 → 用 (?!ない) 排除。 */
+function hasUseSignal(rawText) {
+  const head = primaryLine(rawText);
+  return /使用する|使用でき(?!ない)|使用します/.test(head);
+}
+/** 使用型后缀标记：「（１ターンに１回まで使用可能）」——使用型的标准尾巴 */
+function hasUsePossible(rawText) {
+  return /使用可能/.test(String(rawText || ''));
+}
+/** 时机/誘発信号：条件满足时触发 → trigger（首行级）
+ *  只看首行 → 避免「效果句的次级从句」里的「とき」把起动型误判成誘発型。 */
+function hasTimingSignal(rawText) {
+  const head = primaryLine(rawText);
+  return /とき|時[、,]/.test(head);
+}
+/** 全文级信号：首行两级都没命中时才用 */
+function hasUseSignalAnywhere(rawText) {
+  const t = String(rawText || '');
+  return /使用する|使用でき(?!ない)|使用します/.test(t) || hasUsePossible(t);
+}
+function hasTimingSignalAnywhere(rawText) {
+  return /とき|時[、,]/.test(String(rawText || ''));
+}
+
+/** 一次性 op：破棄/移動/取り除く/行動済みにする/配置する/ドロー…
+ *  持续修正（能力值 ±N / 〜できない / 在场即生效）不命中这里。
+ *  用途：兜底分支区分「一次性动作」（起动）vs「持续生效」（常時）。
+ *  P7 修（审核代理实测 4 条漏判）：动词表补「〜に入れる/〜に置く/〜に戻す/ドローし」，
+ *  并补「宣言/可选执行」语言（docs/39 §2：宣言型/コスト型 → activation）。 */
+const ONE_SHOT_VERBS = /破棄する|移動する|取り除く|ゲームから取り除く|行動済み状態にする|未行動状態にする|配置する|登場させる|ドローする|ドローし|公開する|指定する|に入れる|に置く|に戻す|除去する|破壊する/;
+/** 宣言/可选执行语言 → activation（宣言型・コスト型） */
+const DECLARE_SIGNAL = /として宣言する|を宣言する|宣言する。|ことができる|できる。/;
+function hasOneShotOp(rawText) {
+  const t = String(rawText || '');
+  // 「〜できない」是限制（持续生效），不是一次性动作
+  if (/できない/.test(t)) return false;
+  return ONE_SHOT_VERBS.test(t) || DECLARE_SIGNAL.test(t);
+}
+
+/* P7 修（审核代理实测 6 条 timing 错 + 223 条落泛化 'triggered'）：
+   ① **字形**：卡文写「ダウン**する**とき」（す+る）而正则只写「ダウン**した**とき」（し+た）——
+      两者不是同一串 → on_down 永不触发。同类：登場**する**とき / 場を離れるとき / 破棄**される**とき。
+      修法：动词词干 + `(した|する|され|され)` 两种活用都收。
+   ② **时长 vs 时机**：「ターン終了時まで…得る」是持续到某时点，不是触发时机 → 用 `(?!まで)` 排除。
+   ③ **顺序**：回合时机优先于登场/离场（CH-2280#1「自ターン開始時、…登場したとき、…」主时机是前者）。
+   ④ **范围**：先扫**首句**（避免从句抢走主时机），首句无信号再扫全文（避免漏掉次句的时机）。
+   ⑤ **拆分**：「破棄された」= 卡组/卡被破弃，与「場を離れた」（离场）不是一回事 → 独立 on_discard。
+   ⚠️ 引擎不读标注里的 timing 取值（server/api.php 的 triggerRegister 用自己的串）→ 扩充安全。 */
+
+/* ── P7c：时机的「动词邻近配对」写法（治泛化 triggered 的主因）───────────────
+   上一轮实测：泛化 'triggered' 剩 214 条（占 trigger 桶 4.1%），逐条看几乎全是**同一类漏法**：
+     · 取り除**いた**とき / 置**いた**とき / 指定**された**とき / 支払**った**とき
+     · ダメージを**受ける**とき / 未行動状態に**なった**とき
+   根因：逐条枚举动词活用形必然漏（日文动词有五段/一段/サ变，活用形还分已然/未然/连用/终止）。
+   修法：**不再枚举活用形**，改用日文触发句的固定语序「动词 … とき/時」做**邻近配对**——
+     动词词干后 14 字内出现「とき/時」即判定该时机。
+     14 字上限同时防误配：「登場を宣言するためのコストとして支払ったとき」（18 字）不会
+     被 on_enter 的「登場」抢走，会落到 on_declare 的「支払」✓。
+   ⚠️ 配对不允许跨句（`[^。\n]`）—— 否则「…破棄する。取り除いたとき、…」里的「破棄」会串到下一句。 */
+function nearToki(stem, gap = 14) {
+  return new RegExp(stem + '[^。\\n]{0,' + gap + '}?(?:とき|時)');
+}
+const TIMING_RULES = [
+  ['decl_fail',     /宣言の解決は失敗/],
+  ['on_turn_start', /ターン開始時(?!まで)/],
+  ['on_turn_end',   /ターン終了時(?!まで)/],
+  ['on_phase_start', /(?:メインフェイズ|投票フェイズ|准备フェイズ)開始時/],
+  /* 破棄/除去/取り除く/置かれる —— 与「場を離れた」（离场）分开算 */
+  ['on_discard',    nearToki('(?:破棄|破壊|除去|取り除|ゴミ箱に置|手札に置|デッキに置)')],
+  ['on_down',       nearToki('ダウン')],
+  ['on_enter',      nearToki('(?:登場|出現|場に出|を配置)')],
+  ['on_equip',      nearToki('(?:装備|配置)')],
+  ['on_leave',      nearToki('(?:場を離|を離|から離|を手札へ)')],
+  ['on_attack',     nearToki('(?:攻撃(?:を)?宣言|アタック)')],
+  ['on_block',      nearToki('(?:防御(?:を)?宣言|ブロック)')],
+  ['on_battle_end', nearToki('(?:バトル終了時|バトルの結果|対戦キャラ(?:は|が)|バトルに参加)')],
+  /* 🚨 on_declare 必须排在 on_move / on_use 之前（审核代理终轮裁决）：
+     「〜を宣言したとき、〜を使用することができる」的主时机是「宣言」，不是「使用」/
+     「移動」——排在后面会被抢走（实测 32+8 条）。 */
+  ['on_declare',    nearToki('(?:指定|宣言|配置|装備|支払|行動済み状態|未行動状態|状態にな|置|入)')],
+  ['on_move',       nearToki('(?:移動|移ろ|場に入る|手札に入る)')],
+  ['on_use',        nearToki('(?:使用|行使)')],
+  ['on_damage',     nearToki('(?:ダメージ(?:を)?(?:受け|与え)|被弾)')],
+  ['on_draw',       nearToki('(?:ドロー|引く)')],
+  ['on_exile',      nearToki('(?:除外)')],
+  ['on_tax',        nearToki('(?:タックス|税)')],
+  ['on_bonus',      nearToki('(?:ボーナス|加成)')]
+];
 function inferTriggerTiming(rawText, keyword) {
   const text = String(rawText || '');
   if (keyword && keyword.startsWith('タックス')) return 'on_tax';
   if (keyword === 'ボーナス' || keyword === 'ボ-ナス' || keyword === 'デッキ・ボーナス' || keyword === 'デッキ・ボ-ナス') return 'on_bonus';
   if (keyword === 'ペナルティ') return 'on_penalty';
-  if (/登場した時|場に出た時/.test(text)) return 'on_enter';
-  if (/破棄された時|場を離れた時/.test(text)) return 'on_leave';
-  if (/攻撃宣言した時|アタックした時/.test(text)) return 'on_attack';
-  if (/防御宣言した時|ブロックした時/.test(text)) return 'on_block';
-  if (/ターン開始時/.test(text)) return 'on_turn_start';
-  if (/ターン終了時/.test(text)) return 'on_turn_end';
-  if (/ダメージを受けた時/.test(text)) return 'on_damage';
+  const head = primaryLine(text);
+  for (const [name, re] of TIMING_RULES) if (re.test(head)) return name;
+  for (const [name, re] of TIMING_RULES) if (re.test(text)) return name;
   return 'triggered';
 }
 
@@ -308,28 +444,17 @@ function parseBaseCandidate(item) {
   };
 }
 
-function classifyAbilityRecords(rawTextOrItem, cidArg) {
-  const item = (typeof rawTextOrItem === 'object' && rawTextOrItem !== null)
-    ? rawTextOrItem
-    : {
-        cid: String(cidArg ?? ''),
-        ability_index: 0,
-        ability_name: null,
-        cost: null,
-        raw_text: String(rawTextOrItem ?? ''),
-        ast: null
-      };
-
-  const rawText = String(item.raw_text ?? '');
-  const cid = String(item.cid ?? cidArg ?? '');
-  const cardType = inferCardType(cid);
+/* ── P7c：单段文本分析（分型/时代/关键词/修饰）与桶判定可复用化 ────────────
+   IT/AR 双记录要按文本拆成两段各自判定 → 分析与判定必须能对「任意一段文本」跑，
+   不能只对整条 raw_text 跑一次。 */
+function analyzeText(text, abilityName, cardType) {
+  const t = String(text ?? '');
   // P6 修：分型真源是能力名（ability_name，docs/37/08）。
   // 部分老卡 ability_name 为空，能力名写在 raw_text 的方括号里（如「[タックス・トラッシュ」），
-  // 故二次用 rawText 查名字映射；仍未命中才回落 extractSrcType(正则锚点) → unknown（合法元数据）。
-  let srcType = srcTypeFromName(item.ability_name) || srcTypeFromName(rawText) || extractSrcType(rawText);
-  const { era: detectedEra, keyword } = detectAbilityKeyword(rawText, item.ability_name);
-  const hay = `${item.ability_name || ''}\n${rawText}`;
-
+  // 故二次用文本查名字映射；仍未命中才回落 extractSrcType(正则锚点) → unknown（合法元数据）。
+  let srcType = srcTypeFromName(abilityName) || srcTypeFromRawText(t) || extractSrcType(t);
+  const { era: detectedEra, keyword } = detectAbilityKeyword(t, abilityName);
+  const hay = `${abilityName || ''}\n${t}`;
   const isSideAttack = hay.includes('サイドアタック');
   const isTax = Boolean(keyword && keyword.startsWith('タックス'));
   const isOldInstantKeyword = Boolean(
@@ -340,78 +465,25 @@ function classifyAbilityRecords(rawTextOrItem, cidArg) {
       keyword === 'デッキ・ボーナス' || keyword === 'デッキ・ボ-ナス'
     )
   );
-
   let era = isSideAttack ? 'ambiguous' : detectedEra;
   const modifiers = [];
   const addMod = (m) => { if (!modifiers.includes(m)) modifiers.push(m); };
-
   if (hay.includes('エンゲージ')) addMod('resolve_trigger');
   if (hay.includes('アシスト') || hay.includes('サポーター')) addMod('cost_override');
   if (hay.includes('サプライズ')) addMod('timing_expand');
   // 严格口径（docs/39 §2.1 FAQ 1567-1575）：仅「空想具現化」类 EV 由效果代用使用宣言。
   // 不可放宽为「文本无『宣言』字样」——那会把几乎所有 EV 误标成无宣言。
-  if (cardType === 'EV' && hay.includes('空想具現化')) {
-    addMod('no_declaration');
-  }
+  if (cardType === 'EV' && hay.includes('空想具現化')) addMod('no_declaration');
+  return { srcType, era, keyword, isTax, isSideAttack, isOldInstantKeyword, modifiers, hay };
+}
 
-  const parsed = parseBaseCandidate({ ...item, cid, raw_text: rawText });
-
-  const finalizeRecord = (overrides) => {
-    const rec = {
-      ...parsed,
-      ...overrides,
-      status: 'candidate',
-      card_type: cardType,
-      era,
-      src_type: srcType,
-      modifiers: [...modifiers]
-    };
-    rec.hash = textHash(rawText, rec.record_role, cardType);
-
-    if (isTax) {
-      rec.auto_resolvable = false;
-      // 税务卡必须带明确原因码（审计需要区分「代偿需玩家选择」和「解析失败」）。
-      rec.unresolvable_reason = 'tax_requires_player_choice'
-        + (rec.unresolvable_reason ? '+' + rec.unresolvable_reason : '');
-    }
-    if (isSideAttack) {
-      rec.auto_resolvable = false;
-      rec.unresolvable_reason = rec.unresolvable_reason || 'ambiguous_side_attack';
-    }
-    if (rec.runtime_kind === 'trigger') {
-      // P6 修：原写法 `(rec.trigger?.timing) || inferTriggerTiming()` 被 ast 分支写死的
-      // 'activated' 吃掉，on_tax/on_bonus/on_penalty 细分永不执行（1591/1591 全 activated）。
-      // 正确顺序：能力名/原文派生的细分优先，仅当细分返回 null 才回落 ast 的候选值。
-      const inferred = inferTriggerTiming(rawText, keyword);
-      const t = inferred || (rec.trigger && rec.trigger.timing) || 'triggered';
-      rec.timing = t;
-      rec.trigger = {
-        timing: t,
-        condition: (rec.trigger && rec.trigger.condition) || { type: 'none', params: {} }
-      };
-    } else {
-      rec.timing = null;
-    }
-    return rec;
-  };
-
-  if (cardType === 'IT' || cardType === 'AR') {
-    const processVal = era === 'old' ? 'sustained' : 'n/a';
-    const actionRec = finalizeRecord({
-      runtime_kind: 'activation',
-      process: era === 'old' ? 'instant' : 'n/a',
-      record_role: 'action'
-    });
-    const effectRec = finalizeRecord({
-      runtime_kind: 'continuous',
-      process: processVal,
-      record_role: 'effect'
-    });
-    return [actionRec, effectRec];
-  }
-
+/** 桶判定（activation / trigger / continuous）。对任意一段文本独立可跑。 */
+function decideBucket(a, t, cardType) {
   let runtimeKind = 'continuous';
   let processVal = 'n/a';
+  let srcType = a.srcType;
+  let era = a.era;
+  const hay = a.hay;
 
   if (cardType === 'EV') {
     runtimeKind = 'activation';
@@ -425,11 +497,17 @@ function classifyAbilityRecords(rawTextOrItem, cidArg) {
     processVal = era === 'old' ? 'instant' : 'n/a';
   } else if (srcType === '常時型') {
     if (era === 'old') {
-      if (isSideAttack) {
+      if (a.isSideAttack) {
         runtimeKind = 'continuous';
         processVal = 'ambiguous';
-      } else if (isOldInstantKeyword || /時[、,]/.test(rawText)) {
+      } else if (a.isOldInstantKeyword || hasTimingSignal(t)) {
         runtimeKind = 'trigger';
+        processVal = 'instant';
+      } else if (hasUseSignal(t) || hasUsePossible(t)) {
+        /* P7 修：旧时常型里也有「○大中可以使用」的使用型（使用代偿 + 使用宣言）。
+           判据：分型说是常时型，但文本明写「使用」→ 实为使用型 → activation。
+           典型：CH-2878A#2 お説教モード「バトル中に使用する。…」、CH-1373A#0 寶藏院流槍術 */
+        runtimeKind = 'activation';
         processVal = 'instant';
       } else {
         runtimeKind = 'continuous';
@@ -447,29 +525,59 @@ function classifyAbilityRecords(rawTextOrItem, cidArg) {
     } else if (hay.includes('アシスト') || hay.includes('サポーター')) {
       runtimeKind = 'continuous';
     } else {
-      runtimeKind = /時[、,]/.test(rawText) ? 'trigger' : 'continuous';
+      runtimeKind = hasTimingSignal(t) ? 'trigger' : 'continuous';
     }
     processVal = era === 'old' ? 'ambiguous' : 'n/a';
   } else {
-    if (isOldInstantKeyword) {
+    /* P7 修（continuous 兜底桶根因）：
+       这一支是 src_type=unknown 的大头 —— 分不出分型就全塞 continuous。
+       实测 continuous 桶 7000 条里只有 122 条真是「持续生效」，全是兜底误落。
+       补两个文本信号（顺序即优先级）：
+         ① 使用信号（自/相手/バトル中に使用する…）→ activation（起动）
+         ② 时机信号（首行含「とき」「時、」）→ trigger（誘発）
+       ⚠️ 两者都没命中才落 continuous —— 那才是真正的「持续生效/分不出」。 */
+    if (a.isOldInstantKeyword) {
       runtimeKind = 'trigger';
       processVal = 'instant';
     } else if (hay.includes('サプライズ')) {
       runtimeKind = 'activation';
       processVal = era === 'old' ? 'instant' : 'n/a';
-    } else if (hay.includes('エンゲージ') || /時[、,]/.test(rawText)) {
+    } else if (hasTimingSignal(t)) {
+      /* ① 首句明写时机（「〜とき」「〜時、」）→ trigger
+         ⚠️ 必须排在「使用」之前：首句的「とき」才是主效果时机，
+         后面的「使用することができる」只是从句（审核代理实测 CH-5107B#2）。 */
       runtimeKind = 'trigger';
       processVal = era === 'old' ? 'instant' : 'n/a';
-    } else if (/[＋+\-－]\d+|AP|DP|SP/.test(rawText)) {
-      runtimeKind = 'continuous';
-      processVal = era === 'old' ? 'sustained' : 'n/a';
+    } else if (hasUseSignal(t)) {
+      /* ② 首句明写「使用」→ activation */
+      runtimeKind = 'activation';
+      processVal = era === 'old' ? 'instant' : 'n/a';
+    } else if (hasUseSignalAnywhere(t)) {
+      /* ③ 全文级使用信号（「自ターン中に使用する。」出现在第 2 句等）→ activation */
+      runtimeKind = 'activation';
+      processVal = era === 'old' ? 'instant' : 'n/a';
+    } else if (hasTimingSignalAnywhere(t)) {
+      /* ④ 全文级时机信号 → trigger */
+      runtimeKind = 'trigger';
+      processVal = era === 'old' ? 'instant' : 'n/a';
+    } else if (hay.includes('エンゲージ')) {
+      runtimeKind = 'trigger';
+      processVal = era === 'old' ? 'instant' : 'n/a';
+    } else if (hasOneShotOp(t)) {
+      /* ⑤ 一次性 op（破棄/移動/取り除く/行動済みにする/配置する…）→ activation
+         审核代理指出：兜底桶把「宣言式一次性 op」全判成 continuous。
+         持续修正的判据是「能力值修正 / 限制（〜できない）/ 在场即生效」，
+         一次性动作不满足 → 归起动（实际执行时要选目标，多数仍不可自动）。 */
+      runtimeKind = 'activation';
+      processVal = era === 'old' ? 'instant' : 'n/a';
     } else {
+      /* ⑥ 兜底 = 持续修正 / 限制 / 能力值修正 → continuous */
       runtimeKind = 'continuous';
-      processVal = era === 'old' ? (isSideAttack ? 'ambiguous' : 'sustained') : 'n/a';
+      processVal = era === 'old' ? (a.isSideAttack ? 'ambiguous' : 'sustained') : 'n/a';
     }
   }
 
-  if (isSideAttack && era === 'old') {
+  if (a.isSideAttack && era === 'old') {
     processVal = 'ambiguous';
   }
 
@@ -477,9 +585,18 @@ function classifyAbilityRecords(rawTextOrItem, cidArg) {
      能力拼成一条（「エスケープ:[0]]\n[タックス・トラッシュ\n…」）。srcTypeFromName(rawText)
      命中首个使用型关键词（エスケープ/ステップ）→ 落 activation，但 timing 又按后续诱発关键词
      写成 on_tax/on_penalty，产生 activation+trigger-timing 自相矛盾。
-     铁律：诱発关键词（需时机触发）优先于使用型关键词 —— 与 timing 判定保持同一口径。 */
-  const hasInstantKw = /タックス|ペナルティ|ボーナス|ボ-ナス/.test(hay);
-  if (hasInstantKw && era === 'old' && runtimeKind !== 'trigger') {
+     铁律：诱発关键词（需时机触发）优先于使用型关键词 —— 与 timing 判定保持同一口径。
+     P7 修（审核代理实测 11 条误判）：
+       ① 关键词必须来自「能力自身」（detectAbilityKeyword 已改成整行独占判定），
+          不能是文本里**被授予**的「[ボーナス:…]を得る」—— 那种是授予，不是自身类型。
+       ② 🚨 **EV 不得被翻成 trigger**（docs/39 §2.1：EV 只有 activation）。
+          旧实现用全文 includes 命中「[タックス・ウェイクアップ]」→ 把 EV 翻成 trigger。 */
+  const hasInstantKw = a.keyword && (
+    a.keyword.startsWith('タックス') || a.keyword === 'ペナルティ' ||
+    a.keyword === 'ボーナス' || a.keyword === 'ボ-ナス' ||
+    a.keyword === 'デッキ・ボーナス' || a.keyword === 'デッキ・ボ-ナス'
+  ) && era === 'old';
+  if (hasInstantKw && cardType !== 'EV' && runtimeKind !== 'trigger') {
     runtimeKind = 'trigger';
     processVal = 'instant';
     /* P7 修：src_type 是元数据，桶是调度依据 —— 两者不能自相矛盾。
@@ -489,12 +606,150 @@ function classifyAbilityRecords(rawTextOrItem, cidArg) {
       srcType = '常時型';
     }
   }
+  return { runtimeKind, processVal, srcType, era };
+}
 
+/* ── P7c：IT/AR 双记录重定义（按文本拆，docs/39 §2.1 修订）──────────────────
+   旧口径：IT/AR 一律「动作 activation + 效果 continuous」，两条记录**共用同一段全文**。
+   实测（P7 终轮审核）：493 条 IT/AR 里 348 条含触发语义、244 条含持续语义；
+   抽样 21 条 action 记录错 14 条 —— 硬编码的 activation 与文本实际语义矛盾。
+   新口径：**按句拆成两段，各自分桶**
+     · 动作段 = 「装備/配置/使用」的**声明形**子句（不含「〜とき/〜時」触发形）→ activation
+     · 效果段 = 其余子句 → **自身分桶**（continuous / trigger / activation）
+   无声明形子句时 → 只产出效果段一条记录（装备/配置本身隐含在卡种里，无需独立记录）。
+   ⚠️ 落盘安全：落盘 1626 条全是 CH/EV，IT/AR 落盘 0 条；人工审核表 24 条规则命中 IT/AR 0 条
+      → 拆文本不碰任何人工结论。 */
+const GRANT_MARKER = /次の(?:特殊|基本)能力を得る|次の能力を得る/;
+function splitSentencesKeep(rawText) {
+  const t = String(rawText || '').replace(/[｜|]/g, '\n');
+  return t.match(/[^。\n]+。?/g) || [];
+}
+/** 声明形：「〜を装備する」「〜に配置する」「〜を使用する」——排除触发形与「装備しないとき」 */
+function isActionDeclSentence(s) {
+  if (!/(?:装備|配置|使用)(?:する|します)/.test(s)) return false;
+  if (/(?:装備|配置|使用)(?:した|とき|時|されて|して|しない)/.test(s)) return false;
+  return true;
+}
+function splitDualText(rawText) {
+  const parts = splitSentencesKeep(rawText);
+  const action = [];
+  const effect = [];
+  let inGrant = false;
+  for (const s of parts) {
+    if (GRANT_MARKER.test(s)) { inGrant = true; effect.push(s); continue; }
+    if (!inGrant && isActionDeclSentence(s)) { action.push(s); continue; }
+    effect.push(s);
+  }
+  const actionText = action.join('');
+  const effectText = effect.join('');
+  return {
+    actionText,
+    effectText: effectText || rawText,
+    split: Boolean(actionText) && effectText !== rawText
+  };
+}
+
+function classifyAbilityRecords(rawTextOrItem, cidArg) {
+  const item = (typeof rawTextOrItem === 'object' && rawTextOrItem !== null)
+    ? rawTextOrItem
+    : {
+        cid: String(cidArg ?? ''),
+        ability_index: 0,
+        ability_name: null,
+        cost: null,
+        raw_text: String(rawTextOrItem ?? ''),
+        ast: null
+      };
+
+  const rawText = String(item.raw_text ?? '');
+  const cid = String(item.cid ?? cidArg ?? '');
+  const cardType = inferCardType(cid);
+
+  const analysis = analyzeText(rawText, item.ability_name, cardType);
+  const parsedFull = parseBaseCandidate({ ...item, cid, raw_text: rawText });
+
+  /** 生成一条记录。scope 段（IT/AR 拆文本用）决定：用哪段文本解析、哪套元数据。
+   *  ⚠️ hash 始终用**整条 raw_text**（review 键 + 双记录区分都靠它），不随 scope 变。 */
+  const finalizeRecord = (overrides, scope) => {
+    const scopeText = (scope && typeof scope.text === 'string') ? scope.text : rawText;
+    const scopeAnalysis = (scope && scope.analysis) ? scope.analysis : analysis;
+    const base = (scopeText === rawText)
+      ? parsedFull
+      : parseBaseCandidate({ ...item, cid, raw_text: scopeText, ast: null });
+
+    const rec = {
+      ...base,
+      ...overrides,
+      status: 'candidate',
+      card_type: cardType,
+      era: scopeAnalysis.era,
+      src_type: scopeAnalysis.srcType,
+      modifiers: [...scopeAnalysis.modifiers]
+    };
+    rec.hash = textHash(rawText, rec.record_role, cardType);
+
+    if (scopeAnalysis.isTax) {
+      rec.auto_resolvable = false;
+      // 税务卡必须带明确原因码（审计需要区分「代偿需玩家选择」和「解析失败」）。
+      rec.unresolvable_reason = 'tax_requires_player_choice'
+        + (rec.unresolvable_reason ? '+' + rec.unresolvable_reason : '');
+    }
+    if (scopeAnalysis.isSideAttack) {
+      rec.auto_resolvable = false;
+      rec.unresolvable_reason = rec.unresolvable_reason || 'ambiguous_side_attack';
+    }
+    if (rec.runtime_kind === 'trigger') {
+      // P6 修：原写法 `(rec.trigger?.timing) || inferTriggerTiming()` 被 ast 分支写死的
+      // 'activated' 吃掉，on_tax/on_bonus/on_penalty 细分永不执行（1591/1591 全 activated）。
+      // 正确顺序：能力名/原文派生的细分优先，仅当细分返回 null 才回落 ast 的候选值。
+      const inferred = inferTriggerTiming(scopeText, scopeAnalysis.keyword);
+      const t = inferred || (rec.trigger && rec.trigger.timing) || 'triggered';
+      rec.timing = t;
+      rec.trigger = {
+        timing: t,
+        condition: (rec.trigger && rec.trigger.condition) || { type: 'none', params: {} }
+      };
+    } else {
+      rec.timing = null;
+    }
+    return rec;
+  };
+
+  if (cardType === 'IT' || cardType === 'AR') {
+    /* P7c：按文本拆（docs/39 §2.1 修订）——
+       旧口径是「动作 activation + 效果 continuous」两条记录共用同一段全文，
+       而 IT/AR 文本里 348/493 条含触发语义、244 条含持续语义 → 硬编码必错。
+       新口径：动作段（声明形）→ activation；效果段 → 自身分桶。 */
+    const split = splitDualText(rawText);
+    const recs = [];
+    if (split.actionText) {
+      recs.push(finalizeRecord({
+        runtime_kind: 'activation',
+        process: analysis.era === 'old' ? 'instant' : 'n/a',
+        record_role: 'action'
+      }, { text: split.actionText }));
+    }
+    const effAnalysis = analyzeText(split.effectText, item.ability_name, cardType);
+    const effBucket = decideBucket(effAnalysis, split.effectText, cardType);
+    recs.push(finalizeRecord({
+      runtime_kind: effBucket.runtimeKind,
+      process: effBucket.processVal,
+      record_role: 'effect'
+    }, {
+      text: split.effectText,
+      analysis: { ...effAnalysis, era: effBucket.era, srcType: effBucket.srcType }
+    }));
+    return recs;
+  }
+
+  const bucket = decideBucket(analysis, rawText, cardType);
   return [
     finalizeRecord({
-      runtime_kind: runtimeKind,
-      process: processVal,
+      runtime_kind: bucket.runtimeKind,
+      process: bucket.processVal,
       record_role: 'single'
+    }, {
+      analysis: { ...analysis, era: bucket.era, srcType: bucket.srcType }
     })
   ];
 }
@@ -871,4 +1126,27 @@ function main() {
   printStats(result);
 }
 
-main();
+/* 直接运行时执行 main()；被 require 时只导出函数（供抽样/诊断工具复用，
+   避免它们用 vm 沙箱重复加载一份代码 —— 那会让规则改动有两处真源）。 */
+if (require.main === module) main();
+
+module.exports = {
+  main,
+  textHash,
+  inferCardType,
+  extractSrcType,
+  srcTypeFromName,
+  srcTypeFromRawText,
+  detectAbilityKeyword,
+  inferTriggerTiming,
+  parseBaseCandidate,
+  classifyAbilityRecords,
+  classifyAbility,
+  extractAbilitiesFromPhp,
+  primaryLine,
+  hasUseSignal,
+  hasUsePossible,
+  hasTimingSignal,
+  hasUseSignalAnywhere,
+  hasTimingSignalAnywhere
+};
