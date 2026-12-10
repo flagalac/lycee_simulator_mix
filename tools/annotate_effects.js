@@ -326,7 +326,7 @@ function classifyAbilityRecords(rawTextOrItem, cidArg) {
   // P6 修：分型真源是能力名（ability_name，docs/37/08）。
   // 部分老卡 ability_name 为空，能力名写在 raw_text 的方括号里（如「[タックス・トラッシュ」），
   // 故二次用 rawText 查名字映射；仍未命中才回落 extractSrcType(正则锚点) → unknown（合法元数据）。
-  const srcType = srcTypeFromName(item.ability_name) || srcTypeFromName(rawText) || extractSrcType(rawText);
+  let srcType = srcTypeFromName(item.ability_name) || srcTypeFromName(rawText) || extractSrcType(rawText);
   const { era: detectedEra, keyword } = detectAbilityKeyword(rawText, item.ability_name);
   const hay = `${item.ability_name || ''}\n${rawText}`;
 
@@ -482,6 +482,12 @@ function classifyAbilityRecords(rawTextOrItem, cidArg) {
   if (hasInstantKw && era === 'old' && runtimeKind !== 'trigger') {
     runtimeKind = 'trigger';
     processVal = 'instant';
+    /* P7 修：src_type 是元数据，桶是调度依据 —— 两者不能自相矛盾。
+       这 4 条复合脏记录原本 src_type=使用型（命中首个使用型关键词 エスケープ/ステップ），
+       但桶已按诱発关键词判为 trigger。src_type 必须跟着桶走，否则审核与诊断会被误导。 */
+    if (srcType === '使用型' || srcType === '宣言型' || srcType === 'コスト型' || srcType === 'unknown') {
+      srcType = '常時型';
+    }
   }
 
   return [
