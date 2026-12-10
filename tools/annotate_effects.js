@@ -165,16 +165,42 @@ const TEMPLATES = [
 const AUTO_OPS = new Set(['draw', 'discard', 'rest', 'wakeup', 'trash']);
 
 const OLD_ONLY_NAMES = [
+  // 长名优先（detectAbilityKeyword 用 includes，短名会吃掉长名）
+  'タックス・ウェイクアップ', 'タックスウェイクアップ', 'タックストラッシュ',
   'タックス・トラッシュ',
-  'タックス・ウェイクアップ',
-  'デッキ・ボーナス',
-  'ボーナス',
-  'ペナルティ',
-  'ダッシュ',
-  'アグレッシブ',
-  'アタッカー',
-  'ディフェンダー'
+  'デッキ・ボーナス', 'デッキ・ボ-ナス',
+  'サイドステップ', 'オーダーステップ',
+  'ボーナス', 'ボ-ナス',   // ボ-ナス = OCR 半角连字符变体（reviewer 实证）
+  'ペナルティ', 'ダッシュ',
+  'アグレッシブ', 'アタッカー', 'ディフェンダー',
+  'ステップ', 'エスケープ', 'オーダーチェンジ', 'ジャンプ', '創作'
 ];
+
+/* 分型真源是 ability_name，不是 raw_text（raw_text 多为「相手のデッキを1枚破棄する」这类无型文本）。
+   映射依据：docs/37:1144-1252（旧使用型）/ docs/37:1270-1295（旧常時型瞬间处理）/ docs/08:104-124（LO 5 型）。
+   P6 reviewer 实证 CH-2510/2762/0004/3623 等 20 条因缺此表被误落 continuous。 */
+const NAME_TO_SRCTYPE = {
+  'ステップ': '使用型', 'サイドステップ': '使用型', 'オーダーステップ': '使用型',
+  'オーダーチェンジ': '宣言型', 'ジャンプ': '使用型', 'エスケープ': '使用型',
+  '創作': '使用型',                       // [T] 代价能力，走起动（ast_rules.json:31）
+  'サポーター': 'コスト型', 'コンバート': '宣言型',
+  'タックス・トラッシュ': '常時型', 'タックストラッシュ': '常時型',
+  'タックス・ウェイクアップ': '常時型', 'タックスウェイクアップ': '常時型',
+  'ボーナス': '常時型', 'ボ-ナス': '常時型',
+  'デッキ・ボーナス': '常時型', 'デッキ・ボ-ナス': '常時型',
+  'ペナルティ': '常時型', 'ダッシュ': '常時型',
+  'アグレッシブ': '常時型', 'アタッカー': '常時型', 'ディフェンダー': '常時型',
+  'リカバリー': '誘発型', 'ターンリカバリー': '誘発型', 'チャージ': '誘発型',
+  'ガッツ': '誘発型', 'プリンシパル': '誘発型',
+  'エンゲージ': '特殊型', 'アシスト': '特殊型', 'サプライズ': '特殊型'
+};
+function srcTypeFromName(abilityName) {
+  const n = String(abilityName || '').trim();
+  if (!n) return null;
+  if (NAME_TO_SRCTYPE[n]) return NAME_TO_SRCTYPE[n];
+  for (const [k, v] of Object.entries(NAME_TO_SRCTYPE)) if (n.includes(k)) return v;
+  return null;
+}
 
 const LO_ONLY_NAMES = [
   'ターンリカバリー',
@@ -211,7 +237,7 @@ function detectAbilityKeyword(rawText, abilityName) {
 function inferTriggerTiming(rawText, keyword) {
   const text = String(rawText || '');
   if (keyword && keyword.startsWith('タックス')) return 'on_tax';
-  if (keyword === 'ボーナス' || keyword === 'デッキ・ボーナス') return 'on_bonus';
+  if (keyword === 'ボーナス' || keyword === 'ボ-ナス' || keyword === 'デッキ・ボーナス' || keyword === 'デッキ・ボ-ナス') return 'on_bonus';
   if (keyword === 'ペナルティ') return 'on_penalty';
   if (/登場した時|場に出た時/.test(text)) return 'on_enter';
   if (/破棄された時|場を離れた時/.test(text)) return 'on_leave';
@@ -297,7 +323,10 @@ function classifyAbilityRecords(rawTextOrItem, cidArg) {
   const rawText = String(item.raw_text ?? '');
   const cid = String(item.cid ?? cidArg ?? '');
   const cardType = inferCardType(cid);
-  const srcType = extractSrcType(rawText);
+  // P6 修：分型真源是能力名（ability_name，docs/37/08）。
+  // 部分老卡 ability_name 为空，能力名写在 raw_text 的方括号里（如「[タックス・トラッシュ」），
+  // 故二次用 rawText 查名字映射；仍未命中才回落 extractSrcType(正则锚点) → unknown（合法元数据）。
+  const srcType = srcTypeFromName(item.ability_name) || srcTypeFromName(rawText) || extractSrcType(rawText);
   const { era: detectedEra, keyword } = detectAbilityKeyword(rawText, item.ability_name);
   const hay = `${item.ability_name || ''}\n${rawText}`;
 
@@ -306,9 +335,9 @@ function classifyAbilityRecords(rawTextOrItem, cidArg) {
   const isOldInstantKeyword = Boolean(
     keyword && (
       keyword.startsWith('タックス') ||
-      keyword === 'ボーナス' ||
+      keyword === 'ボーナス' || keyword === 'ボ-ナス' ||
       keyword === 'ペナルティ' ||
-      keyword === 'デッキ・ボーナス'
+      keyword === 'デッキ・ボーナス' || keyword === 'デッキ・ボ-ナス'
     )
   );
 
@@ -350,7 +379,11 @@ function classifyAbilityRecords(rawTextOrItem, cidArg) {
       rec.unresolvable_reason = rec.unresolvable_reason || 'ambiguous_side_attack';
     }
     if (rec.runtime_kind === 'trigger') {
-      const t = (rec.trigger && rec.trigger.timing) || inferTriggerTiming(rawText, keyword);
+      // P6 修：原写法 `(rec.trigger?.timing) || inferTriggerTiming()` 被 ast 分支写死的
+      // 'activated' 吃掉，on_tax/on_bonus/on_penalty 细分永不执行（1591/1591 全 activated）。
+      // 正确顺序：能力名/原文派生的细分优先，仅当细分返回 null 才回落 ast 的候选值。
+      const inferred = inferTriggerTiming(rawText, keyword);
+      const t = inferred || (rec.trigger && rec.trigger.timing) || 'triggered';
       rec.timing = t;
       rec.trigger = {
         timing: t,
@@ -438,6 +471,17 @@ function classifyAbilityRecords(rawTextOrItem, cidArg) {
 
   if (isSideAttack && era === 'old') {
     processVal = 'ambiguous';
+  }
+
+  /* P6b 修（审核代理点名 CH-0303/1936/2672）：复合脏记录 ability_name 为空、raw_text 把多个
+     能力拼成一条（「エスケープ:[0]]\n[タックス・トラッシュ\n…」）。srcTypeFromName(rawText)
+     命中首个使用型关键词（エスケープ/ステップ）→ 落 activation，但 timing 又按后续诱発关键词
+     写成 on_tax/on_penalty，产生 activation+trigger-timing 自相矛盾。
+     铁律：诱発关键词（需时机触发）优先于使用型关键词 —— 与 timing 判定保持同一口径。 */
+  const hasInstantKw = /タックス|ペナルティ|ボーナス|ボ-ナス/.test(hay);
+  if (hasInstantKw && era === 'old' && runtimeKind !== 'trigger') {
+    runtimeKind = 'trigger';
+    processVal = 'instant';
   }
 
   return [
@@ -615,15 +659,30 @@ function recordPersistenceKey(cid, abilityIndex, recordRole) {
   return `${cid}#${abilityIndex}`;
 }
 
-/* 主控修正（P2 回归发现）：T1-1 之前的 verified/manual_only 记录没有三桶元数据。
-   preserved 分支原样拷贝会让 --stats 的 runtime_kind/card_type 显示 100% unknown。
-   这里只补元数据字段，**绝不碰** status/auto_resolvable/hash/effects 等人工审核结论。 */
+/* 元数据回填（P2 补空 → P6 刷新）。
+   P2 版只补空字段：T1-1 之前的老记录没三桶字段时补上即可。
+   P6 修：preserved 记录里若已有**旧分类器产出的错误元数据**（src_type=unknown /
+   timing=activated / runtime_kind 误落 continuous），补空逻辑不会覆盖 → 审核代理
+   reviewer 实证 20 条 continuous 误标、67 条 timing=activated 全在这批 preserved 记录。
+   元数据（runtime_kind/card_type/era/src_type/process/timing/modifiers/record_role）是
+   机器派生的分类结论，不是人工审核结论，可随分类器升级刷新。
+   **绝不碰** status/auto_resolvable/hash/effects/reviewed_by/review_reason —— 人工裁决保持。 */
 const META_FIELDS = ['runtime_kind', 'card_type', 'era', 'src_type', 'process', 'timing', 'modifiers', 'record_role'];
 function backfillMeta(preserved, classified) {
   const out = { ...preserved };
   if (!classified) return out;
   for (const f of META_FIELDS) {
-    if (!(f in out) || out[f] == null) out[f] = classified[f];
+    if (f in classified && classified[f] !== undefined && classified[f] !== null) {
+      out[f] = classified[f];   // P6：刷新（含纠正旧错误），非仅补空
+    }
+  }
+  // タックス例外：_code 在 P1 已把 isTax 判为 auto=false，但 preserved 分支保留旧 auto=true。
+  // 税务代偿需玩家选牌（不猜铁律）→ 无论人工裁决为何，强制关闭自动执行。
+  // 只收紧（true→false），不放宽；不改 status/hash/effects。
+  const isTaxRecord = (String(classified.unresolvable_reason || '').includes('tax_requires_player_choice'));
+  if (isTaxRecord && out.auto_resolvable) {
+    out.auto_resolvable = false;
+    out.unresolvable_reason = 'tax_requires_player_choice';
   }
   return out;
 }
@@ -695,10 +754,11 @@ function main() {
     }
 
     if (!isDualType && hasLegacyPreserved) {
-      nextAnnotations[legacyKey] = backfillMeta(legacyPrev, recs[0]);
+      const merged = backfillMeta(legacyPrev, recs[0]);
+      nextAnnotations[legacyKey] = merged;
       preservedCount++;
-      if (legacyPrev.auto_resolvable) autoCount++;
-      if (legacyPrev.status === 'verified') verifiedCount++;
+      if (merged.auto_resolvable) autoCount++;
+      if (merged.status === 'verified') verifiedCount++;
       else manualCount++;
       continue;
     }
@@ -712,10 +772,11 @@ function main() {
       // 向后兼容：若旧版无后缀键 `${cid}#${ability_index}` 已是 verified / manual_only 且原文未变，
       // 保留在原键下（不迁移到 @action），IT/AR 的 @effect 则作为新的 candidate 照常生成。
       if ((role === 'single' || role === 'action') && hasLegacyPreserved) {
-        nextAnnotations[legacyKey] = backfillMeta(legacyPrev, res);
+        const merged = backfillMeta(legacyPrev, res);
+        nextAnnotations[legacyKey] = merged;
         preservedCount++;
-        if (legacyPrev.auto_resolvable) autoCount++;
-        if (legacyPrev.status === 'verified') verifiedCount++;
+        if (merged.auto_resolvable) autoCount++;
+        if (merged.status === 'verified') verifiedCount++;
         else manualCount++;
         continue;
       }
@@ -723,10 +784,11 @@ function main() {
       const prev = existingAnnotations[defaultKey];
       // 若已人工审核（verified / manual_only）且原文未变化，绝对保留人工结果（防数据漂移覆盖人工成果）
       if (prev && (prev.status === 'verified' || prev.status === 'manual_only') && prev.raw_text === item.raw_text) {
-        nextAnnotations[defaultKey] = backfillMeta(prev, res);
+        const merged = backfillMeta(prev, res);
+        nextAnnotations[defaultKey] = merged;
         preservedCount++;
-        if (prev.auto_resolvable) autoCount++;
-        if (prev.status === 'verified') verifiedCount++;
+        if (merged.auto_resolvable) autoCount++;
+        if (merged.status === 'verified') verifiedCount++;
         else manualCount++;
         continue;
       }
