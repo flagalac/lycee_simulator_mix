@@ -251,9 +251,9 @@ const CONTRACTS = [
       const entries = Object.values(ANN.annotations || {});
       const verified = entries.filter(e => e.status === 'verified').length;
       const manual = entries.filter(e => e.status === 'manual_only').length;
-      // T1-2 前基线：verified 1608 / manual 18（回归实测 1626/1626 键+hash 不变）。
-      // 后续 T2 只会**增加** verified（candidate 升格），绝不会让这两个数下降。
-      const ok = verified >= 1608 && manual >= 18 && verified + manual <= entries.length;
+      // T1-2 前基线：verified 1608 / manual 18；P7h 验证批后基线 1647 / 18。
+      // 后续 T2/T7-5 只会**增加** verified（candidate 升格），绝不会让这两个数下降。
+      const ok = verified >= 1647 && manual >= 18 && verified + manual <= entries.length;
       return { ok, detail: `verified=${verified} manual=${manual} 总=${entries.length}` };
     },
     why: '「不猜」纪律的落点：人工审核过的结论只会被回填元数据，不得被机器重判覆盖。'

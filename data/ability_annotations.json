@@ -2,11 +2,11 @@
   "$schema_version": "1.0",
   "$generated": {
     "source_total": 12044,
-    "auto_resolvable": 1602,
-    "verified": 1608,
+    "auto_resolvable": 1641,
+    "verified": 1647,
     "manual_only": 18,
     "review_mismatch": 0,
-    "unclassified": 10493,
+    "unclassified": 10454,
     "human_reviewed": 1626,
     "dual_record_cards": 75
   },
@@ -1347,6 +1347,53 @@
       "modifiers": [],
       "record_role": "single"
     },
+    "CH-2137B#0": {
+      "cid": "CH-2137B",
+      "ability_index": 0,
+      "ability_name": "ペナルティ",
+      "raw_text": "自分のデッキを１枚破棄する。自分のデッキから１枚ドローする。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          },
+          {
+            "type": "draw",
+            "n": 1
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "6c67adabc7edd317",
+      "timing": "on_penalty",
+      "trigger": {
+        "timing": "on_penalty",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_6c67adabc7edd317",
+      "review_reason": "零选择：弃自己牌库1、抽1；逐句与卡面一致"
+    },
     "CH-4918B#1": {
       "cid": "CH-4918B",
       "ability_index": 1,
@@ -1614,6 +1661,48 @@
       "timing": "on_bonus",
       "modifiers": [],
       "record_role": "single"
+    },
+    "CH-3427#0": {
+      "cid": "CH-3427",
+      "ability_index": 0,
+      "ability_name": "サポーター",
+      "raw_text": "自分のデッキから１枚ドローする。自分のデッキを１枚破棄する。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "draw",
+            "n": 1
+          },
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          }
+        ]
+      },
+      "runtime_kind": "activation",
+      "process": "n/a",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "lo",
+      "src_type": "コスト型",
+      "modifiers": [
+        "cost_override"
+      ],
+      "hash": "a74ea4c8f0648f90",
+      "timing": null,
+      "reviewed_by": "P7H_a74ea4c8f0648f90",
+      "review_reason": "零选择：抽1、弃自己牌库1；逐句与卡面一致"
     },
     "CH-3789#0": {
       "cid": "CH-3789",
@@ -7261,6 +7350,53 @@
       "modifiers": [],
       "record_role": "single"
     },
+    "CH-1086#0": {
+      "cid": "CH-1086",
+      "ability_index": 0,
+      "ability_name": "ペナルティ",
+      "raw_text": "自分のデッキを１枚破棄する。自分のデッキから１枚ドローする。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          },
+          {
+            "type": "draw",
+            "n": 1
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "6c67adabc7edd317",
+      "timing": "on_penalty",
+      "trigger": {
+        "timing": "on_penalty",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_6c67adabc7edd317",
+      "review_reason": "零选择：弃自己牌库1、抽1；逐句与卡面一致"
+    },
     "CH-2586A#0": {
       "cid": "CH-2586A",
       "ability_index": 0,
@@ -7795,6 +7931,53 @@
       "modifiers": [],
       "record_role": "single"
     },
+    "CH-3301A#1": {
+      "cid": "CH-3301A",
+      "ability_index": 1,
+      "ability_name": "ペナルティ",
+      "raw_text": "自分のデッキから１枚ドローする。自分のデッキを１枚破棄する。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "draw",
+            "n": 1
+          },
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "a74ea4c8f0648f90",
+      "timing": "on_penalty",
+      "trigger": {
+        "timing": "on_penalty",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_a74ea4c8f0648f90",
+      "review_reason": "零选择：抽1、弃自己牌库1；逐句与卡面一致"
+    },
     "CH-4351A#1": {
       "cid": "CH-4351A",
       "ability_index": 1,
@@ -7970,6 +8153,55 @@
       "timing": "on_bonus",
       "modifiers": [],
       "record_role": "single"
+    },
+    "CH-3781#0": {
+      "cid": "CH-3781",
+      "ability_index": 0,
+      "ability_name": "ボーナス",
+      "raw_text": "相手のデッキを１枚破棄する。自分のデッキを１枚破棄する。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "opp"
+          },
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "a77fced6cb22f843",
+      "timing": "on_bonus",
+      "trigger": {
+        "timing": "on_bonus",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_a77fced6cb22f843",
+      "review_reason": "零选择：对方牌库1、自己牌库1；who 逐句核对"
     },
     "CH-5615#0": {
       "cid": "CH-5615",
@@ -9528,6 +9760,53 @@
       "modifiers": [],
       "record_role": "single"
     },
+    "CH-1792B#0": {
+      "cid": "CH-1792B",
+      "ability_index": 0,
+      "ability_name": "ペナルティ",
+      "raw_text": "自分のデッキを1枚破棄する。自分のデッキから１枚ドローする。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          },
+          {
+            "type": "draw",
+            "n": 1
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "604e997cdc5ffd20",
+      "timing": "on_penalty",
+      "trigger": {
+        "timing": "on_penalty",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_604e997cdc5ffd20",
+      "review_reason": "同 6c67…（半角数字写法）"
+    },
     "CH-2463#0": {
       "cid": "CH-2463",
       "ability_index": 0,
@@ -10286,6 +10565,53 @@
       "timing": "on_bonus",
       "modifiers": [],
       "record_role": "single"
+    },
+    "CH-3345#1": {
+      "cid": "CH-3345",
+      "ability_index": 1,
+      "ability_name": "ペナルティ",
+      "raw_text": "自分のデッキから１枚ドローする。自分のデッキを１枚破棄する。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "draw",
+            "n": 1
+          },
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "a74ea4c8f0648f90",
+      "timing": "on_penalty",
+      "trigger": {
+        "timing": "on_penalty",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_a74ea4c8f0648f90",
+      "review_reason": "零选择：抽1、弃自己牌库1；逐句与卡面一致"
     },
     "CH-2057D#0": {
       "cid": "CH-2057D",
@@ -18865,6 +19191,53 @@
       "modifiers": [],
       "record_role": "single"
     },
+    "CH-3301#1": {
+      "cid": "CH-3301",
+      "ability_index": 1,
+      "ability_name": "ペナルティ",
+      "raw_text": "自分のデッキから１枚ドローする。自分のデッキを１枚破棄する。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "draw",
+            "n": 1
+          },
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "a74ea4c8f0648f90",
+      "timing": "on_penalty",
+      "trigger": {
+        "timing": "on_penalty",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_a74ea4c8f0648f90",
+      "review_reason": "零选择：抽1、弃自己牌库1；逐句与卡面一致"
+    },
     "CH-2017#2": {
       "cid": "CH-2017",
       "ability_index": 2,
@@ -21259,6 +21632,53 @@
       "modifiers": [],
       "record_role": "single"
     },
+    "CH-2353#0": {
+      "cid": "CH-2353",
+      "ability_index": 0,
+      "ability_name": "ボーナス",
+      "raw_text": "自分のデッキを１枚破棄する。自分のデッキから１枚ドローする。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          },
+          {
+            "type": "draw",
+            "n": 1
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "6c67adabc7edd317",
+      "timing": "on_bonus",
+      "trigger": {
+        "timing": "on_bonus",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_6c67adabc7edd317",
+      "review_reason": "零选择：弃自己牌库1、抽1；逐句与卡面一致"
+    },
     "CH-4508C#1": {
       "cid": "CH-4508C",
       "ability_index": 1,
@@ -21747,6 +22167,53 @@
       "timing": "on_bonus",
       "modifiers": [],
       "record_role": "single"
+    },
+    "CH-3222#1": {
+      "cid": "CH-3222",
+      "ability_index": 1,
+      "ability_name": "ペナルティ",
+      "raw_text": "自分のデッキを１枚破棄する。自分のデッキから１枚ドローする。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          },
+          {
+            "type": "draw",
+            "n": 1
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "6c67adabc7edd317",
+      "timing": "on_penalty",
+      "trigger": {
+        "timing": "on_penalty",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_6c67adabc7edd317",
+      "review_reason": "零选择：弃自己牌库1、抽1；逐句与卡面一致"
     },
     "CH-4127C#0": {
       "cid": "CH-4127C",
@@ -22943,6 +23410,53 @@
       "modifiers": [],
       "record_role": "single"
     },
+    "CH-3222A#1": {
+      "cid": "CH-3222A",
+      "ability_index": 1,
+      "ability_name": "ペナルティ",
+      "raw_text": "自分のデッキを１枚破棄する。自分のデッキから１枚ドローする。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          },
+          {
+            "type": "draw",
+            "n": 1
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "6c67adabc7edd317",
+      "timing": "on_penalty",
+      "trigger": {
+        "timing": "on_penalty",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_6c67adabc7edd317",
+      "review_reason": "零选择：弃自己牌库1、抽1；逐句与卡面一致"
+    },
     "CH-5586#0": {
       "cid": "CH-5586",
       "ability_index": 0,
@@ -23386,6 +23900,46 @@
       "timing": "on_bonus",
       "modifiers": [],
       "record_role": "single"
+    },
+    "CH-4865A#1": {
+      "cid": "CH-4865A",
+      "ability_index": 1,
+      "ability_name": "オーダーステップ",
+      "raw_text": "自分のデッキから１枚ドローする。自分のデッキを１枚破棄する。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "draw",
+            "n": 1
+          },
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          }
+        ]
+      },
+      "runtime_kind": "activation",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "使用型",
+      "modifiers": [],
+      "hash": "a74ea4c8f0648f90",
+      "timing": null,
+      "reviewed_by": "P7H_a74ea4c8f0648f90",
+      "review_reason": "零选择：抽1、弃自己牌库1；逐句与卡面一致"
     },
     "CH-1967#0": {
       "cid": "CH-1967",
@@ -26838,6 +27392,46 @@
       "timing": "on_bonus",
       "modifiers": [],
       "record_role": "single"
+    },
+    "CH-4106#1": {
+      "cid": "CH-4106",
+      "ability_index": 1,
+      "ability_name": "オーダーステップ",
+      "raw_text": "自分のデッキから１枚ドローする。自分のデッキを１枚破棄する。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "draw",
+            "n": 1
+          },
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          }
+        ]
+      },
+      "runtime_kind": "activation",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "使用型",
+      "modifiers": [],
+      "hash": "a74ea4c8f0648f90",
+      "timing": null,
+      "reviewed_by": "P7H_a74ea4c8f0648f90",
+      "review_reason": "零选择：抽1、弃自己牌库1；逐句与卡面一致"
     },
     "CH-4766K#1": {
       "cid": "CH-4766K",
@@ -33640,6 +34234,55 @@
       "modifiers": [],
       "record_role": "single"
     },
+    "CH-1016#0": {
+      "cid": "CH-1016",
+      "ability_index": 0,
+      "ability_name": "デッキ・ボーナス",
+      "raw_text": "相手のデッキを１枚破棄する。自分のデッキを１枚破棄する。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "opp"
+          },
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "a77fced6cb22f843",
+      "timing": "on_bonus",
+      "trigger": {
+        "timing": "on_bonus",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_a77fced6cb22f843",
+      "review_reason": "零选择：对方牌库1、自己牌库1；who 逐句核对"
+    },
     "CH-1677#0": {
       "cid": "CH-1677",
       "ability_index": 0,
@@ -34262,6 +34905,53 @@
       "modifiers": [],
       "record_role": "single"
     },
+    "CH-2136#2": {
+      "cid": "CH-2136",
+      "ability_index": 2,
+      "ability_name": "ペナルティ",
+      "raw_text": "自分のデッキを１枚破棄する。自分のデッキから１枚ドローする。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          },
+          {
+            "type": "draw",
+            "n": 1
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "6c67adabc7edd317",
+      "timing": "on_penalty",
+      "trigger": {
+        "timing": "on_penalty",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_6c67adabc7edd317",
+      "review_reason": "零选择：弃自己牌库1、抽1；逐句与卡面一致"
+    },
     "CH-3755B#1": {
       "cid": "CH-3755B",
       "ability_index": 1,
@@ -34440,6 +35130,53 @@
       "modifiers": [],
       "record_role": "single"
     },
+    "CH-2137#0": {
+      "cid": "CH-2137",
+      "ability_index": 0,
+      "ability_name": "ペナルティ",
+      "raw_text": "自分のデッキを１枚破棄する。自分のデッキから１枚ドローする。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          },
+          {
+            "type": "draw",
+            "n": 1
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "6c67adabc7edd317",
+      "timing": "on_penalty",
+      "trigger": {
+        "timing": "on_penalty",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_6c67adabc7edd317",
+      "review_reason": "零选择：弃自己牌库1、抽1；逐句与卡面一致"
+    },
     "CH-4073C#0": {
       "cid": "CH-4073C",
       "ability_index": 0,
@@ -34574,6 +35311,53 @@
       "timing": "on_bonus",
       "modifiers": [],
       "record_role": "single"
+    },
+    "CH-2730#0": {
+      "cid": "CH-2730",
+      "ability_index": 0,
+      "ability_name": "ボーナス",
+      "raw_text": "自分のデッキから１枚ドローする。自分のデッキを１枚破棄する。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "draw",
+            "n": 1
+          },
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "a74ea4c8f0648f90",
+      "timing": "on_bonus",
+      "trigger": {
+        "timing": "on_bonus",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_a74ea4c8f0648f90",
+      "review_reason": "零选择：抽1、弃自己牌库1；逐句与卡面一致"
     },
     "CH-5205B#1": {
       "cid": "CH-5205B",
@@ -38172,6 +38956,53 @@
       "modifiers": [],
       "record_role": "single"
     },
+    "CH-2136E#2": {
+      "cid": "CH-2136E",
+      "ability_index": 2,
+      "ability_name": "ペナルティ",
+      "raw_text": "自分のデッキを１枚破棄する。自分のデッキから１枚ドローする。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          },
+          {
+            "type": "draw",
+            "n": 1
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "6c67adabc7edd317",
+      "timing": "on_penalty",
+      "trigger": {
+        "timing": "on_penalty",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_6c67adabc7edd317",
+      "review_reason": "零选择：弃自己牌库1、抽1；逐句与卡面一致"
+    },
     "CH-4396#0": {
       "cid": "CH-4396",
       "ability_index": 0,
@@ -40246,6 +41077,55 @@
       "timing": "on_penalty",
       "modifiers": [],
       "record_role": "single"
+    },
+    "CH-2683#0": {
+      "cid": "CH-2683",
+      "ability_index": 0,
+      "ability_name": "ボーナス",
+      "raw_text": "相手のデッキを２枚破棄する。自分のデッキを１枚破棄する。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "discard",
+            "n": 2,
+            "from": "deck",
+            "who": "opp"
+          },
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "09278a66da240337",
+      "timing": "on_bonus",
+      "trigger": {
+        "timing": "on_bonus",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_09278a66da240337",
+      "review_reason": "零选择：对方牌库2、自己牌库1"
     },
     "CH-5578#0": {
       "cid": "CH-5578",
@@ -42696,6 +43576,53 @@
       "timing": "on_bonus",
       "modifiers": [],
       "record_role": "single"
+    },
+    "CH-1792#0": {
+      "cid": "CH-1792",
+      "ability_index": 0,
+      "ability_name": "ペナルティ",
+      "raw_text": "自分のデッキを1枚破棄する。自分のデッキから１枚ドローする。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          },
+          {
+            "type": "draw",
+            "n": 1
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "604e997cdc5ffd20",
+      "timing": "on_penalty",
+      "trigger": {
+        "timing": "on_penalty",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_604e997cdc5ffd20",
+      "review_reason": "同 6c67…（半角数字写法）"
     },
     "CH-4351#1": {
       "cid": "CH-4351",
@@ -46245,6 +47172,53 @@
       "modifiers": [],
       "record_role": "single"
     },
+    "CH-2136A#2": {
+      "cid": "CH-2136A",
+      "ability_index": 2,
+      "ability_name": "ペナルティ",
+      "raw_text": "自分のデッキを１枚破棄する。自分のデッキから１枚ドローする。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          },
+          {
+            "type": "draw",
+            "n": 1
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "6c67adabc7edd317",
+      "timing": "on_penalty",
+      "trigger": {
+        "timing": "on_penalty",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_6c67adabc7edd317",
+      "review_reason": "零选择：弃自己牌库1、抽1；逐句与卡面一致"
+    },
     "CH-4822#1": {
       "cid": "CH-4822",
       "ability_index": 1,
@@ -46600,6 +47574,46 @@
       "timing": "on_bonus",
       "modifiers": [],
       "record_role": "single"
+    },
+    "CH-2667A#1": {
+      "cid": "CH-2667A",
+      "ability_index": 1,
+      "ability_name": "オーダーステップ",
+      "raw_text": "自分のデッキから１枚ドローする。自分のデッキを１枚破棄する。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "draw",
+            "n": 1
+          },
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          }
+        ]
+      },
+      "runtime_kind": "activation",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "使用型",
+      "modifiers": [],
+      "hash": "a74ea4c8f0648f90",
+      "timing": null,
+      "reviewed_by": "P7H_a74ea4c8f0648f90",
+      "review_reason": "零选择：抽1、弃自己牌库1；逐句与卡面一致"
     },
     "CH-1560#1": {
       "cid": "CH-1560",
@@ -48565,6 +49579,53 @@
       "modifiers": [],
       "record_role": "single"
     },
+    "CH-2137K#0": {
+      "cid": "CH-2137K",
+      "ability_index": 0,
+      "ability_name": "ペナルティ",
+      "raw_text": "自分のデッキを１枚破棄する。自分のデッキから１枚ドローする。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          },
+          {
+            "type": "draw",
+            "n": 1
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "6c67adabc7edd317",
+      "timing": "on_penalty",
+      "trigger": {
+        "timing": "on_penalty",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_6c67adabc7edd317",
+      "review_reason": "零选择：弃自己牌库1、抽1；逐句与卡面一致"
+    },
     "CH-5291#2": {
       "cid": "CH-5291",
       "ability_index": 2,
@@ -48920,6 +49981,48 @@
       "timing": "on_penalty",
       "modifiers": [],
       "record_role": "single"
+    },
+    "CH-3427B#0": {
+      "cid": "CH-3427B",
+      "ability_index": 0,
+      "ability_name": "サポーター",
+      "raw_text": "自分のデッキから１枚ドローする。自分のデッキを１枚破棄する。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "draw",
+            "n": 1
+          },
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          }
+        ]
+      },
+      "runtime_kind": "activation",
+      "process": "n/a",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "lo",
+      "src_type": "コスト型",
+      "modifiers": [
+        "cost_override"
+      ],
+      "hash": "a74ea4c8f0648f90",
+      "timing": null,
+      "reviewed_by": "P7H_a74ea4c8f0648f90",
+      "review_reason": "零选择：抽1、弃自己牌库1；逐句与卡面一致"
     },
     "CH-4191#0": {
       "cid": "CH-4191",
@@ -53639,6 +54742,53 @@
       "modifiers": [],
       "record_role": "single"
     },
+    "CH-2486#0": {
+      "cid": "CH-2486",
+      "ability_index": 0,
+      "ability_name": "ペナルティ",
+      "raw_text": "自分のデッキから１枚ドローする。自分のデッキを１枚破棄する。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "draw",
+            "n": 1
+          },
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "a74ea4c8f0648f90",
+      "timing": "on_penalty",
+      "trigger": {
+        "timing": "on_penalty",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_a74ea4c8f0648f90",
+      "review_reason": "零选择：抽1、弃自己牌库1；逐句与卡面一致"
+    },
     "CH-4497K#0": {
       "cid": "CH-4497K",
       "ability_index": 0,
@@ -56794,6 +57944,55 @@
       "modifiers": [],
       "record_role": "single"
     },
+    "CH-5254B#0": {
+      "cid": "CH-5254B",
+      "ability_index": 0,
+      "ability_name": "ペナルティ",
+      "raw_text": "相手のデッキを５枚破棄する。自分のデッキを５枚破棄する。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "discard",
+            "n": 5,
+            "from": "deck",
+            "who": "opp"
+          },
+          {
+            "type": "discard",
+            "n": 5,
+            "from": "deck",
+            "who": "self"
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "7670a669f95dae62",
+      "timing": "on_penalty",
+      "trigger": {
+        "timing": "on_penalty",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_7670a669f95dae62",
+      "review_reason": "零选择：双方牌库各5；数量与 who 逐句核对"
+    },
     "CH-3314B#1": {
       "cid": "CH-3314B",
       "ability_index": 1,
@@ -57587,6 +58786,46 @@
       "timing": "on_penalty",
       "modifiers": [],
       "record_role": "single"
+    },
+    "CH-2667C#1": {
+      "cid": "CH-2667C",
+      "ability_index": 1,
+      "ability_name": "オーダーステップ",
+      "raw_text": "自分のデッキから１枚ドローする。自分のデッキを１枚破棄する。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "draw",
+            "n": 1
+          },
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          }
+        ]
+      },
+      "runtime_kind": "activation",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "使用型",
+      "modifiers": [],
+      "hash": "a74ea4c8f0648f90",
+      "timing": null,
+      "reviewed_by": "P7H_a74ea4c8f0648f90",
+      "review_reason": "零选择：抽1、弃自己牌库1；逐句与卡面一致"
     },
     "CH-5611C#0": {
       "cid": "CH-5611C",
@@ -58705,6 +59944,53 @@
       "timing": "on_bonus",
       "modifiers": [],
       "record_role": "single"
+    },
+    "CH-2136D#2": {
+      "cid": "CH-2136D",
+      "ability_index": 2,
+      "ability_name": "ペナルティ",
+      "raw_text": "自分のデッキを１枚破棄する。自分のデッキから１枚ドローする。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          },
+          {
+            "type": "draw",
+            "n": 1
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "6c67adabc7edd317",
+      "timing": "on_penalty",
+      "trigger": {
+        "timing": "on_penalty",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_6c67adabc7edd317",
+      "review_reason": "零选择：弃自己牌库1、抽1；逐句与卡面一致"
     },
     "CH-4461#1": {
       "cid": "CH-4461",
@@ -59990,6 +61276,53 @@
       "timing": "on_bonus",
       "modifiers": [],
       "record_role": "single"
+    },
+    "CH-2136B#2": {
+      "cid": "CH-2136B",
+      "ability_index": 2,
+      "ability_name": "ペナルティ",
+      "raw_text": "自分のデッキを１枚破棄する。自分のデッキから１枚ドローする。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          },
+          {
+            "type": "draw",
+            "n": 1
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "6c67adabc7edd317",
+      "timing": "on_penalty",
+      "trigger": {
+        "timing": "on_penalty",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_6c67adabc7edd317",
+      "review_reason": "零选择：弃自己牌库1、抽1；逐句与卡面一致"
     },
     "CH-2872A#0": {
       "cid": "CH-2872A",
@@ -61458,6 +62791,53 @@
       "modifiers": [],
       "record_role": "single"
     },
+    "CH-2136C#2": {
+      "cid": "CH-2136C",
+      "ability_index": 2,
+      "ability_name": "ペナルティ",
+      "raw_text": "自分のデッキを１枚破棄する。自分のデッキから１枚ドローする。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          },
+          {
+            "type": "draw",
+            "n": 1
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "6c67adabc7edd317",
+      "timing": "on_penalty",
+      "trigger": {
+        "timing": "on_penalty",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_6c67adabc7edd317",
+      "review_reason": "零选择：弃自己牌库1、抽1；逐句与卡面一致"
+    },
     "CH-3331#1": {
       "cid": "CH-3331",
       "ability_index": 1,
@@ -61858,6 +63238,53 @@
       "timing": "on_penalty",
       "modifiers": [],
       "record_role": "single"
+    },
+    "CH-2137A#0": {
+      "cid": "CH-2137A",
+      "ability_index": 0,
+      "ability_name": "ペナルティ",
+      "raw_text": "自分のデッキを１枚破棄する。自分のデッキから１枚ドローする。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          },
+          {
+            "type": "draw",
+            "n": 1
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "6c67adabc7edd317",
+      "timing": "on_penalty",
+      "trigger": {
+        "timing": "on_penalty",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_6c67adabc7edd317",
+      "review_reason": "零选择：弃自己牌库1、抽1；逐句与卡面一致"
     },
     "CH-3956#0": {
       "cid": "CH-3956",
@@ -64841,6 +66268,46 @@
       "modifiers": [],
       "record_role": "single"
     },
+    "CH-4865#1": {
+      "cid": "CH-4865",
+      "ability_index": 1,
+      "ability_name": "オーダーステップ",
+      "raw_text": "自分のデッキから１枚ドローする。自分のデッキを１枚破棄する。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "draw",
+            "n": 1
+          },
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          }
+        ]
+      },
+      "runtime_kind": "activation",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "使用型",
+      "modifiers": [],
+      "hash": "a74ea4c8f0648f90",
+      "timing": null,
+      "reviewed_by": "P7H_a74ea4c8f0648f90",
+      "review_reason": "零选择：抽1、弃自己牌库1；逐句与卡面一致"
+    },
     "CH-5029B#1": {
       "cid": "CH-5029B",
       "ability_index": 1,
@@ -67649,6 +69116,53 @@
       "modifiers": [],
       "record_role": "single"
     },
+    "CH-2136K#2": {
+      "cid": "CH-2136K",
+      "ability_index": 2,
+      "ability_name": "ペナルティ",
+      "raw_text": "自分のデッキを１枚破棄する。自分のデッキから１枚ドローする。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          },
+          {
+            "type": "draw",
+            "n": 1
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "6c67adabc7edd317",
+      "timing": "on_penalty",
+      "trigger": {
+        "timing": "on_penalty",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_6c67adabc7edd317",
+      "review_reason": "零选择：弃自己牌库1、抽1；逐句与卡面一致"
+    },
     "CH-3048#1": {
       "cid": "CH-3048",
       "ability_index": 1,
@@ -68094,6 +69608,55 @@
       "timing": "on_penalty",
       "modifiers": [],
       "record_role": "single"
+    },
+    "CH-3769A#0": {
+      "cid": "CH-3769A",
+      "ability_index": 0,
+      "ability_name": "デッキ・ボーナス",
+      "raw_text": "相手のデッキを１枚破棄する。自分のデッキを１枚破棄する。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "opp"
+          },
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "a77fced6cb22f843",
+      "timing": "on_bonus",
+      "trigger": {
+        "timing": "on_bonus",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_a77fced6cb22f843",
+      "review_reason": "零选择：对方牌库1、自己牌库1；who 逐句核对"
     },
     "CH-2605#2": {
       "cid": "CH-2605",
@@ -68898,6 +70461,95 @@
       "timing": "on_bonus",
       "modifiers": [],
       "record_role": "single"
+    },
+    "CH-4865B#1": {
+      "cid": "CH-4865B",
+      "ability_index": 1,
+      "ability_name": "オーダーステップ",
+      "raw_text": "自分のデッキから１枚ドローする。自分のデッキを１枚破棄する。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "draw",
+            "n": 1
+          },
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          }
+        ]
+      },
+      "runtime_kind": "activation",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "使用型",
+      "modifiers": [],
+      "hash": "a74ea4c8f0648f90",
+      "timing": null,
+      "reviewed_by": "P7H_a74ea4c8f0648f90",
+      "review_reason": "零选择：抽1、弃自己牌库1；逐句与卡面一致"
+    },
+    "CH-5254#0": {
+      "cid": "CH-5254",
+      "ability_index": 0,
+      "ability_name": "ペナルティ",
+      "raw_text": "相手のデッキを５枚破棄する。自分のデッキを５枚破棄する。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "discard",
+            "n": 5,
+            "from": "deck",
+            "who": "opp"
+          },
+          {
+            "type": "discard",
+            "n": 5,
+            "from": "deck",
+            "who": "self"
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "7670a669f95dae62",
+      "timing": "on_penalty",
+      "trigger": {
+        "timing": "on_penalty",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_7670a669f95dae62",
+      "review_reason": "零选择：双方牌库各5；数量与 who 逐句核对"
     },
     "CH-3688#0": {
       "cid": "CH-3688",
@@ -70417,6 +72069,46 @@
       "modifiers": [],
       "record_role": "single"
     },
+    "CH-2667#1": {
+      "cid": "CH-2667",
+      "ability_index": 1,
+      "ability_name": "オーダーステップ",
+      "raw_text": "自分のデッキから１枚ドローする。自分のデッキを１枚破棄する。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "draw",
+            "n": 1
+          },
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          }
+        ]
+      },
+      "runtime_kind": "activation",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "使用型",
+      "modifiers": [],
+      "hash": "a74ea4c8f0648f90",
+      "timing": null,
+      "reviewed_by": "P7H_a74ea4c8f0648f90",
+      "review_reason": "零选择：抽1、弃自己牌库1；逐句与卡面一致"
+    },
     "CH-5608#0": {
       "cid": "CH-5608",
       "ability_index": 0,
@@ -71222,6 +72914,55 @@
       "modifiers": [],
       "record_role": "single"
     },
+    "CH-3769#0": {
+      "cid": "CH-3769",
+      "ability_index": 0,
+      "ability_name": "デッキ・ボーナス",
+      "raw_text": "相手のデッキを１枚破棄する。自分のデッキを１枚破棄する。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "opp"
+          },
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "a77fced6cb22f843",
+      "timing": "on_bonus",
+      "trigger": {
+        "timing": "on_bonus",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_a77fced6cb22f843",
+      "review_reason": "零选择：对方牌库1、自己牌库1；who 逐句核对"
+    },
     "CH-3626D#0": {
       "cid": "CH-3626D",
       "ability_index": 0,
@@ -71354,6 +73095,55 @@
       "timing": "on_penalty",
       "modifiers": [],
       "record_role": "single"
+    },
+    "CH-4876#0": {
+      "cid": "CH-4876",
+      "ability_index": 0,
+      "ability_name": "ボーナス",
+      "raw_text": "相手のデッキを２枚破棄する。自分のデッキを１枚破棄する。",
+      "status": "verified",
+      "cost": {
+        "source": "abilities_php",
+        "override": null
+      },
+      "auto_resolvable": true,
+      "unresolvable_reason": "non_auto_op",
+      "source": "ast_php",
+      "ast": {
+        "type": "seq",
+        "steps": [
+          {
+            "type": "discard",
+            "n": 2,
+            "from": "deck",
+            "who": "opp"
+          },
+          {
+            "type": "discard",
+            "n": 1,
+            "from": "deck",
+            "who": "self"
+          }
+        ]
+      },
+      "runtime_kind": "trigger",
+      "process": "instant",
+      "record_role": "single",
+      "card_type": "CH",
+      "era": "old",
+      "src_type": "常時型",
+      "modifiers": [],
+      "hash": "09278a66da240337",
+      "timing": "on_bonus",
+      "trigger": {
+        "timing": "on_bonus",
+        "condition": {
+          "type": "none",
+          "params": {}
+        }
+      },
+      "reviewed_by": "P7H_09278a66da240337",
+      "review_reason": "零选择：对方牌库2、自己牌库1"
     },
     "CH-4401#0": {
       "cid": "CH-4401",

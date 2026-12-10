@@ -260,6 +260,120 @@
       "decision": "manual",
       "sample": "コンバージョン:クッキー第二形態]\n[ステップ:[0]]\n[デッキ・ボーナス\n相手のデッキを１枚破棄する。",
       "reason": "同上"
+    },
+    "P7H_6c67adabc7edd317": {
+      "hash": "6c67adabc7edd317",
+      "decision": "verified",
+      "sample": "自分のデッキを１枚破棄する。自分のデッキから１枚ドローする。",
+      "expect": [
+        {
+          "op": "discard",
+          "n": 1,
+          "from": "deck",
+          "who": "self"
+        },
+        {
+          "op": "draw",
+          "n": 1
+        }
+      ],
+      "reason": "零选择：弃自己牌库1、抽1；逐句与卡面一致"
+    },
+    "P7H_a74ea4c8f0648f90": {
+      "hash": "a74ea4c8f0648f90",
+      "decision": "verified",
+      "sample": "自分のデッキから１枚ドローする。自分のデッキを１枚破棄する。",
+      "expect": [
+        {
+          "op": "draw",
+          "n": 1
+        },
+        {
+          "op": "discard",
+          "n": 1,
+          "from": "deck",
+          "who": "self"
+        }
+      ],
+      "reason": "零选择：抽1、弃自己牌库1；逐句与卡面一致"
+    },
+    "P7H_a77fced6cb22f843": {
+      "hash": "a77fced6cb22f843",
+      "decision": "verified",
+      "sample": "相手のデッキを１枚破棄する。自分のデッキを１枚破棄する。",
+      "expect": [
+        {
+          "op": "discard",
+          "n": 1,
+          "from": "deck",
+          "who": "opp"
+        },
+        {
+          "op": "discard",
+          "n": 1,
+          "from": "deck",
+          "who": "self"
+        }
+      ],
+      "reason": "零选择：对方牌库1、自己牌库1；who 逐句核对"
+    },
+    "P7H_604e997cdc5ffd20": {
+      "hash": "604e997cdc5ffd20",
+      "decision": "verified",
+      "sample": "自分のデッキを1枚破棄する。自分のデッキから１枚ドローする。",
+      "expect": [
+        {
+          "op": "discard",
+          "n": 1,
+          "from": "deck",
+          "who": "self"
+        },
+        {
+          "op": "draw",
+          "n": 1
+        }
+      ],
+      "reason": "同 6c67…（半角数字写法）"
+    },
+    "P7H_09278a66da240337": {
+      "hash": "09278a66da240337",
+      "decision": "verified",
+      "sample": "相手のデッキを２枚破棄する。自分のデッキを１枚破棄する。",
+      "expect": [
+        {
+          "op": "discard",
+          "n": 2,
+          "from": "deck",
+          "who": "opp"
+        },
+        {
+          "op": "discard",
+          "n": 1,
+          "from": "deck",
+          "who": "self"
+        }
+      ],
+      "reason": "零选择：对方牌库2、自己牌库1"
+    },
+    "P7H_7670a669f95dae62": {
+      "hash": "7670a669f95dae62",
+      "decision": "verified",
+      "sample": "相手のデッキを５枚破棄する。自分のデッキを５枚破棄する。",
+      "expect": [
+        {
+          "op": "discard",
+          "n": 5,
+          "from": "deck",
+          "who": "opp"
+        },
+        {
+          "op": "discard",
+          "n": 5,
+          "from": "deck",
+          "who": "self"
+        }
+      ],
+      "reason": "零选择：双方牌库各5；数量与 who 逐句核对"
     }
   }
 }

@@ -97,13 +97,14 @@
 | P4 | T2-1 分层抽样样本 | 主控（E 域，即时调试） | ✅ | 新增 `tools/sample_annotation_review.js`（确定性等距抽样，只读），产出 `data/annotation_review_sample.json`：13 组 / 90 条去重样本（三桶各 3/20/20 + EV/IT/AR + 6 关键词 + manual_only 全量）。`サイドアタック`/`空想具現化` 落盘中为 0 → 如实记 0 并提示回 unclassified 源补查，不造样本。隔离验收 38/38（即时调试抓到 2 处**验收脚本口径**误报：跨组重复≠错、小池全量≠不足）。commit 见下 |
 | P5 | T2-2 复核落表（首轮） | 主控/审核 | ⛔→✅ | 首轮审核代理复核 90 条三桶准确率 77.8%＜95%，抓出 3 处系统性缺陷；主控全量修复后重跑，见 P5b |
 | P5b | T2-2 回 T0 修映射规则 + T1 重跑 | 主控（不走 Gemini） | ✅ | 修 `tools/annotate_effects.js` 4 处：① `src_type` 真源改 ability_name（新增 `NAME_TO_SRCTYPE` 30+ 能力名映射 + raw_text 方括号名兜底）；② timing 优先级反转（`inferTriggerTiming` 细分先生效，ast 写死 `activated` 仅兜底），补 OCR 变体 `ボ-ナス`/`タックストラッシュ`；③ `backfillMeta` 从「补空」改「刷新元数据」（否则 1626 条 preserved 错误元数据不更新）+ タックス强制 auto=false（含计数口径）；④ 复合脏记录诱発关键词优先于使用型（CH-0303/1936/2672）。全量重跑：三桶 activation 32 / trigger 1594、**tax auto 残留 0**、timing 分布 on_penalty 504/on_bonus 1083/on_tax 7。回归 **1626/1626** 人工结论（status/hash/effects）不变；隔离验收 30/30；docs **24/24** · engine **57/57** · node --check ✅。重生成 90 条样本后审核代理复核：三桶准确率 **95.4%**（83/87）达标，timing 细分 0 错、tax auto 0 错 → **放行 T3** |
-| P6 | T3-1 Go/No-Go | Master + 主控 | 🟡 | **T3 实测报告已出**（`docs/39 §8`，P7g 后口径）：N=3（draw/discard/trash，均已在 effects.php）、未知率 82.74%、三桶 6156/5490/473。**待 Master 签字**；另附「T4-1 无新增可扩类别」的裁项 |
+| P6 | T3-1 Go/No-Go | Master + 主控 | 🟡 | **T3 实测报告已出**（`docs/39 §8`，P7h 后口径）：N=3（draw/discard/trash，均已在 effects.php）、未知率 82.74%、覆盖率 **13.63%**、三桶 6156/5490/473。**待 Master 签字**；另附「T4-1 无新增可扩类别」的裁项 |
 | P6b | 剩余 5% 逐条追查 + 覆盖缺口实测 | 主控（不走 Gemini） | ✅ | 审核代理点名的 4 条复合脏记录（CH-0303/1936/1936A/2672）已全归 trigger，但 `src_type` 仍为首关键词「使用型」→ 与桶自相矛盾，已修（src_type 跟随桶改「常時型」）。实测还发现**比 5% 大得多的缺口**：见下节 |
 | **P7c** | **T2-2 返工：IT/AR 按文本拆 + timing 邻近配对 + 抽样口径修正** | 主控（不走 Gemini） | ✅ | 审核代理终轮 94.3% 未过闸门，14 条桶错 **100% 落在 IT/AR 动作记录**。本包三处改动：① IT/AR 双记录由「硬编码 action=activation / effect=continuous」改为**按句拆**（动作段=声明形子句→activation，效果段→自身分桶）；② timing 判定改「动词邻近配对」（不再枚举动词活用形），泛化 `triggered` 214→**37（0.67%）**；③ **抽样工具的展示口径修正**（此前给所有记录填「整条原文」，导致审核代理拿动作记录去比整条文本 → 14 条**假错**）。落盘 1626 条**零漂移**；闸门 engine 57/57 · ui_flow 164/164 · e2e 316/316 · ast 485/485 · docs **25/25** · store 37/37+19/19 · `node --check` 23 js。详见下节 |
 | **P7d** | **口径审计修正：动作段排除「从句内任何 とき/時」** | 主控（不走 Gemini） | ✅ | T3 审计发现 82 条动作记录里 **8 条是触发后果句**（「…されたとき、…装備する。」：动作动词在句尾、触发标记在句首，旧判据两头都没命中）。按 `docs/39 §2.1` 契约收紧为「句内含任何 とき/時 即非声明形」→ 归效果段；`docs_claims_check` 契约锁同步收紧。重算：记录 12126→**12119**、动作 82→**75**、双记录卡 82→**75**、三桶 5877/5505/744→**5869/5509/741**、样本 360→**354**。落盘 1626 零漂移。详见 `docs/39 §8` |
 | **P7e** | **未落盘 continuous 自审：`ブースト` 迁回 activation** | 主控（不走 Gemini） | ✅ | 未落盘 continuous 抽样 20 条里 10 条是 `ブースト`（「条件を満たした場合、[花][花]を支払う」= コスト型追加支払い），应归 `activation`。`NAME_TO_SRCTYPE` 新增 `'ブースト': 'コスト型'`。重算：**345/345 条 `ブースト` 全 activation**；三桶 5869/5509/741 → **6207/5509/403**；落盘 1626 条非元数据字段**零漂移**；样本仍 27 组 / 354 条。全量闸门 200.4s 全绿。详见下节 |
 | **P7f** | **起动信号补全：`使う` + `できない` 从句按句判定** | 主控（不走 Gemini） | ✅ | P7e 后自审再抓 42 条：`使う/用いる` 2 条 +「一次性动作 + `できない` 限制」38 条 + `trigger→activation` 1 条。修 `hasUseSignal*` 与 `hasOneShotOp`（按句跳过限制从句），并补 `DECLARE_SIGNAL` 的句尾形防回归。结果 **39 条 continuous→activation**、**1 条 trigger→activation**、**0 条 activation→continuous**；三桶 **6247/5508/364**；落盘 1626 零漂移；样本 27 组 / 353 条。全量闸门 202.9s 全绿 |
 | **P7g** | **IT/AR 纯授予效果段 = continuous + 半角中点归一** | 主控（不走 Gemini） | ✅ | 复核实测 493 条 IT/AR 效果记录里约 120 条「授予」被判 activation（授予内容含一次性动词）。修：① `isPureGrantEffect()`——句首授予、前面无一次性动作/时点、非自失型 → `continuous`（混合/自失保持原判）；② 名称 `･`/`·` → `・` 归一（修 `タックス･トラッシュ`）；③ `ONE_SHOT_VERBS` 补 `装備する` / `ドロ[-－]する`（修 11+1 条反向错误）。三桶 6247/5508/364 → **6156/5490/473**；落盘 1626 零漂移；样本 353 → **352**。主控独立判据复判 + 逐条仲裁：**0 条明确错误 / 5 条边界 → 98.6%~100%**（非独立审核代理） |
+| **P7h** | **T7-5 首包：零选择 `seq` 链验证（6 种文本 / 39 条）** | 主控（不走 Gemini） | ✅ | 严格逐句核对后只取「`ast=seq` + 每步 draw/discard + 无选择词/无 trigger 包装」的 6 种文本。补 `astEffectOps()`：`seq` 没有 `effects` 字段，原审核比对只能比空串 → 从 `ast.steps` 摊平后再比。落盘 1626→**1665**，自动可执行 1602→**1641（+39）**，覆盖率 **13.30%→13.63%**，`review_mismatch=0`。剩余 90 条含 trigger 包装/条件句、31 条 `ast=none`，需代码。 |
 | P7 | T4-1 AST + effects 扩充 | Gemini | ⬜ | 待发包。**T3 报告显示可执行类别只有 3 类且已实现 → T4-1 暂无「扩类」材料**；先等 Master 对 T4 范围（T4-2/T4-3 先行、T4-1 暂缓）的裁决。T4 前置审计与替代专项 **T7 解析覆盖率** 的拆分见 `docs/41` |
 | P8 | T4-2 trigger 白名单镜像 | Gemini | ⬜ | 待发包 |
 | P9 | T4-3 activation EV/IT/AR | Gemini | ⬜ | 待发包（**依赖 P7c 的新 IT/AR 契约**） |
@@ -292,6 +293,27 @@ e2e 316/316 · ast 485/485 · docs_claims 25/25 · store_json 37/37 · store_par
 按最坏口径计 → **98.6% ~ 100%**。仍建议审核代理复审确认。
 
 **闸门**：`collab verify --full` 见提交（docs_claims 新增「纯授予恒为 continuous」契约锁，25 → 26 条）。
+
+### P7h：零选择 `seq` 链验证批（T7-5 首包，2026-12-11）
+
+按 `docs/42` 的裁决做「不需要新代码」的验证。严格逐句核对后，只有 **6 种文本 / 39 条记录**
+同时满足「`ast=seq` + 每步 draw/discard + 无选择词 / 无 trigger 包装」：
+
+| 文本 | 步 | 记录 |
+|---|---|---:|
+| 弃自己牌库1 + 抽1 | discard(self) → draw | 15 |
+| 抽1 + 弃自己牌库1 | draw → discard(self) | 14 |
+| 弃对方1 + 弃自己1 | discard(opp) → discard(self) | 4 |
+| 抽1 + 弃自己1（半角） | draw → discard(self) | 2 |
+| 弃对方2 + 弃自己1 | discard(opp,2) → discard(self,1) | 2 |
+| 弃对方5 + 弃自己5 | discard(opp,5) → discard(self,5) | 2 |
+
+**机制补丁**：`seq` 记录没有 `effects` 字段，原审核比对只能比空串 → 新增 `astEffectOps()`，
+把 `ast.steps`（仅 draw/discard/trash/rest/wakeup）摊平后参与 `effectsKey` 比对；
+含 trigger/choice 的步骤返回空 → 只能写 manual，不能 verified。
+
+**结果**：落盘 1626→**1665**、自动可执行 1602→**1641（+39）**、覆盖率 **13.30%→13.63%**、
+`review_mismatch=0`。剩余 90 条含 trigger 包装/条件句，31 条 `ast=none` —— 需解析/执行层代码。
 
 ### 契约变更（需 Master 知悉）
 

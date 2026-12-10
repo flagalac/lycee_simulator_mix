@@ -363,9 +363,20 @@ for (const cid of ['CH-0004', 'EV-0292', 'CH-2199']) {
     if (ann) {
       const AUTO_OPS = new Set(['draw', 'discard', 'rest', 'wakeup', 'trash']);
       const entries = Object.values(ann.annotations || {});
-      const badOp = entries.filter(e => e.auto_resolvable
-        && (!Array.isArray(e.effects) || !e.effects.length
-            || !e.effects.every(x => AUTO_OPS.has(String(x.op)))));
+      // P7h：seq / 单步 AST 记录没有 effects 字段（效果在 ast.steps 里），
+      // 只看 effects 会把它们误判成「没有可执行 op」。这里与 annotate_effects.astEffectOps 同口径摊平。
+      const opsOf = (e) => {
+        if (Array.isArray(e.effects) && e.effects.length) return e.effects.map((x) => String(x.op));
+        const a = (e.ast && typeof e.ast === 'object') ? e.ast : {};
+        if (a.type === 'seq' && Array.isArray(a.steps)) return a.steps.map((s) => String((s || {}).type));
+        if (['draw', 'discard', 'rest', 'wakeup', 'trash'].includes(String(a.type))) return [String(a.type)];
+        return null;
+      };
+      const badOp = entries.filter(e => {
+        if (!e.auto_resolvable) return false;
+        const ops = opsOf(e);
+        return !ops || !ops.length || !ops.every((op) => AUTO_OPS.has(op));
+      });
       eq('标注里 auto_resolvable 的条目 op 全部是引擎可执行的动作', badOp.length, 0);
       const badUnparsed = entries.filter(e => e.auto_resolvable
         && e.ast && Array.isArray(e.ast.unparsed) && e.ast.unparsed.length);

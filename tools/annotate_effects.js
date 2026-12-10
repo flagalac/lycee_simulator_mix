@@ -69,6 +69,34 @@ function effectsKey(list) {
   ).join('|');
 }
 
+/* P7h：`seq` / 单步 AST 记录没有 `effects` 字段（效果在 ast.steps 里）。
+   审核比对若只读 `effects`，seq 的 expect 会恒等于空串 → 「验证」变成无校验信任。
+   这里把 AST 的步骤摊平成与 effects 同形的 op 列表，供 effectsKey 比对。
+   ⚠️ 只摊平 draw/discard/trash/rest/wakeup；含 trigger/choice 等复杂节点时返回空
+   （空 = 不比对 → 审核表应写 manual，不许 verified）。 */
+function astEffectOps(res) {
+  const eff = Array.isArray(res.effects) ? res.effects : [];
+  if (eff.length) return eff;
+  const ast = (res.ast && typeof res.ast === 'object') ? res.ast : {};
+  const flat = (st) => {
+    if (!st || typeof st !== 'object') return null;
+    const t = String(st.type ?? '');
+    if (!['draw', 'discard', 'trash', 'rest', 'wakeup'].includes(t)) return null;
+    return { op: t, n: st.n ?? null, from: st.from ?? null, who: st.who ?? null };
+  };
+  if (ast.type === 'seq' && Array.isArray(ast.steps)) {
+    const out = [];
+    for (const st of ast.steps) {
+      const one = flat(st);
+      if (one === null) return [];
+      out.push(one);
+    }
+    return out;
+  }
+  const one = flat(ast);
+  return one ? [one] : [];
+}
+
 // 1. 通过 PHP 直接调用生产环境的 lycee_card_abilities($cid)，保证拆分边界零偏差
 function extractAbilitiesFromPhp() {
   const phpCode = `
@@ -1133,7 +1161,8 @@ function main() {
         }
         if (rule.decision === 'verified') {
           const want = effectsKey(rule.expect);
-          const got = effectsKey(res.effects);
+          // P7h：seq/单步 AST 没有 effects 字段，从 ast 摊平后再比对（见 astEffectOps）。
+          const got = effectsKey(astEffectOps(res));
           if (want === got) {
             res.status = 'verified';
             res.auto_resolvable = true;

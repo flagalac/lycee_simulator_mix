@@ -70,3 +70,25 @@
 
 - 验证批次必须给出：抽样条数 / 不一致条数 / 落盘 `verified` 增量 / `--stats` 覆盖率变化。
 - 任何一条 `who/n/from` 与卡面不符 → 整批回退，不局部放行。
+
+---
+
+## 6. T7-5 首包执行结果（2026-12-11）
+
+严格逐句核对（`ast=seq` + 每步 draw/discard + 无选择词/无 trigger 包装）后，
+只有 **6 种文本 / 39 条记录**通过，已写入 `data/ability_annotations_review.json`（`P7H_*`）。
+
+| 指标 | 前 | 后 |
+|---|---:|---:|
+| 落盘 | 1626 | **1665** |
+| 自动可执行 | 1602 | **1641（+39）** |
+| 覆盖率 | 13.30% | **13.63%** |
+| `review_mismatch` | 0 | **0** |
+
+**机制补丁**：`seq` 记录没有 `effects` 字段，审核表原来只能拿空串比对（= 无校验信任）。
+新增 `astEffectOps()` 从 `ast.steps` 摊平 draw/discard/trash/rest/wakeup 后再比对；
+含 trigger/choice 的步骤返回空，审核表只能写 `manual`。
+
+**天花板（需 Master 裁决）**：104 条候选中 90 条是 `trigger` 且 AST 含 trigger 包装/条件句
+（如「そのうち男性キャラが含まれている場合」），31 条 `ast=none`。
+继续提升不是验证问题，而是**解析条件/trigger 步骤**或**扩 trigger 执行语义**的代码问题。
