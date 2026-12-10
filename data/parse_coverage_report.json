@@ -5,17 +5,18 @@
   "$note": "粗聚：条数是文本命中，不是可执行量；嵌套能力句与多族同句都会重复计数，需 T7-2 人工裁决。",
   "totals": {
     "unparsed_records": 10027,
+    "unparsed_unique_keys": 10027,
     "unparsed_unique_texts": 6732,
     "sentences": 28442,
     "matched_sentences": 14074,
-    "records_with_family": 8428,
-    "records_without_family": 1599
+    "records_with_family": 8499,
+    "records_without_family": 1528
   },
   "families": [
     {
       "key": "discard_deck",
       "label": "牌库破弃",
-      "records": 2338,
+      "records": 2354,
       "unique_texts": 1134,
       "sentences": 2606,
       "choice_sentences": 1650,
@@ -31,7 +32,7 @@
     {
       "key": "gain_ability",
       "label": "获得能力",
-      "records": 1713,
+      "records": 1752,
       "unique_texts": 352,
       "sentences": 1849,
       "choice_sentences": 430,
@@ -47,7 +48,7 @@
     {
       "key": "modify_stat",
       "label": "能力值修正",
-      "records": 1200,
+      "records": 1205,
       "unique_texts": 771,
       "sentences": 1286,
       "choice_sentences": 641,
@@ -63,7 +64,7 @@
     {
       "key": "exile",
       "label": "除外",
-      "records": 1079,
+      "records": 1089,
       "unique_texts": 503,
       "sentences": 1173,
       "choice_sentences": 582,
@@ -77,9 +78,25 @@
       ]
     },
     {
+      "key": "trash_other",
+      "label": "他人破弃",
+      "records": 1025,
+      "unique_texts": 532,
+      "sentences": 1116,
+      "choice_sentences": 644,
+      "timing_sentences": 386,
+      "opponent_sentences": 262,
+      "negate_sentences": 2,
+      "examples": [
+        "取り除いたとき、このキャラを破棄する",
+        "相手キャラの元の基本能力・特殊能力によって、味方キャラが場を離れたとき、相手キャラ１体を破棄する",
+        "相手ターン終了時、このキャラを破棄する"
+      ]
+    },
+    {
       "key": "deck_bottom",
       "label": "置牌库底",
-      "records": 1016,
+      "records": 1019,
       "unique_texts": 528,
       "sentences": 1060,
       "choice_sentences": 605,
@@ -95,7 +112,7 @@
     {
       "key": "draw",
       "label": "抽牌",
-      "records": 1010,
+      "records": 1018,
       "unique_texts": 364,
       "sentences": 1075,
       "choice_sentences": 907,
@@ -109,25 +126,9 @@
       ]
     },
     {
-      "key": "trash_other",
-      "label": "他人破弃",
-      "records": 1007,
-      "unique_texts": 532,
-      "sentences": 1116,
-      "choice_sentences": 644,
-      "timing_sentences": 386,
-      "opponent_sentences": 262,
-      "negate_sentences": 2,
-      "examples": [
-        "取り除いたとき、このキャラを破棄する",
-        "相手キャラの元の基本能力・特殊能力によって、味方キャラが場を離れたとき、相手キャラ１体を破棄する",
-        "相手ターン終了時、このキャラを破棄する"
-      ]
-    },
-    {
       "key": "rest_other",
       "label": "他人横置",
-      "records": 789,
+      "records": 792,
       "unique_texts": 425,
       "sentences": 828,
       "choice_sentences": 609,
@@ -143,7 +144,7 @@
     {
       "key": "wake_other",
       "label": "他人唤醒",
-      "records": 670,
+      "records": 671,
       "unique_texts": 324,
       "sentences": 678,
       "choice_sentences": 319,
@@ -175,7 +176,7 @@
     {
       "key": "cost",
       "label": "支付代价",
-      "records": 433,
+      "records": 442,
       "unique_texts": 171,
       "sentences": 442,
       "choice_sentences": 48,
@@ -191,7 +192,7 @@
     {
       "key": "move",
       "label": "移动",
-      "records": 385,
+      "records": 389,
       "unique_texts": 218,
       "sentences": 403,
       "choice_sentences": 181,
@@ -207,7 +208,7 @@
     {
       "key": "discard_hand",
       "label": "手牌破弃",
-      "records": 351,
+      "records": 354,
       "unique_texts": 141,
       "sentences": 368,
       "choice_sentences": 322,
@@ -239,7 +240,7 @@
     {
       "key": "wake_self",
       "label": "自身唤醒",
-      "records": 313,
+      "records": 314,
       "unique_texts": 104,
       "sentences": 314,
       "choice_sentences": 21,
@@ -250,6 +251,22 @@
         "行動済み状態のこのキャラを未行動状態にする",
         "相手ターン開始時、行動済み状態のこのキャラを未行動状態にする",
         "移動したとき、このキャラを未行動状態にする"
+      ]
+    },
+    {
+      "key": "equip",
+      "label": "装备",
+      "records": 212,
+      "unique_texts": 114,
+      "sentences": 219,
+      "choice_sentences": 118,
+      "timing_sentences": 31,
+      "opponent_sentences": 38,
+      "negate_sentences": 0,
+      "examples": [
+        "女性キャラの装備している、使用代償がコスト１点以下のアイテム１枚を、使用代償を支払わず、キャラ１体に装備する",
+        "キャラ１体が装備しているアイテム１枚を、別のキャラに使用代償を支払わずに装備する",
+        "自分のゴミ箱の「松永納豆」１枚を使用代償を支払いキャラ１体に装備する"
       ]
     },
     {
@@ -271,7 +288,7 @@
     {
       "key": "trash_self",
       "label": "自身破弃",
-      "records": 183,
+      "records": 193,
       "unique_texts": 69,
       "sentences": 198,
       "choice_sentences": 5,
@@ -285,41 +302,9 @@
       ]
     },
     {
-      "key": "equip",
-      "label": "装备",
-      "records": 167,
-      "unique_texts": 114,
-      "sentences": 219,
-      "choice_sentences": 118,
-      "timing_sentences": 31,
-      "opponent_sentences": 38,
-      "negate_sentences": 0,
-      "examples": [
-        "女性キャラの装備している、使用代償がコスト１点以下のアイテム１枚を、使用代償を支払わず、キャラ１体に装備する",
-        "キャラ１体が装備しているアイテム１枚を、別のキャラに使用代償を支払わずに装備する",
-        "自分のゴミ箱の「松永納豆」１枚を使用代償を支払いキャラ１体に装備する"
-      ]
-    },
-    {
-      "key": "rest_self",
-      "label": "自身横置",
-      "records": 123,
-      "unique_texts": 50,
-      "sentences": 125,
-      "choice_sentences": 34,
-      "timing_sentences": 74,
-      "opponent_sentences": 22,
-      "negate_sentences": 0,
-      "examples": [
-        "このキャラを行動済み状態にする",
-        "取り除いたとき、このキャラを行動済み状態にする",
-        "このキャラを行動済み状態にする"
-      ]
-    },
-    {
       "key": "damage",
       "label": "伤害",
-      "records": 120,
+      "records": 126,
       "unique_texts": 82,
       "sentences": 139,
       "choice_sentences": 70,
@@ -333,9 +318,25 @@
       ]
     },
     {
+      "key": "rest_self",
+      "label": "自身横置",
+      "records": 125,
+      "unique_texts": 50,
+      "sentences": 125,
+      "choice_sentences": 34,
+      "timing_sentences": 74,
+      "opponent_sentences": 22,
+      "negate_sentences": 0,
+      "examples": [
+        "このキャラを行動済み状態にする",
+        "取り除いたとき、このキャラを行動済み状態にする",
+        "このキャラを行動済み状態にする"
+      ]
+    },
+    {
       "key": "declare",
       "label": "宣言",
-      "records": 52,
+      "records": 61,
       "unique_texts": 31,
       "sentences": 61,
       "choice_sentences": 11,

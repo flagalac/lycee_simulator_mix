@@ -99,11 +99,15 @@ function main() {
   let matchedSentenceCount = 0;
   let recordsWithFamily = new Set();
   const unparsedTexts = new Set();
+  const unparsedKeys = new Set();
 
   for (const { item, rec } of unparsed) {
     const text = String(item.raw_text || '');
     unparsedTexts.add(text);
-    const recKey = `${item.cid}#${item.ability_index ?? 0}`;
+    // ⚠️ 键必须带 record_role：IT/AR 同一能力会拆成 action + effect 两条记录，
+    //    只用 cid#idx 会让 75 条双记录在计数里被吞掉（2026-12-10 复核实测）。
+    const recKey = `${item.cid}#${item.ability_index ?? 0}#${rec.record_role || 'single'}`;
+    unparsedKeys.add(recKey);
     for (const s of splitSentences(text)) {
       sentenceCount++;
       const hits = FAMILIES.filter((f) => f.re.test(s));
@@ -144,6 +148,7 @@ function main() {
 
   const totals = {
     unparsed_records: unparsed.length,
+    unparsed_unique_keys: unparsedKeys.size,
     unparsed_unique_texts: unparsedTexts.size,
     sentences: sentenceCount,
     matched_sentences: matchedSentenceCount,
@@ -166,7 +171,8 @@ function main() {
   }
 
   console.log('=== 未解析池效果家族粗聚（T7-1） ===');
-  console.log(`无 AST 记录 ${totals.unparsed_records}（唯一文本 ${totals.unparsed_unique_texts}）`
+  console.log(`无 AST 记录 ${totals.unparsed_records}（唯一键 ${totals.unparsed_unique_keys}`
+    + ` / 唯一文本 ${totals.unparsed_unique_texts}）`
     + ` · 子句 ${totals.sentences}，命中 ${totals.matched_sentences}`
     + ` · 命中至少一族的记录 ${totals.records_with_family}，未命中 ${totals.records_without_family}`);
   console.log('');
