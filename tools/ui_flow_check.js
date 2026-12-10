@@ -3428,6 +3428,140 @@ function tapOps(w) {
       '这些卡的真身在 chain.items 里挂着索引：旧菜单一旦把它们移进墓地或删掉幻影，'
       + 'chain 就会指向一张不存在的卡（结算时闪退式失败，且没有任何报错可查）');
 
+    /* ── HA-01 结束阶段手牌 >7：手牌区整块高亮 + 调整后消失 ──
+       服务端拦截已由 e2e AR-03/turnPass 钉住；这里只验「玩家看得见」与「写入口真的把牌弃掉」。
+       造状态：auto 房间、P1 抽 9 张、phaseNext 走到 end（P1 结束主阶段 → P2 结束窗口）。 */
+    {
+      const rmHA = await (await fetch(API + '?act=create', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ player: 'UI手牌高亮', name: 'QA-手牌高亮', pass: '', mode: 'auto' }),
+      })).json();
+      roomsCreated[rmHA.room] = true;
+      const jnHA = await (await fetch(API + '?act=join', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ player: 'UI手牌高亮2', room: rmHA.room, pass: '' }),
+      })).json();
+      const nHA = await boot({});
+      stubTableRect(nHA.w);
+      const wHA = nHA.w;
+      wHA.eval(`me = {seat:'1', token:'${rmHA.token}', room:'${rmHA.room}', pass:''}; $("#lobby").hidden=true; $("#tableScreen").hidden=false; startPolling();`);
+      await sleep(1100);
+      await wHA.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0001', 'CH-0002', 'CH-0003', 'CH-0004', 'CH-0005', 'CH-0006', 'CH-0007', 'CH-0008', 'CH-0009'] });
+      await wHA.LyceeApp.op({ op: 'draw', n: 9 });
+      await sleep(260);
+      await wHA.LyceeApp.op({ op: 'phaseNext' });    // start → main
+      await wHA.LyceeApp.op({ op: 'phaseNext' });    // main(P1) → NTP 主阶段窗口
+      await (await fetch(API + '?act=op', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ room: rmHA.room, pass: '', token: jnHA.token, ops: [{ op: 'phaseNext' }] }),
+      })).json();                                    // NTP 结束 → end
+      await sleep(1400);
+      const stHA0 = wHA.LyceeApp.getState() || {};
+      const phaseHA = (stHA0.turn || {}).phase || null;
+      const handNHA = (((stHA0.zones || {})['1'] || {}).hand || []).length;
+      const zoneHA = wHA.document.querySelector('#table .zone[data-zone="hand"][data-seat="1"]');
+      const btnHA = wHA.document.querySelector('#btnHandAdjust');
+      const litHA = !!zoneHA && zoneHA.classList.contains('hand-over') && !!btnHA;
+      let adjustOK = false, afterN = -1;
+      if (btnHA) {
+        btnHA.dispatchEvent(new wHA.MouseEvent('click', { bubbles: true, cancelable: true, view: wHA }));
+        await sleep(220);
+        const picksHA = Array.from(wHA.document.querySelectorAll('#modalBox .peekcard')).slice(0, 2);
+        for (const p of picksHA) p.dispatchEvent(new wHA.MouseEvent('click', { bubbles: true, cancelable: true, view: wHA }));
+        const goHA = wHA.document.querySelector('#handAdjustGo');
+        if (goHA) goHA.dispatchEvent(new wHA.MouseEvent('click', { bubbles: true, cancelable: true, view: wHA }));
+        await sleep(1100);
+        const stHA1 = wHA.LyceeApp.getState() || {};
+        afterN = (((stHA1.zones || {})['1'] || {}).hand || []).length;
+        const zoneHA2 = wHA.document.querySelector('#table .zone[data-zone="hand"][data-seat="1"]');
+        adjustOK = afterN === 7 && !!zoneHA2 && !zoneHA2.classList.contains('hand-over');
+      }
+      chk('HA-01', '结束阶段手牌 >7：手牌区整块高亮 + 手牌调整按钮；按玩家自选弃到 7 张后高亮消失',
+        'auto 房间 P1 在 end 阶段、手牌 9 张：.zone[data-zone="hand"][data-seat="1"] 带 hand-over 且 #btnHandAdjust 在 DOM；'
+        + '点按钮选 2 张确认后，手牌变 7、hand-over 类被移除',
+        `phase=${JSON.stringify(phaseHA)} 手牌=${handNHA}；高亮+按钮=${litHA}；调整后手牌=${afterN} 高亮消失=${adjustOK}`,
+        phaseHA === 'end' && handNHA === 9 && litHA && adjustOK,
+        '结束阶段手牌超限是交棒的硬前置（服务端 AR-03 已钉住），但按钮只在角落时玩家看不到「为什么交不了棒」；'
+        + '高亮只是视觉提示，不替玩家选牌 —— 选牌仍在 #btnHandAdjust 的弹窗里（不猜原则）');
+      nHA.dom.window.close();
+    }
+
+    /* ── TC-01 能力 cost 含 [T]：auto 下必须弹角色选择并于同一请求带 tapIds ──
+       用 CH-1899 的 Repeat（cost=T+4 Sun）+ アグレッシブ 的 CH-0079 当付款人（登场即不受 jt 限制）。
+       先 manual 摆好两张（auto 下 move→field 会被要求走宣言），再 setMode auto 造链。 */
+    {
+      const rmT = await (await fetch(API + '?act=create', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ player: 'UI代偿T', name: 'QA-能力T代偿', pass: '' }),
+      })).json();
+      roomsCreated[rmT.room] = true;
+      const jnT = await (await fetch(API + '?act=join', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ player: 'UI代偿T2', room: rmT.room, pass: '' }),
+      })).json();
+      const nT = await boot({});
+      stubTableRect(nT.w);
+      const wT = nT.w, sentT = tapOps(wT);
+      wT.eval(`me = {seat:'1', token:'${rmT.token}', room:'${rmT.room}', pass:''}; $("#lobby").hidden=true; $("#tableScreen").hidden=false; startPolling();`);
+      await sleep(1100);
+      const opP2T = ops => fetch(API + '?act=op', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ room: rmT.room, pass: '', token: jnT.token, ops }),
+      }).then(r => r.json());
+      await wT.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-1899', 'CH-0079', 'CH-0001', 'CH-0002', 'CH-0003'] });
+      await wT.LyceeApp.op({ op: 'draw', n: 5 });
+      await opP2T([{ op: 'init', open: 0, cards: ['EV-9101', 'CH-0001'] }, { op: 'draw', n: 2 }]);
+      await sleep(300);
+      const stT0 = wT.LyceeApp.getState().zones['1'];
+      const mainT = (stT0.hand.find(c => c.c === 'CH-1899') || {}).i;
+      const payT = (stT0.hand.find(c => c.c === 'CH-0079') || {}).i;
+      await wT.LyceeApp.op({ op: 'move', ids: [mainT], zone: 'field', slot: 'H' });
+      await wT.LyceeApp.op({ op: 'move', ids: [payT], zone: 'field', slot: 'J' });
+      await wT.LyceeApp.op({ op: 'setMode', mode: 'auto' });
+      await sleep(260);
+      await wT.LyceeApp.op({ op: 'phaseNext' });   // start → main
+      await wT.LyceeApp.op({ op: 'phaseNext' });   // main(P1) → NTP 主阶段窗口（P2 可宣言）
+      await sleep(260);
+      const stT2 = await (await fetch(`${API}?act=state&room=${rmT.room}&pass=&token=${jnT.token}&rev=0`)).json();
+      const evT = ((stT2.zones || {})['2'] || {}).hand.find(c => c.c === 'EV-9101') || {};
+      await opP2T([{ op: 'declare', ids: [evT.i] }]);     // P2 开链 → 优先权回到 P1
+      await sleep(1600);                                   // 等轮询 + act=abilities 拉取
+      const btnAbT = wT.document.querySelector('#btnUseAbility');
+      let tapWire = null, chainN = 0, payR = null, pickCount = 0;
+      if (btnAbT) {
+        btnAbT.dispatchEvent(new wT.MouseEvent('click', { bubbles: true, cancelable: true, view: wT }));
+        await sleep(320);
+        const rep = Array.from(wT.document.querySelectorAll('#modalBox .mitem')).find(b => /Repeat/.test(String(b.textContent || '')));
+        if (rep) rep.dispatchEvent(new wT.MouseEvent('click', { bubbles: true, cancelable: true, view: wT }));
+        await sleep(260);
+        const picksT = Array.from(wT.document.querySelectorAll('#modalBox .peekcard'));
+        pickCount = picksT.length;
+        // ⚠️ 不能假设「只有 1 个候选」：ui_flow 的 move 注入 testNoTurnLimit 会连 jt 一起清掉，
+        // 所以 CH-1899 自己也会出现在候选里。选**付款人 CH-0079**，并断言 wire 带的是它的实例 id。
+        const pickPayT = picksT.find(p => p.dataset && p.dataset.cid === 'CH-0079') || null;
+        if (pickPayT) pickPayT.dispatchEvent(new wT.MouseEvent('click', { bubbles: true, cancelable: true, view: wT }));
+        const goT = wT.document.querySelector('#tapCostGo');
+        if (goT) goT.dispatchEvent(new wT.MouseEvent('click', { bubbles: true, cancelable: true, view: wT }));
+        await sleep(1200);
+        tapWire = sentT.filter(o => o.op === 'respond' && o.ability && Array.isArray(o.tapIds)).pop() || null;
+        const stT3 = wT.LyceeApp.getState() || {};
+        chainN = (((stT3.chain || {}).items) || []).length;
+        payR = (((stT3.zones || {})['1'] || {}).field || []).find(c => c.c === 'CH-0079') || {};
+      }
+      chk('TC-01', '能力 cost 含 [T]：auto 下点能力对应 → 弹「支付 [T]」选人 → wire 同一请求带 tapIds；服务端当场把付款角色转为已行动',
+        'CH-1899（Repeat，cost 含 T）在 H、CH-0079（アグレッシブ，未行动）在 J；P2 宣言 EV 开链后点「用能力对应」→ Repeat → '
+        + '弹窗列出可支付 [T] 的角色（含 CH-0079）→ 选中 CH-0079 确认后 wire 出现 '
+        + '{op:"respond", ability, tapIds:[CH-0079 实例]}；随后 chain.items 长度 2 且 CH-0079.r===1',
+        `#btnUseAbility=${!!btnAbT}；候选数=${pickCount}；wire=${JSON.stringify(tapWire && { tapIds: tapWire.tapIds, ability: tapWire.ability })}；`
+        + `chain items=${chainN}；CH-0079.r=${JSON.stringify(payR.r)}`,
+        !!tapWire && pickCount > 0 && tapWire.tapIds.length === 1 && Number(tapWire.tapIds[0]) === Number(payT)
+        && chainN === 2 && Number(payR.r) === 1,
+        '服务端在 auto 下要求 [T] 代偿当场指定 1 个角色（chainAtomicCostError）；以前前端不发 tapIds，'
+        + '这类能力在 auto 下必被拒且没有入口 —— 这是「界面只读不写」的缺口。'
+        + '候选条件与 paySplit 对齐（未行动 / 非刚登场 / 在格位），选谁仍由玩家决定，不替玩家自动挑人');
+      nT.dom.window.close();
+    }
+
     n2.dom.window.close();
     n3.dom.window.close();
     n5.dom.window.close();

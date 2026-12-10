@@ -5134,6 +5134,10 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     // 次数加算必须落在**预检通过之后**（规则 1143-1144：在主要素指定时加算）。
                     // 被拒的操作绝不能加算 —— 否则玩家点两次被拒的能力，第三次真用就成了「已超限」。
                     abilityMarkUsed($r, $seat, (int)$abil['i'], (int)$abil['n']);
+                    // 使用代偿里的 [T] 与属性费用在**对应成立的这一刻**支付（规则 0603/1164/1197）。
+                    // 与 declare 的能力支路同一口径；漏掉这一行，tapIds 会「预检通过、执行不扣」——
+                    // 前端看到「已支付」，场上角色却仍是未行动，等于白嫖一次 [T]。
+                    chainCommitAtomicCost($r, $seat, $op, $seqNext);
                     $r['chain']['items'][] = chainAbilityItem($seat, $seqNext, $hit);
                     $r['chain']['priority'] = chainSeat($seat);
                     // passes 重置：新的对应宣言出现 = 所有人都要重新表态一次（与有卡的对应同一口径）

@@ -1393,14 +1393,26 @@ function myFieldAbilities() {
   return out;
 }
 // 发一次能力对应。ids **不传**（服务端要求 ability 与 ids 二选一，同时给会被拒）。
-function chainRespondAbility(cardId, n) {
+// ability = 该能力条目（含 cost）；auto 房间且 cost 含 [T] 时，先让玩家选要支付 [T] 的角色。
+// manual 房间保持旧行为：不收集 tapIds，代偿交给玩家自己后续用 pay 处理。
+function chainRespondAbility(cardId, n, ability) {
   if (!autoResolveOn()) return;
   if (!isSeatPlayer()) return toast('观战者不能操作');
   if (!S || !S.chain) return toast('当前没有进行中的连锁');
-  return op({ op: 'respond', ability: { i: Number(cardId), n: Number(n) } }).then(j => {
-    if (!j) return;   // 被拒：secret.warn 的 msg 已由 op() 原样 toast，这里不另编中文
-    toast('已用这条能力对应（卡留在场上，等待对方应对）', 2600);
-  });
+  const cost = (ability && Array.isArray(ability.cost)) ? ability.cost : [];
+  const nm = (ability && ability.name) ? ability.name : '能力';
+  const send = tapId => {
+    const body = { op: 'respond', ability: { i: Number(cardId), n: Number(n) } };
+    if (tapId) body.tapIds = [tapId];
+    return op(body).then(j => {
+      if (!j) return;   // 被拒：secret.warn 的 msg 已由 op() 原样 toast，这里不另编中文
+      toast('已用这条能力对应（卡留在场上，等待对方应对）', 2600);
+    });
+  };
+  if (roomModeAuto() && cost.indexOf('T') >= 0) {
+    return pickTapCost(nm).then(picked => (picked ? send(picked) : null));
+  }
+  return send(null);
 }
 // 能力选择浮层：**复用现有 modal()**，不造第二套浮层（AGENTS §5 第 2 条的同一纪律）。
 // 一条能力都没有时返回 false（调用方据此不弹），有则弹并返回 true。
@@ -1435,7 +1447,7 @@ function chainRespondAbilityMenu() {
           x.style.opacity = '0.55';
           x.style.cursor = 'not-allowed';
         } else {
-          x.onclick = () => { closeModal(); chainRespondAbility(g.card.i, one.n); };
+          x.onclick = () => { closeModal(); chainRespondAbility(g.card.i, one.n, one.a); };
         }
         wrap.appendChild(x);
       }
@@ -1493,6 +1505,61 @@ function chainPayCost(seq) {
  * 也不要自己再补 declAdd（服务端已经写好了）。
  * ⚠️ 这里**不替服务端判时机**（不提「不是我的宣言时机」这类前置）：前端只发意图，
  *    拒绝口径与文案全在服务端的 secret.warn 里，两处各判一次迟早分叉。 */
+/* ── 使用代偿 [T] 的角色选择（规则 0603 / 1164 / 1282-1296，2026-12-11）────────
+   能力条目的 cost 里含 'T' 时，auto 房间要求**宣言/对应时当场指定 1 个未行动的己方场上角色**
+   （服务端 chainAtomicCostError 的口径）。以前前端不发 tapIds → 这类能力在 auto 下必被拒，
+   玩家只会看到「请指定 1 个……」却没有任何可选入口。这里补上唯一的合法入口。
+   候选条件与服务端 paySplit 对齐：己方 field、layer=char、r!==1、有正式格位、非刚登场（jt）。
+   属性/费用匹配仍由服务端判，前端只收集「哪一张」，绝不自己算能不能付。 */
+function pickTapCost(abilityName) {
+  return new Promise(resolve => {
+    if (!(S && S.zones)) return resolve(null);
+    const zs = S.zones[mySeat()] || {};
+    const field = (Array.isArray(zs.field) ? zs.field : []).filter(c => {
+      if (!c || !c.c) return false;
+      const lay = c.layer || layerOf(c.c);
+      if (lay !== 'char') return false;
+      if (Number(c.r) === 1) return false;                       // 已行动：付不出 [T]
+      if (c.jt) return false;                                    // 刚登场：本回合不能付 [T]
+      if (!['G', 'H', 'I', 'J', 'K', 'L'].includes(String(c.slot || ''))) return false;
+      return true;
+    });
+    if (!field.length) {
+      toast('没有可支付 [T] 的角色（需要未行动、非刚登场、在格位上的己方角色）');
+      return resolve(null);
+    }
+    let settled = false;
+    const finish = v => { if (settled) return; settled = true; modalCancelHook = null; resolve(v); };
+    modal(`<h3>支付 [T] · ${esc(abilityName || '能力')}</h3>
+      <div class="hint">这条能力的使用代偿要支付 [T]：请选 1 个未行动、非刚登场的己方场上角色。选中的角色会当场转为「已行动」。</div>
+      <div class="rowwrap" style="max-height:44vh;overflow:auto"></div>
+      <div class="row"><button class="primary" id="tapCostGo">确认支付</button><button id="tapCostCancel">取消</button></div>`, b => {
+      const wrap = b.querySelector('.rowwrap');
+      let picked = 0;
+      for (const c of field) {
+        const dd = document.createElement('div');
+        dd.className = 'peekcard'; dd.style.cursor = 'pointer';
+        dd.dataset.i = String(c.i); dd.dataset.cid = String(c.c || '');
+        // 卡名来自对局状态 -> 一律 esc()（SEC-1）
+        dd.innerHTML = `<img src="${c.c ? img(c.c) : back}" onerror="this.src='${back}'"><div>${esc(cname(c.c))}</div>`;
+        dd.onclick = () => {
+          picked = c.i;
+          for (const el of wrap.children) el.style.outline = '';
+          dd.style.outline = '2px solid var(--acc)';
+        };
+        wrap.appendChild(dd);
+      }
+      b.querySelector('#tapCostCancel').onclick = () => { finish(null); closeModal(); };
+      b.querySelector('#tapCostGo').onclick = () => {
+        if (!picked) return toast('请先选 1 个要支付 [T] 的角色');
+        finish(picked);
+        closeModal();
+      };
+      modalCancelHook = () => finish(null);
+    });
+  });
+}
+
 /* ── 费用卡的「宣言时一次选齐」（规则 0603 / 1197，2026-12-10）────────────
    规则 0603 的宣言手顺里，使用代偿是在**宣言成立前**支付的；1197 说费用卡在宣言处理时就已经
    进墓地。所以前端必须在发 declare 的同一次请求里带上 costIds（手牌实例 id 数组），
@@ -1958,7 +2025,15 @@ function renderHand(t, p, cards) {
     d.appendChild(im);
     if (c.m && typeof c.m === 'object') addMarkerBadges(d, left, top, c.m, CW);
   });
-  if (mine && roomModeAuto() && S && S.turn && S.turn.tp === mySeat() && S.turn.phase === 'end' && cards.length > 7) {
+  const needsAdjust = mine && roomModeAuto() && S && S.turn && S.turn.tp === mySeat()
+    && S.turn.phase === 'end' && cards.length > 7;
+  if (needsAdjust) {
+    // 手牌区在结束阶段超限时整块高亮：按钮只在角落，玩家很容易看不到自己「交不了棒」的原因。
+    // 只是视觉提示，写入口仍是 #btnHandAdjust（服务端 turnPass 的拦截才是权威）。
+    d.classList.add('hand-over');
+    d.title = '结束阶段手牌超过 7 张：请先完成手牌调整（弃到 7 张），否则无法交棒';
+  }
+  if (needsAdjust) {
     /* 手札调整（规则 1055-1060）：结束阶段把手牌弃到 7 张以下。
        以前**故意不给按钮**，因为服务端会「从头弃」= 替玩家选牌（违反不猜）；
        现在服务端支持 handAdjust 的 ids（玩家自选），这里才补上写入口。 */
