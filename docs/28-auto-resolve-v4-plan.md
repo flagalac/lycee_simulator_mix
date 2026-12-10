@@ -80,13 +80,23 @@
 
 ### 3.2 五个 op（`applyOps` switch 新增 case）
 
+> **2026-12-10 修订（rule_engine_fix_suggestions.md §1，规则 0603/1197）**：
+> 「宣言 → 支付」必须**原子**完成。`declare` / `respond` 现在接受 `costIds`（手牌费用卡实例数组）
+> 与 `tapIds`（支付 [T] 的己方场上角色），并在**同一次请求**里当场扣掉：
+> 费用卡直接进 `zones.trash`（1197「宣言の処理時にゴミ箱に置かれています」），不再停在宣言区等 resolve。
+> `paid` 在入链时就已是 `true`。`payCost` 保留为旧客户端/AI 的兼容路径：
+> **auto 模式**下它也把费用卡直接送墓；**manual 模式**下维持上表原行为（进 decl + `pd=1`）。
+> auto 模式下「要费用却不带 `costIds`」直接拒绝；`resolve` 仍要求所有条目 `paid===true`。
+> `tapIds` 目前用于能力宣言/对应的 `[T]` 代偿（`abilities.php` 的 `cost` 含 `'T'` 时要求恰好 1 个）。
+> 详见 `docs/41-rule-engine-diff-fixes.md`。
+
 | op | body | 前置校验 | 效果 |
 |---|---|---|---|
-| `declare` | `{ids:[i], slot?, host?}`（1 张） | 卡在**自己手牌**；`window!=='resolve'`；`seat===priority` | 卡 `move` 进 `zones.decl`（`dq=seq`）；按 layer 算出 `dst`（`char`/`area` 取 `slot`，`item` 取 `host`，`other` 固定 `trash`）；写 `ast`；`window='response'`；**`priority` 交给对手** |
-| `payCost` | `{ids:[i...], seq?}` | 自己那条已 declare 且 `paid!==true`；卡在**自己手牌** | 逐张 手牌 → `zones.decl`（**同一 `dq`**，标 `pd=1`，与旧 `declCost` 存法一致，玩家看得见自己付了什么）；全部付清后 `paid=true`；不改 `window`。半付不写 `paid=true`；费用卡在 `resolve` 时由 `chainFlushCost` 统一送墓地 |
-| `pass` | `{seq?}` | `seat===priority`；`window==='response'` | `passes[seat]=true`。**`pass` 的人不是链主（`items[0].seat`）→ 立刻 `window='resolve'`、`priority` 归还链主**（Master 裁决：对方没对应就结算；规则 1105 下链主本来就不能对应自己的宣言，不该再让他点一次放弃）。链主自己 pass 只发生在「对手刚追加对应」之后 → 把 `priority` 交给对手 |
-| `respond` | `{ids:[i], slot?, host?}`（1 张） | `window==='response'`；`seat===priority`；**不能对应最后一条宣言（`items` 末尾）**；卡在**自己手牌** | 卡 `move` 进 `zones.decl`（`dq=seq`）；追加 `items` 末尾（`seq` 续接，算出的 `dst` 同上）；`priority` 交给对手；`passes` 重置为双方 false |
-| `resolve` | `{}` | `window==='resolve'`；`seat===priority` | 取 `seq` 最大的一条：**① 按 `dst` 把该条的卡从宣言区送出去**（`trash` → 墓地；`field+slot` → 该格位，沿用现有 `case 'move'` 的「已有角色则破弃 / 6 格已满」规则；`field+host` → 装到那个角色上；`dst:null` → 不动）**② 执行 `ast`** ③ 写日志 ④ 移除该 item；`items` 空 → `chain=null` |
+| `declare` | `{ids:[i], slot?, host?, costIds?, tapIds?, ability?}`（1 张；能力宣言 `ids:[]`） | 卡在**自己手牌**；`window!=='resolve'`；`seat===priority`；auto 下还要求 `phase==='main'` 且 `seat===turn.mainPri`（非战斗） | 卡 `move` 进 `zones.decl`（`dq=seq`）；按 layer 算出 `dst`（`char`/`area` 取 `slot`，`item` 取 `host`，`other` 固定 `trash`）；写 `ast`；**当场支付 `costIds`/`tapIds`**；`window='response'`；**`priority` 交给对手** |
+| `payCost` | `{ids:[i...], seq?}` | 自己那条已 declare 且 `paid!==true`；卡在**自己手牌** | **auto**：逐张 手牌 → 墓地（与原子支付同一终点）；**manual**：逐张 手牌 → `zones.decl`（同一 `dq`、`pd=1`，`resolve` 时由 `chainFlushCost` 送墓）；本次 ids 全付完才 `paid=true` |
+| `pass` | `{seq?}` | `seat===priority`；`window==='response'`；**自己名下没有未付清的宣言** | `passes[seat]=true`。**`pass` 的人不是链主（`items[0].seat`）→ 立刻 `window='resolve'`、`priority` 归还链主**（Master 裁决：对方没对应就结算；规则 1105 下链主本来就不能对应自己的宣言，不该再让他点一次放弃）。链主自己 pass 只发生在「对手刚追加对应」之后 → 把 `priority` 交给对手 |
+| `respond` | `{ids:[i], slot?, host?, costIds?, tapIds?, ability?}`（1 张；能力对应无卡） | `window==='response'`；`seat===priority`；**不能对应最后一条宣言（`items` 末尾）**；卡在**自己手牌**；自己名下没有未付清的宣言 | 卡 `move` 进 `zones.decl`（`dq=seq`）；追加 `items` 末尾（`seq` 续接，算出的 `dst` 同上）；**当场支付 `costIds`/`tapIds`**；`priority` 交给对手；`passes` 重置为双方 false |
+| `resolve` | `{}` | `window==='resolve'`；`seat===priority`；所有条目 `paid===true` | 取 `seq` 最大的一条：**① 按 `dst` 把该条的卡从宣言区送出去**（`trash` → 墓地；`field+slot` → 该格位，沿用现有 `case 'move'` 的「已有角色则破弃 / 6 格已满」规则；`field+host` → 装到那个角色上；`dst:null` → 不动）**② 执行 `ast`** ③ 写日志 ④ 移除该 item；`items` 空 → `chain=null` |
 
 **统一拒绝口径**：不满足前置 → 与现有 op 一样进 `secret.warn`，**不改 rev、不改状态**（参考 `rotate` 被拒的写法）。
 
@@ -123,6 +133,11 @@
 | 2 | `respond` 判「不能对应自己的宣言」取 `items[0].seat` | 取 **`items` 末尾**（最近一条宣言） | 规则 1105 指的是被对应的**那一条**；取 `items[0]` 会让 A→B→A 嵌套永远走不出来，而逆序结算（1092-1099）以此为前提 |
 | 3 | `declare` 不让卡离开手牌，`chain.items` 无 `dst`，`resolve` 不送卡 | 宣言/对应时卡 **`move` 进 `zones.decl`（`dq=seq`）**；条目必带 `dst`；`resolve` **先按 `dst` 送卡，再执行 `ast`** | Master 01:13「把宣言处理区域的卡各自送去所应到达的区域」；本契约 §3.1 |
 | 4 | 原实现无此约束 | `payCost` 的费用卡进 `zones.decl`（同一 `dq`、`pd=1`），`resolve` 时由 `chainFlushCost` 统一送墓地 | 实现比初稿的「直接进墓地」更好用：玩家在结算前看得见自己付了哪几张；规则上等价（费用卡最终仍进墓地） |
+
+> **2026-12-10 再次修订**：第 4 条只在 **manual 模式**保留。规则 1197 明写费用卡在「宣言の処理時」就进墓地
+> （0603 手顺 3 的支付发生在宣言成立前），停在宣言区到 resolve 属于**多留了一个不应存在的中间态**。
+> auto 模式改为：`declare/respond` 带 `costIds` 当场支付直接进墓；`payCost` 兼容路径也直接进墓。
+> 证据与回归：`e2e AR-02`（不带 costIds / 属性不符都被拒；正确支付后 decl 区只有本体、墓地 +2）。
 
 **落点不确定时不猜**（本节留白口径）：`char` / `item` / `area` 的宣言若未带 `slot` / `host`，`resolve` 后卡**留在宣言区**，只写日志「请手动登场到指定格」。只有 `other`（EV）的 `trash` 是定死的，可以直接送。
 

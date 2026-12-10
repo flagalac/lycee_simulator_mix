@@ -1072,10 +1072,15 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     //   手牌全部回卡组→洗牌→抽回同数；每人 1 次；只在开局、未动过牌时可用
     'mulligan',
     // docs/34 §4 第 1 批 1a：能力值修正（规则 0910 / 406）—— 当前值与原始值分离
-    'modify'];
+    'modify',
+    // 2026-12-10 规则引擎差异修正（rule_engine_fix_suggestions.md）
+    //   battlePrio  —— 玩家显式声明「優先」情報（规则 1888/1892/1912；cards.json 无该结构化字段）
+    //   battleDamage—— 守方逐点处理战斗伤害（规则 2337-2340：用盾 or 破弃牌库）
+    //   setMode     —— 房间规则模式 auto/manual（服务端守门的总开关）
+    'battlePrio', 'battleDamage', 'setMode'];
   const missing = expectOps.filter(o => !opCases.includes(o));
   const extra = opCases.filter(o => !expectOps.includes(o));
-  chk('B-42', 'op 全集清点（docs/03 称 46 个 op）', '46 个 case 全部可用，且无清单外的多余 case',
+  chk('B-42', 'op 全集清点（docs/03 称 49 个 op）', '49 个 case 全部可用，且无清单外的多余 case',
     `实测 ${opCases.length} 个：[${opCases.join(',')}]；缺失=[${missing.join(',')}]；清单外=[${extra.join(',')}]`,
     missing.length === 0 && extra.length === 0 && opCases.length === expectOps.length,
     '清单与 server/api.php 的 applyOps switch 双向对齐（缺=代码少实现，多=文档漏登记）；'
@@ -2889,14 +2894,15 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
       chk('W-06', '旧房间兼容：turn 键缺失时懒补默认值，老键 warmup 的值被读入且唤醒计数不归零',
         '① act=state 返回干净 JSON（无 Notice 污染）；'
-        + '② turn 被懒补成 {no:1,tp:"1",phase:"start",drawn:false}（drawn 是新键，老房间默认「本回合还没抽」）；'
+        + '② turn 被懒补成 {no:1,tp:"1",phase:"start",drawn:false,mainPri:"1",mainPass:{1:false,2:false}}（drawn 是新键，老房间默认「本回合还没抽」；mainPri/mainPass 是 2026-12-10 的主阶段双边窗口状态）；'
         + '③ wakeup 与 warmup 都不下发（私密）；'
         + '④ 老键 warmup 里已有的名单被读到（第一次唤醒即被拒，理由是「已唤醒过一次」），turnEnd 后唤醒成功、再支付后第二次唤醒仍被拒',
         `①clean=${cleanOK(raw6)}；②turn=${turnLazy}；`
         + `③下发 wakeup=${Object.prototype.hasOwnProperty.call(v6, 'wakeup')} warmup=${Object.prototype.hasOwnProperty.call(v6, 'warmup')}；`
         + `④老键读入=${oldKeyRead}（warn=${JSON.stringify(wB1.map(x => x.msg))}）；唤醒成功=${firstOK}；`
         + `第二次被拒=${secondBlocked}（warn=${JSON.stringify(wB2.map(x => x.msg))}）`,
-        cleanOK(raw6) && turnLazy === JSON.stringify({ no: 1, tp: '1', phase: 'start', drawn: false })
+        cleanOK(raw6) && turnLazy === JSON.stringify({ no: 1, tp: '1', phase: 'start', drawn: false,
+          mainPri: '1', mainPass: { '1': false, '2': false } })
         && !Object.prototype.hasOwnProperty.call(v6, 'wakeup')
         && !Object.prototype.hasOwnProperty.call(v6, 'warmup')
         && oldKeyRead && firstOK && secondBlocked,
@@ -6164,6 +6170,322 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         '规则 1850 明确「バトル中の宣言タイミングに、メインフェイズ中の宣言タイミングは提供されません」。'
         + '角色登场 / 道具 / 场地都是主要阶段的行动，战斗里宣言它们等于凭空多出一个登场时点。'
         + '⚠️ 不判「サポーター vs ステップ」这种细分：那属卡效语义，本期不猜（AGENTS §0）');
+    }
+  }
+
+  /* ---------- AR 段：rule_engine_fix_suggestions.md（2026-12-10） ----------
+   * 覆盖四组差异的服务端落点：
+   *   AR-01 主阶段双边宣言权 + 阶段守门（规则 0522 / 0810）
+   *   AR-02 宣言与支付的原子时序（规则 0603 / 1197）—— 不带 costIds / 属性不符 / 正确支付
+   *   AR-03 handAdjust 自选 ids + turnPass 手牌 ≤ 7（规则 1055-1060）
+   *   AR-04 服务端同名角色拦截（规则 1406）—— 绕过前端也拦得住
+   *   AR-05 战斗「優先/通常」两段判定（规则 1864-1902）—— 有優先时守方存活，与 S3-01 对照
+   *   AR-06 シールド 逐点待处理（规则 2337-2340）—— pendingDmg + battleDamage
+   *   AR-07 战斗中禁止 ステップ系能力（规则 1850）
+   *
+   * 为什么单独建 auto 房间：`mode` 是**本次新增**的房间级规则开关，默认 manual（老房间/测试脚本
+   * 保持旧行为）。这些断言验的正是 auto 下的守门，所以建房时必须显式传 mode:'auto'。
+   */
+  section('AR · 规则引擎差异修正（自动模式守门 / 原子支付 / 優先判定 / 盾伤害）');
+  {
+    async function mkAuto(name) {
+      const j = (await srvPost('create', { player: '房主', name, pass: '', mode: 'auto' })).json;
+      if (!j || !j.ok) return null;
+      createdRooms.push(j.room);
+      const k = (await srvPost('join', { player: 'P2', room: j.room, pass: '' })).json;
+      return { room: j.room, t1: j.token, t2: k.token };
+    }
+    const warnOf = r => (((r && r.secret) || {}).warn || []).map(x => String(x.msg || ''));
+
+    // ── AR-01：主阶段双边宣言权 + 阶段/行动权守门 ──
+    {
+      const c = await mkAuto('AR-主阶段窗口');
+      await op(c.room, c.t1, '', [{ op: 'init', cards: ['CH-0009', 'CH-2859A', 'CH-1532'], open: 3, noshuffle: 1 }]);
+      await op(c.room, c.t2, '', [{ op: 'init', cards: ['CH-5208C', 'EV-0639'], open: 2, noshuffle: 1 }]);
+      let s = await state(c.room, c.t1, '', 0);
+      const h1 = s.zones['1'].hand.find(x => x.c === 'CH-0009');
+      const c1 = s.zones['1'].hand.filter(x => x.c === 'CH-2859A' || x.c === 'CH-1532').map(x => x.i);
+      // start 阶段宣言 → 被拒
+      const r0 = await op(c.room, c.t1, '', [{ op: 'declare', ids: [h1.i], slot: 'G', costIds: c1 }]);
+      const w0 = warnOf(r0);
+      // start → main
+      await op(c.room, c.t1, '', [{ op: 'phaseNext' }]);
+      s = await state(c.room, c.t1, '', 0);
+      const main1 = { phase: s.turn.phase, pri: s.turn.mainPri };
+      // TP 结束主阶段 → 开放 NTP 窗口（仍停在 main）
+      await op(c.room, c.t1, '', [{ op: 'phaseNext' }]);
+      s = await state(c.room, c.t1, '', 0);
+      const main2 = { phase: s.turn.phase, pri: s.turn.mainPri };
+      // TP 在 NTP 窗口里不能抢推进
+      const rTP = await op(c.room, c.t1, '', [{ op: 'phaseNext' }]);
+      const wTP = warnOf(rTP);
+      // NTP 不能在自己的窗口里让角色登场（0810 要求「自分がTPのメインフェイズ」）
+      // ⚠️ 对手手牌从**对手视角**读：P1 看到的 P2 手牌 c=null（信息隐藏），find(c=>...) 会返回 undefined
+      const s2 = await state(c.room, c.t2, '', 0);
+      const h2 = (s2.zones['2'].hand || []).find(x => x.c === 'CH-5208C');
+      const rNTP = await op(c.room, c.t2, '', [{ op: 'declare', ids: [(h2 || {}).i || -1], slot: 'G' }]);
+      const wNTP = warnOf(rNTP);
+      // NTP 结束主阶段 → end
+      await op(c.room, c.t2, '', [{ op: 'phaseNext' }]);
+      s = await state(c.room, c.t1, '', 0);
+      const phEnd = s.turn.phase;
+      chk('AR-01', '主阶段双边宣言权：start 阶段宣言被拒；TP 结束主阶段 → NTP 窗口；NTP 不能登场角色；NTP 结束后进 end',
+        'start 阶段 declare → warn 含「主要阶段」；phaseNext 后 phase=main/mainPri=1；再过一次 → phase 仍 main 但 mainPri=2；'
+        + 'TP 抢推 → warn 含「轮到 P2」；NTP declare 角色 → warn 含「非回合玩家」；NTP 再 phaseNext → phase=end',
+        `start 宣言 warn=${JSON.stringify(w0)}；main1=${JSON.stringify(main1)}；main2=${JSON.stringify(main2)}；`
+        + `TP 抢推 warn=${JSON.stringify(wTP)}；NTP 登场 warn=${JSON.stringify(wNTP)}；phase=${phEnd}`,
+        w0.length === 1 && /主要阶段/.test(w0[0])
+        && main1.phase === 'main' && main1.pri === '1'
+        && main2.phase === 'main' && main2.pri === '2'
+        && wTP.length === 1 && /轮到 P2/.test(wTP[0])
+        && wNTP.length === 1 && /非回合玩家/.test(wNTP[0])
+        && phEnd === 'end',
+        '规则 0522 手顺 2→3→4→5：TP 的宣言时机结束后**先给 NTP 一次选择**，双方都结束后才进 end。'
+        + '规则 0810/1400-1401 又限定「キャラ登場 = 自分が TP のメインフェイズ」→ NTP 窗口里只能宣言事件/能力');
+    }
+
+    // ── AR-02：宣言与支付的原子时序（规则 0603 / 1197） ──
+    {
+      const c = await mkAuto('AR-原子支付');
+      await op(c.room, c.t1, '', [{ op: 'init', cards: ['CH-0009', 'CH-2859A', 'CH-1532', 'CH-4020', 'CH-2041'], open: 5, noshuffle: 1 }]);
+      await op(c.room, c.t1, '', [{ op: 'phaseNext' }]);          // start → main
+      let s = await state(c.room, c.t1, '', 0);
+      const hand = s.zones['1'].hand;
+      const decl = hand.find(x => x.c === 'CH-0009');
+      const snow = hand.filter(x => x.c === 'CH-2859A' || x.c === 'CH-1532').map(x => x.i);
+      const flower = hand.filter(x => x.c === 'CH-4020' || x.c === 'CH-2041').map(x => x.i);
+      // ① 不带 costIds → 拒绝（auto 模式）
+      const r1 = await op(c.room, c.t1, '', [{ op: 'declare', ids: [decl.i], slot: 'G' }]);
+      // ② 费用属性不符 → 拒绝
+      const r2 = await op(c.room, c.t1, '', [{ op: 'declare', ids: [decl.i], slot: 'G', costIds: flower }]);
+      // ③ 正确支付 → 一次成立
+      const r3 = await op(c.room, c.t1, '', [{ op: 'declare', ids: [decl.i], slot: 'G', costIds: snow }]);
+      s = await state(c.room, c.t1, '', 0);
+      const it = (s.chain ? s.chain.items : []).find(x => x.card === 'CH-0009') || {};
+      const declZone = (s.zones['1'].decl || []).map(x => x.c);
+      const trashNow = (s.zones['1'].trash || []).length;
+      const handLeft = (s.zones['1'].hand || []).map(x => x.i);
+      chk('AR-02', '原子支付：不带 costIds / 属性不符都拒绝；正确 costIds 一次完成宣言并当场把费用卡送墓（不进宣言区）',
+        '不带 costIds → warn 含「同一次提交费用卡」；用花卡付雪费用 → warn 含「属性不足」；'
+        + '用两张雪卡 → 无 warn，chain 条目 paid===true、needsCost===true；decl 区只有 CH-0009（没有费用卡）；'
+        + '墓地 +2；两张费用卡已不在手牌',
+        `①warn=${JSON.stringify(warnOf(r1))}；②warn=${JSON.stringify(warnOf(r2))}；③warn=${JSON.stringify(warnOf(r3))}；`
+        + `paid=${it.paid} needsCost=${it.needsCost}；decl=${JSON.stringify(declZone)}；trash=${trashNow}；`
+        + `手牌仍含费用卡=${snow.filter(i => handLeft.includes(i)).length}`,
+        warnOf(r1).length === 1 && /同一次提交费用卡/.test(warnOf(r1)[0])
+        && warnOf(r2).length === 1 && /属性不足/.test(warnOf(r2)[0])
+        && warnOf(r3).length === 0
+        && it.paid === true && it.needsCost === true
+        && declZone.length === 1 && declZone[0] === 'CH-0009'
+        && trashNow === 2 && snow.every(i => !handLeft.includes(i)),
+        '规则 0603 手顺 3「使用代償の支払い」在宣言成立前；1197「手札からコストとして支払うカードは'
+        + '宣言の処理時にゴミ箱に置かれています」→ 费用卡必须在宣言这一刻进墓地，而不是停在宣言区等结算');
+    }
+
+    // ── AR-03：handAdjust 自选 ids + turnPass 手牌 ≤ 7（规则 1055-1060） ──
+    {
+      const c = await mkAuto('AR-手牌调整');
+      const DECK9 = ['CH-0003', 'CH-0009', 'CH-0051', 'CH-0011', 'CH-0016', 'CH-0065', 'CH-0078', 'CH-0012', 'CH-0013'];
+      // open 上限是 7（服务端的 clamp）→ 先抽 7 张，再 draw 2 张凑到 9 张。
+      await op(c.room, c.t1, '', [{ op: 'init', cards: DECK9, open: 7, noshuffle: 1 }]);
+      await op(c.room, c.t1, '', [{ op: 'draw', n: 2 }]);
+      let s = await state(c.room, c.t1, '', 0);
+      const h9 = s.zones['1'].hand.length;
+      const rPass0 = await op(c.room, c.t1, '', [{ op: 'turnPass' }]);
+      const rNoIds = await op(c.room, c.t1, '', [{ op: 'handAdjust' }]);
+      const dropIds = s.zones['1'].hand.slice(0, 2).map(x => x.i);
+      const rIds = await op(c.room, c.t1, '', [{ op: 'handAdjust', ids: dropIds }]);
+      s = await state(c.room, c.t1, '', 0);
+      const h7 = s.zones['1'].hand.length;
+      const rPass1 = await op(c.room, c.t1, '', [{ op: 'turnPass' }]);
+      s = await state(c.room, c.t1, '', 0);
+      chk('AR-03', '手牌调整：>7 张时交棒被拒；不带 ids 被拒；按玩家选的 ids 弃到 7 张后可交棒',
+        `手牌 ${h9} 张时 turnPass → warn 含「超过 7 张」；handAdjust 不带 ids → warn 含「恰好 2 张」；`
+        + '带 2 个 ids → 手牌 7 张；再 turnPass → 无 warn 且 turn.no 变成 2',
+        `h9=${h9}；turnPass#0 warn=${JSON.stringify(warnOf(rPass0))}；无 ids warn=${JSON.stringify(warnOf(rNoIds))}；`
+        + `带 ids warn=${JSON.stringify(warnOf(rIds))}；h7=${h7}；turnPass#1 warn=${JSON.stringify(warnOf(rPass1))}；`
+        + `turn.no=${s.turn.no}`,
+        h9 === 9
+        && warnOf(rPass0).length === 1 && /超过 7 张/.test(warnOf(rPass0)[0])
+        && warnOf(rNoIds).length === 1 && /恰好 2 张/.test(warnOf(rNoIds)[0])
+        && warnOf(rIds).length === 0 && h7 === 7
+        && warnOf(rPass1).length === 0 && s.turn.no === 2,
+        '规则 055-1060 的手顺是「确认张数 → 玩家选 1 张弃」：服务端**不能**从头截取（那是替玩家选牌）。'
+        + '交棒前必须已完成手札调整，否则玩家可以带着 9 张手牌进入对手回合');
+    }
+
+    // ── AR-04：服务端同名角色拦截（规则 1406） ──
+    {
+      // auto 房间（权威守门模式）：move 带 `testNoTurnLimit:1`（e2e 的全局旁路）绕开「手牌必须走宣言」，
+    // 专门验证 fieldPlacement 的同名拦截本身。manual 模式不判同名（纯手动桌面，由前端软提示负责）。
+      const c = await mkAuto('AR-同名服务端');
+      await op(c.room, c.t1, '', [{ op: 'init', cards: ['CH-5208C', 'CH-5208K'], open: 2, noshuffle: 1 }]);
+      let s = await state(c.room, c.t1, '', 0);
+      const c1 = s.zones['1'].hand.find(x => x.c === 'CH-5208C');
+      const c2 = s.zones['1'].hand.find(x => x.c === 'CH-5208K');
+      const r1 = await op(c.room, c.t1, '', [{ op: 'move', ids: [c1.i], zone: 'field', slot: 'G' }]);
+      const r2 = await op(c.room, c.t1, '', [{ op: 'move', ids: [c2.i], zone: 'field', slot: 'H' }]);
+      s = await state(c.room, c.t1, '', 0);
+      const field = (s.zones['1'].field || []).map(x => x.c);
+      const stillHand = (s.zones['1'].hand || []).some(x => x.i === c2.i);
+      chk('AR-04', '同名角色（不同编号、同卡名）第二次登场被**服务端**拒绝（规则 1406）',
+        'CH-5208C 放到 G 成功；CH-5208K 放到 H → warn 含「同名」、H 没有卡、场上仍只有 1 张、K 留在手牌',
+        `①warn=${JSON.stringify(warnOf(r1))}；②warn=${JSON.stringify(warnOf(r2))}；场上=${JSON.stringify(field)}；`
+        + `K 仍在手牌=${stillHand}`,
+        warnOf(r1).length === 0 && field.length === 1 && field[0] === 'CH-5208C'
+        && warnOf(r2).length === 1 && /同名/.test(warnOf(r2)[0]) && stillHand,
+        '同名判定看**卡名文字列**（含サブネーム），不看卡号 —— 256-257 / 262。'
+        + '这条以前只在前端 validate.js 作为软提示，绕过前端直接发包就能让同名角色同场，属于服务端缺口');
+    }
+
+    // ── AR-05：「優先/通常」两段判定（规则 1864-1902） ──
+    {
+      const rm = await mkRoom('AR-優先判定', '');
+      const j2 = (await srvPost('join', { player: 'P2', room: rm.room, pass: '' })).json;
+      const t2 = j2.token;
+      await op(rm.room, rm.token, '', [{ op: 'init', open: 1, noshuffle: 1, cards: ['CH-4620', 'CH-0009', 'CH-0011'] }]);          // AP7/DP3
+      await op(rm.room, t2, '', [{ op: 'init', open: 1, noshuffle: 1, cards: ['CH-1342', 'CH-0009', 'CH-0012'] }]);               // AP4/DP0
+      await op(rm.room, rm.token, '', [{ op: 'janken', choice: 1 }]);
+      await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]);
+      let s = await state(rm.room, rm.token, '', 0);
+      // 固定让 1P 当 TP（猜拳结果不稳定时也能测）：直接以 turn.tp 为准取 token
+      const tp = s.turn.tp, myTok = tp === '1' ? rm.token : t2, foeTok = tp === '1' ? t2 : rm.token;
+      const foeSeat = tp === '1' ? '2' : '1';
+      await op(rm.room, myTok, '', [{ op: 'phaseNext' }]);        // start → main
+      s = await state(rm.room, myTok, '', 0);
+      const atk = s.zones[tp].hand.find(x => x.c === 'CH-4620');
+      if (atk) await op(rm.room, myTok, '', [{ op: 'move', ids: [atk.i], zone: 'field', slot: 'G' }]);
+      s = await state(rm.room, foeTok, '', 0);
+      const dfd = s.zones[foeSeat].hand.find(x => x.c === 'CH-1342');
+      if (dfd) await op(rm.room, foeTok, '', [{ op: 'move', ids: [dfd.i], zone: 'field', slot: 'J' }]);
+      s = await state(rm.room, myTok, '', 0);
+      const atkId = (s.zones[tp].field.find(x => x.c === 'CH-4620') || {}).i || -1;
+      await op(rm.room, myTok, '', [{ op: 'attack', ids: [atkId] }]);
+      s = await state(rm.room, foeTok, '', 0);
+      const dfId = (s.zones[foeSeat].field.find(x => x.c === 'CH-1342') || {}).i || -1;
+      await op(rm.room, foeTok, '', [{ op: 'defend', ids: [dfId] }]);
+      // 守方声明「優先」：手順6（防御の判定（優先））→ 攻方 DP3 < 守方 AP4 → 攻方ダウン
+      const rPrio = await op(rm.room, foeTok, '', [{ op: 'battlePrio', ids: [dfId] }]);
+      // 双方结束表态 + 结算
+      for (let k = 0; k < 3; k++) {
+        s = await state(rm.room, rm.token, '', 0);
+        if (!s.battle) break;
+        const T = (s.battle.pri === '1' ? rm.token : t2);
+        const o = s.battle.ph === 'result' ? { op: 'battleResolve' } : { op: 'battlePass' };
+        await op(rm.room, T, '', [o]);
+        if (s.battle.ph === 'result') break;
+      }
+      s = await state(rm.room, rm.token, '', 0);
+      const logs = (s.log || []).map(x => x.m).join(' | ');
+      const atkAlive = (s.zones[tp].field || []).filter(x => x.c === 'CH-4620').length;
+      const defAlive = (s.zones[foeSeat].field || []).filter(x => x.c === 'CH-1342').length;
+      chk('AR-05', '戰鬥「優先/通常」两段：守方持有優先 → 優先阶段就击穿攻方，跳过通常判定（攻方死、守方活）',
+        'battlePrio 无 warn；结算后 battle=null；攻方 CH-4620 不在场（0），守方 CH-1342 仍在场（1）；'
+        + '日志含「優先」且不含「（通常）」攻击判定',
+        `battlePrio warn=${JSON.stringify(warnOf(rPrio))}；battle=${JSON.stringify(s.battle)}；`
+        + `攻方在场=${atkAlive} 守方在场=${defAlive}；日志尾=${logs.slice(-220)}`,
+        warnOf(rPrio).length === 0 && s.battle === null
+        && atkAlive === 0 && defAlive === 1
+        && /優先/.test(logs) && !/攻撃判定（通常）/.test(logs),
+        '规则 1864-1867：5/6 優先判定 → 7 優先ダウン解决 → 8 有人ダウン就跳到 12。'
+        + '对照 S3-01（无優先）同样的卡是「双方都死」；有優先后守方 AP4 先击穿攻方 DP3，攻方死了就不再走通常判定');
+    }
+
+    // ── AR-06：シールド 逐点待处理（规则 2337-2340） ──
+    {
+      const rm = await mkRoom('AR-盾待处理', '');
+      const j2 = (await srvPost('join', { player: 'P2', room: rm.room, pass: '' })).json;
+      const t2 = j2.token;
+      await op(rm.room, rm.token, '', [{ op: 'init', open: 1, noshuffle: 1, cards: ['CH-4620', 'CH-0009', 'CH-0011'] }]);
+      // P2：7 张牌库 + 1 张手牌（用来搬进盾区）
+      await op(rm.room, t2, '', [{ op: 'init', open: 1, noshuffle: 1, cards: ['CH-1342', 'CH-0009', 'CH-0005', 'CH-0011', 'CH-0012', 'CH-0013', 'CH-0014', 'CH-0015'] }]);
+      await op(rm.room, rm.token, '', [{ op: 'janken', choice: 1 }]);
+      await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]);
+      let s = await state(rm.room, rm.token, '', 0);
+      const tp = s.turn.tp, myTok = tp === '1' ? rm.token : t2, foeTok = tp === '1' ? t2 : rm.token;
+      const foeSeat = tp === '1' ? '2' : '1';
+      // 守方把唯一手牌放进盾区
+      s = await state(rm.room, foeTok, '', 0);
+      const shieldCard = s.zones[foeSeat].hand[0];
+      await op(rm.room, foeTok, '', [{ op: 'move', ids: [shieldCard.i], zone: 'shield' }]);
+      // 攻方：推到 main、摆上 CH-4620、攻击；守方不指定防御者
+      await op(rm.room, myTok, '', [{ op: 'phaseNext' }]);
+      s = await state(rm.room, myTok, '', 0);
+      const atk = s.zones[tp].hand.find(x => x.c === 'CH-4620');
+      if (atk) await op(rm.room, myTok, '', [{ op: 'move', ids: [atk.i], zone: 'field', slot: 'G' }]);
+      s = await state(rm.room, myTok, '', 0);
+      const atkId = (s.zones[tp].field.find(x => x.c === 'CH-4620') || {}).i || -1;
+      await op(rm.room, myTok, '', [{ op: 'attack', ids: [atkId] }]);
+      await op(rm.room, foeTok, '', [{ op: 'defend', ids: [] }]);
+      for (let k = 0; k < 3; k++) {
+        s = await state(rm.room, rm.token, '', 0);
+        if (!s.battle) break;
+        const T = (s.battle.pri === '1' ? rm.token : t2);
+        const o = s.battle.ph === 'result' ? { op: 'battleResolve' } : { op: 'battlePass' };
+        await op(rm.room, T, '', [o]);
+        if (s.battle.ph === 'result') break;
+      }
+      s = await state(rm.room, rm.token, '', 0);
+      const bAfter = s.battle ? { ph: s.battle.ph, pend: s.battle.pendingDmg } : null;
+      const deck0 = (s.zones[foeSeat].deck || []).length;
+      // 逐点：先用盾 1 点，再破弃牌库 6 点
+      const rSh = await op(rm.room, foeTok, '', [{ op: 'battleDamage', via: 'shield', times: 1 }]);
+      s = await state(rm.room, rm.token, '', 0);
+      const pend1 = s.battle ? s.battle.pendingDmg : null;
+      const shield1 = (s.zones[foeSeat].shield || []).length;
+      const rDeck = await op(rm.room, foeTok, '', [{ op: 'battleDamage', via: 'deck', times: 6 }]);
+      s = await state(rm.room, rm.token, '', 0);
+      const deck1 = (s.zones[foeSeat].deck || []).length;
+      const trash1 = (s.zones[foeSeat].trash || []).length;
+      chk('AR-06', '无防御者伤害遇到シールド：battle 停在 ph="damage" 等守方逐点表态；盾/牌库两条路都能选',
+        'battleResolve 后 battle.ph="damage"、pendingDmg=7（一点都没替守方决定）；'
+        + '用盾 1 点 → pending=6、盾 0；破弃牌库 6 点 → battle 清空、牌库 -6、墓地 = 盾 1 + 牌库 6',
+        `结算后 battle=${JSON.stringify(bAfter)}；盾代受后 pending=${pend1} 盾=${shield1}；`
+        + `牌库 ${deck0}→${deck1} 墓地=${trash1}；warn=${JSON.stringify(warnOf(rSh).concat(warnOf(rDeck)))}`,
+        bAfter && bAfter.ph === 'damage' && bAfter.pend === 7
+        && pend1 === 6 && shield1 === 0
+        && s.battle === null && deck0 - deck1 === 6 && trash1 === 7,
+        '规则 2338「破棄するとき…シールド置き場のカード１枚を破棄することができます」是**每一点都可选**，'
+        + '旧实现一遇到盾就「中断剩余伤害交给手动」，等于替守方放弃了选择权');
+    }
+
+    // ── AR-07：战斗中禁止 ステップ 系能力（规则 1850） ──
+    {
+      const rm = await mkRoom('AR-战斗能力', '');
+      const j2 = (await srvPost('join', { player: 'P2', room: rm.room, pass: '' })).json;
+      const t2 = j2.token;
+      await op(rm.room, rm.token, '', [{ op: 'init', open: 1, noshuffle: 1, cards: ['CH-4620', 'CH-0009', 'CH-0011'] }]);
+      await op(rm.room, t2, '', [{ op: 'init', open: 2, noshuffle: 1, cards: ['CH-4780', 'CH-1342', 'CH-0005'] }]);
+      await op(rm.room, rm.token, '', [{ op: 'janken', choice: 1 }]);
+      await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]);
+      let s = await state(rm.room, rm.token, '', 0);
+      const tp = s.turn.tp, myTok = tp === '1' ? rm.token : t2, foeTok = tp === '1' ? t2 : rm.token;
+      const foeSeat = tp === '1' ? '2' : '1';
+      await op(rm.room, myTok, '', [{ op: 'phaseNext' }]);
+      s = await state(rm.room, myTok, '', 0);
+      const atk = s.zones[tp].hand.find(x => x.c === 'CH-4620');
+      if (atk) await op(rm.room, myTok, '', [{ op: 'move', ids: [atk.i], zone: 'field', slot: 'G' }]);
+      // 守方把 CH-4780（アグレッシブ / ステップ / …）摆到 H
+      s = await state(rm.room, foeTok, '', 0);
+      const stepCard = s.zones[foeSeat].hand.find(x => x.c === 'CH-4780');
+      if (stepCard) await op(rm.room, foeTok, '', [{ op: 'move', ids: [stepCard.i], zone: 'field', slot: 'H' }]);
+      s = await state(rm.room, myTok, '', 0);
+      const atkId = (s.zones[tp].field.find(x => x.c === 'CH-4620') || {}).i || -1;
+      await op(rm.room, myTok, '', [{ op: 'attack', ids: [atkId] }]);
+      await op(rm.room, foeTok, '', [{ op: 'defend', ids: [] }]);
+      s = await state(rm.room, foeTok, '', 0);
+      const stepId = (s.zones[foeSeat].field.find(x => x.c === 'CH-4780') || {}).i || -1;
+      // 当前优先权应在守方（declaration timing）；用 declare + ability 声明 ステップ（n=1）
+      const rBad = await op(rm.room, foeTok, '', [{ op: 'declare', ids: [], ability: { i: stepId, n: 1 } }]);
+      s = await state(rm.room, rm.token, '', 0);
+      chk('AR-07', '战斗中不能宣言 ステップ 系基本能力（规则 1850）：服务端拒绝且不开链',
+        'battle.ph="battle" 且轮到自己时，declare+ability 指向 CH-4780 的「ステップ」→ '
+        + 'warn 含「战斗中不能宣言」/「主要阶段」；chain 仍为 null',
+        `有 CH-4780=${!!stepCard} stepId=${stepId} warn=${JSON.stringify(warnOf(rBad))} chain=${JSON.stringify(s.chain)}`,
+        !!stepCard && warnOf(rBad).length === 1
+        && /(战斗中不能|主要阶段)/.test(warnOf(rBad)[0]) && s.chain === null,
+        '规则 1850 原文点名「ステップ等は不可」；四条ステップ系基本能力的正文也各自写着'
+        + '「バトル中に使用できない」。以前这条分支统一放行能力宣言，等于允许战斗中移动站位');
     }
   }
 

@@ -1370,6 +1370,11 @@ function tapOps(w) {
     await u.w.LyceeApp.op({ op: 'draw', n: 2 });
     await sleep(200);
     {
+      /* ⚠️ 本段测的是**手动桌面**的格子右键菜单（wire 必须是 move）。S-U05 的开关测试把本房间
+         切成了 auto（服务端 mode 也随之同步），而 auto 模式下手牌上场必须走宣言（declare）——
+         所以先把本地开关关掉，测完再开回来（L-U55 进来时必须仍是开的）。
+         这不是放宽断言：本段的主题从头到尾就是「手动桌面这条路没被打断」。 */
+      if (u.w.localStorage.getItem('lycee_auto_resolve') !== 'false') { click(u.w, '#btnAutoResolve'); await sleep(200); }
       const fieldZone = () => u.w.document.querySelector('#table .zone[data-zone="field"][data-seat="1"]');
       // 右键某个格位：坐标取格中心（#table rect 已打桩为 1600×900 ⇒ scale=1，视口坐标即桌面坐标）
       const ctxAt = async (slot) => {
@@ -1393,6 +1398,14 @@ function tapOps(w) {
       card1 && card1.dispatchEvent(new u.w.MouseEvent('click', { bubbles: true, cancelable: true, view: u.w }));
       await sleep(250);
       const wire12 = sent.filter(o => o.op === 'move' && o.zone === 'field').pop();
+
+      // ③ 的前置：确保 H 上真有角色。② 的 wire 已证明「手动菜单发的是 move」；
+      // 这里用测试旁路把卡摆上去，避免把「操作是否被服务端接受」混进 ③ 的断言
+      // （本段开头虽已切回 manual，但开关的 setMode 是异步 op，可能晚一拍才到达服务端）。
+      const h12hand = (((u.w.LyceeApp.getState() || {}).zones || {})['1'] || {}).hand || [];
+      const h12 = h12hand.find(c => c.c === 'CH-0003');
+      if (h12) await u.w.LyceeApp.op({ op: 'move', ids: [h12.i], zone: 'field', slot: 'H' });
+      await sleep(900);
 
       // ③ 该格已有角色 → 「上角色」必须为 disabled（真实浏览器根本派发不出 click；
       //    jsdom 的 dispatchEvent 会绕过 disabled，所以还要验 handler 自己挡了一道）
@@ -1424,6 +1437,8 @@ function tapOps(w) {
         && !!putChar2 && putChar2.disabled === true && handlerSafe && emptyHand,
         '落点靠 slotAt() 在场地容器上算（.slot-cell 是 pointer-events:none），命中不了就会静默不弹菜单 —— 属旧版反复踩过的静默失效');
       u.w.eval('closeModal()');
+      // 开关复原（本段开头关掉的），并等服务端把 room mode 切回 auto
+      if (u.w.localStorage.getItem('lycee_auto_resolve') === 'false') { click(u.w, '#btnAutoResolve'); await sleep(200); }
     }
 
     // L-U13 S2 关系判定：直接问 window.LyceeRules.slotsRelated（纯几何，不依赖渲染）。

@@ -78,10 +78,9 @@ function cardCostCount(string $cid): int {
     $cost = $c['cost'] ?? null;
     return is_array($cost) ? count($cost) : 0;
 }
-// 卡号 → 整条卡数据（唯一入口：所有需要读 cards.json 字段的函数都走这里，共用同一份 static 缓存）。
-// 为什么统一：cardCostCount / cardCostInfo / cardDmg / cardAbility 各读一遍文件的话，
-// 迟早有一处忘了刷新缓存，或对「字段缺失」的处理口径不一致 —— 那类不一致不会报错，只会静默算错。
-function cardRecord(string $cid): ?array {
+// 卡库全表（唯一入口）。做成独立函数是为了让「同名判定」能一次遍历全表，
+// 而不是在 cardRecord 里再加一个静态变量 —— 两份缓存迟早有一份忘了刷新。
+function cardRecords(): array {
     static $cards = null;
     if ($cards === null) {
         $cards = [];
@@ -91,8 +90,65 @@ function cardRecord(string $cid): ?array {
             if (is_array($j) && isset($j['cards']) && is_array($j['cards'])) $cards = $j['cards'];
         }
     }
+    return $cards;
+}
+// 卡号 → 整条卡数据（唯一入口：所有需要读 cards.json 字段的函数都走这里，共用同一份 static 缓存）。
+// 为什么统一：cardCostCount / cardCostInfo / cardDmg / cardAbility 各读一遍文件的话，
+// 迟早有一处忘了刷新缓存，或对「字段缺失」的处理口径不一致 —— 那类不一致不会报错，只会静默算错。
+function cardRecord(string $cid): ?array {
+    $cards = cardRecords();
     $c = $cards[$cid] ?? null;
     return is_array($c) ? $c : null;
+}
+/* ── 同名判定（规则 256-262 / 1406）—— 服务端权威版 ───────────────────────
+   前端 web/engine/validate.js 有一份软提示版（normName / buildAlias）。这里必须**另有一份**：
+   前端的拦截只对「老实前端」有效，绕过它直接发 move/declare 就能让同名角色同时在场的漏洞，
+   正是本次要补的服务端缺口。两份的口径必须一致，所以下面逐条对应：
+     · 卡名 = cards.json 的 `n`（キャラクター名＋サブネーム 已在同一字符串里，规则 254）
+     · 记载同一即同名；汉字/假名/片假名各自不同、符号半角全角不判（256-260）→ 只做已知变体归一
+     · 旧版コンバージョン：在场期间与构成角色视为同名（docs/08 §6.3-3）→ 用并查集合并别名
+   返回 null = 查不到这张卡（缺数据一律放行：软辅助纪律，绝不把正常操作变成死键）。 */
+function normCardName(string $s): string {
+    // 采集数据里「リ-スリット」与「リースリット」混用（CH-5153C）—— 唯一登记在案的 OCR 变体
+    return $s === 'リ-スリット・ノエル' ? 'リースリット・ノエル' : $s;
+}
+// 卡号 → 归一后的卡名（缺卡/缺名返回 null）。
+function cardNameKey(string $cid): ?string {
+    $c = cardRecord($cid);
+    if ($c === null) return null;
+    $n = normCardName(sstr($c['n'] ?? ''));
+    return $n === '' ? null : $n;
+}
+// 该卡的旧版コンバージョン别名（在场期间与构成角色视为同名，docs/08 §6.3-3）。
+// 只读这一张卡的 eff，**不遍历全库** —— 遍历 9728 张做并查集虽然正确，但每个 HTTP 请求都要重算一次
+// （PHP 的 static 不跨请求），回归脚本几千次请求会被这一处拖慢一个数量级。
+function cardNameAliases(string $cid): array {
+    $c = cardRecord($cid);
+    if ($c === null) return [];
+    $eff = sstr($c['eff'] ?? '');
+    if ($eff === '' || strpos($eff, 'コンバージョン') === false) return [];
+    $out = [];
+    if (preg_match_all('/コンバージョン\s*([^\s\[\]]+)/u', $eff, $m)) {
+        foreach ($m[1] as $one) {
+            $a = normCardName((string)$one);
+            if ($a !== '') $out[$a] = true;
+        }
+    }
+    return array_keys($out);
+}
+// 两张卡是否同名（规则 256-262）：卡名一致，或一方的コンバージョン别名等于另一方的卡名。
+// 与前端 validate.js 的 union-find 口径等价（该别名关系在卡池里是「派生 ⇄ 构成角色」的一层星形，
+// 没有多级链 —— 真要出现链，两端都各带别名时会自然命中）。
+function sameNameCards(string $cidA, string $cidB): bool {
+    $ka = cardNameKey($cidA);
+    $kb = cardNameKey($cidB);
+    if ($ka === null || $kb === null) return false;
+    if ($ka === $kb) return true;
+    $aa = cardNameAliases($cidA);
+    $ab = cardNameAliases($cidB);
+    if (in_array($kb, $aa, true) || in_array($ka, $ab, true)) return true;
+    foreach ($aa as $x) if (in_array($x, $ab, true)) return true;
+    return false;
 }
 /**
  * 卡号 → DMG（ダメージ）。返回 null = 数据缺失（调用方按「不猜」处理，绝不默认成 0 或 ap）。
@@ -200,6 +256,7 @@ function loadRoom(string $id): ?array {
     // v1.3 新增键的懒补：放在 loadRoom 而不是 applyOps，因为 act=state 也要下发 turn
     // （前端读 state.turn.phase 画阶段条），只在 op 路径补会让观战/对手视角拿到 undefined。
     ensureTurn($r);
+    ensureMode($r);     // 规则模式（auto/manual）：缺键一律 manual，老房间不会凭空变严
     ensureWakeup($r);   // 含老房间 'warmup' → 'wakeup' 的兼容读取
     ensureChain($r);    // v4.0：老房间没有 'chain' 键 → 补 null（读的时候照样一律 ?? null）
     ensureTriggers($r); // v4.0：老房间没有 'triggers' / 'triggerState' 键 → 补空结构
@@ -296,6 +353,12 @@ function newRoom(string $name, string $pass): array {
         //     ⚠️ 字段名刻意叫 drawn 而不是 warmupDone：老房间的键叫 'warmup'，W-08 用 /warmup/
         //     做「老键绝不能下发」的哨兵正则；一旦字段名里带上 warmup，哨兵会被自己人打红。
         'turn' => ['no' => 1, 'tp' => '1', 'phase' => 'start', 'drawn' => false],
+        /* 规则模式（本次新增）：auto = 服务端按规则守门（阶段/宣言权、费用原子化、搬运收敛、
+           双边主阶段窗口）；manual = 纯手动桌面（旧行为，一字不改）。
+           ⚠️ **默认 manual 是刻意的**：本字段出现之前建的房间、以及测试/工具脚本直接 act=create 建的房间
+           都没有它，全都会落进 manual —— 这样老房间与回归基线不会因为一个新开关凭空变红。
+           生产前端建房时按顶栏开关显式传 auto（见 app.js 建房调用）。 */
+        'mode' => 'manual',
         // v1.3 P0-1 术语更正：本回合已「唤醒」过的角色 id；规则 997 禁止同一角色两次。
         //  唤醒（990/994/997）= 已行动 → 未行动（field 上原地 r 1 → 0，见 op 'wakeup'）
         //  抽牌（1002/1005）  = 卡组から 2 枚抽牌 —— 是另一个手順，见 op 'warmup'
@@ -882,20 +945,26 @@ function downResolve(array &$r, string $seat, int $cidI,
        'a'    => 攻击者卡实例 id          // 攻方 AF 上的角色
        'd'    => 防御者卡实例 id | 0      // 守方 DF 上的角色；**0 = 守方不指定**（规则 1845 允许）
        'seat' => '1'|'2'                  // 攻方座位
-       'ph'   => 'defend'|'battle'|'result'
+       'ph'   => 'defend'|'battle'|'result'|'damage'
        'pri'  => '1'|'2'                  // 当前该谁表态（与 chain.priority 同一语义）
+       'prio' => ['1'=>bool,'2'=>bool]?    // 本场战斗里双方是否持有「優先」情報（battlePrio 写入）
+       'sp'   => [{i,seat,k,n}]?           // サポート 的数值修正（战斗结束时随 battle 消失）
+       'pendingDmg' => int?                // ph='damage' 时：守方还没表态的战斗伤害点数
      ]
 
    阶段流转（规则 1821-1833 的 ○進行）：
       declare 攻击（op attack）→ ph='defend'，等守方指定防御者或不指定
       op defend（指定 d）或不指定 → ph='battle'
       ph='battle' 是「バトル中宣言タイミング」，双方各可表态；双方都结束 → ph='result'
-      op battleResolve → 结算并清空 battle
+      op battleResolve → 结算；**若守方有シールド且还有未表态伤害 → ph='damage'**，
+        battle 不清空，由守方用 battleDamage 逐点选择（用盾 or 破弃牌库），结清后才清空
+      op battleDamage → 处理 pendingDmg 的 1 点或全部
 
    ⚠️ 本期**只做能一眼定死的部分**，两条明确的降级（都符合 AGENTS §0「不猜」）：
-     ① **优先（優先/通常）判定链不实现**：规则 1887-1900 的「優先」是卡效赋予的信息，
-        本数据集里没有任何卡能给出该信息（效果文本无此结构化字段），
-        所以一律按**通常**判定链执行（1868-1870）。这不是猜 —— 是没有 優先 信息时的正常路径。
+     ① 「優先」情報**不从自由文本解析**：cards.json 没有这个结构化字段。
+        改由玩家在战斗中用 battlePrio op 显式声明（= 把卡面效果给出的情報告诉引擎），
+        引擎再按 1864-1902 走两段式判定；没有 優先 情報时退化成通常链，
+        与旧实现逐字等价（回归基线不变）。
      ② **战斗中专有宣言（サポート/特殊能力/イベント）暂不接入 chain**：
         那要求 chain 与 battle 双向嵌套，属 S4。本期 ph='battle' 只提供「结束表态」这一个动作。
    ══════════════════════════════════════════════════════════════════════════ */
@@ -979,6 +1048,79 @@ function battleDefendCheck(array $r, array $b, string $seat, int $cidI): string 
 }
 
 /**
+ * 这张参战角色是否持有「優先」情報（規則 1864-1902 的两段式判定依据）。
+ *
+ * 为什么需要运行时来源：卡面原文里「バトルの結果について優先の情報を得ている」只出现在
+ * **特殊能力/效果文本**里，`cards.json` 没有对应的结构化字段（全库核对过）。按 AGENTS §0
+ * 「不猜」，引擎不能自己从自由文本里解析它 —— 所以由玩家在战斗中用 `battlePrio` op 显式声明
+ * （= 手动把卡面效果提供的「優先」情報告诉引擎），引擎据此走与规则书一致的两段式判定。
+ * 两个来源都认：
+ *   · `battle.prio[seat]` —— 本场战斗里该座位已声明持ち（战斗结束随 battle 清空）
+ *   · 卡实例上的 `prio`   —— 由将来的效果执行器直接写在卡上（本期不写，留接口）
+ */
+function battleHasPriority(array $r, string $seat, array $card): bool {
+    if (!empty($card['prio'])) return true;
+    $b = battleOf($r);
+    if ($b !== null && isset($b['prio'][$seat])) {
+        // 两种写法都认：按座位（布尔）或按角色实例 id（更精确，将来的效果执行器可直接写）
+        if ($b['prio'][$seat] === true) return true;
+        if (is_array($b['prio'][$seat]) && !empty($b['prio'][$seat][(int)($card['i'] ?? 0)])) return true;
+    }
+    // 卡面能力里若出现名为「優先」的条目也认（当前卡池无此名，留接口，不解析自由文本）
+    $cid = sstr($card['c'] ?? '');
+    if ($cid !== '' && function_exists('lycee_card_abilities')) {
+        foreach (lycee_card_abilities($cid) as $ab) {
+            if (sstr($ab['name'] ?? '') === '優先') return true;
+        }
+    }
+    return false;
+}
+/**
+ * 战斗中的宣言限制（規則 1850）：主要阶段的宣言タイミング在战斗中是**不提供**的，
+ * 只有サポート・特殊能力・イベント・基本能力里「战斗中可用」的那些（サポーター等）才行。
+ * 判据只取两条**有明文**的：
+ *   ① 卡面写「バトル中に使用できない」（四条ステップ系基本能力正文都写着这句 —— 2057-2103）；
+ *   ② 名字就是ステップ系（即便某张卡的正文被采集漏了，名字也不会漏）。
+ * 其余基本能力**一律放行**：哪些能在战斗中宣言取决于卡效语义，靠自由文本猜就是猜（AGENTS §0）。
+ */
+function battleAbilityDeny(array $e): string {
+    $name = sstr($e['name'] ?? '');
+    $text = sstr($e['text'] ?? '');
+    if (in_array($name, ['ステップ', 'サイドステップ', 'オーダーステップ', 'オーダーチェンジ'], true))
+        return '「' . $name . '」只能在主要阶段使用，战斗中不能宣言';
+    if (strpos($text, 'バトル中に使用できない') !== false)
+        return '这条能力写明战斗中不能使用';
+    return '';
+}
+
+// 「優先」情報的声明（battlePrio）合法性。与 attack/defend 同构：拒绝在压快照之前分流。
+function battlePrioCheck(array $r, string $seat, int $cidI): string {
+    $b = battleOf($r);
+    if ($b === null) return '当前没有进行中的战斗';
+    if (sstr($b['ph'] ?? '') === 'defend') return '还在等对方指定防御者，现在不能声明战斗情報';
+    if (sstr($b['ph'] ?? '') === 'damage') return '战斗伤害还没处理完，先处理伤害';
+    $found = false;
+    foreach (($r['zones'][$seat]['field'] ?? []) as $c) if ((int)($c['i'] ?? 0) === $cidI) { $found = true; break; }
+    if (!$found) return '只能给自己场上的角色声明战斗情報';
+    if ((int)($b['a'] ?? 0) !== $cidI && (int)($b['d'] ?? 0) !== $cidI)
+        return '这个角色不是本场战斗的参加角色';
+    return '';
+}
+// 守方逐点处理战斗伤害（battleDamage）的合法性。
+function battleDamageCheck(array $r, string $seat, array $op): string {
+    $b = battleOf($r);
+    if ($b === null) return '当前没有进行中的战斗';
+    if (sstr($b['ph'] ?? '') !== 'damage') return '现在没有待处理的战斗伤害';
+    $foe = chainSeat(sstr($b['seat'] ?? ''));
+    if ($seat !== $foe) return '战斗伤害由受到伤害的一方（守方）处理';
+    if ((int)($b['pendingDmg'] ?? 0) <= 0) return '没有待处理的战斗伤害点数';
+    $via = sstr($op['via'] ?? 'deck');
+    if ($via !== 'shield' && $via !== 'deck') return '处理方式只能是「用盾代受」或「破弃牌库」';
+    if ($via === 'shield' && shieldCount($r, $seat) <= 0) return '盾区没有卡，无法用盾代受';
+    return '';
+}
+
+/**
  * 战斗结果结算（规则 1857-1871 的 □バトル結果，逐条对应手顺 1-12）。
  *
  * 返回 ['log'=>[...], 'attackerDown'=>bool, 'defenderDown'=>bool, 'damage'=>int]
@@ -1004,7 +1146,7 @@ function battleResolve(array &$r, array $b, callable $log): array {
 
     // 找攻击者（必须还在场，否则战斗中断 —— 规则 1814-1819「バトルの中断」）
     $ai = (int)($b['a'] ?? 0);
-    $atk = null; $ak = null; $atkSeat = $seat;
+    $atk = null; $ak = null;
     foreach (($r['zones'][$seat]['field'] ?? []) as $k => $c) if ((int)($c['i'] ?? 0) === $ai) { $atk = $c; $ak = $k; break; }
     if ($atk === null) { $log('战斗中断：攻击者已不在场上'); return $out; }
 
@@ -1020,13 +1162,16 @@ function battleResolve(array &$r, array $b, callable $log): array {
             return $out;
         }
         $out['damage'] = $dmg;
-        $applied = 0;
+        $applied = 0; $stopped = '';
         for ($i = 0; $i < $dmg; $i++) {
             $res = damageDiscard($r, $foe, false);
             if (!empty($res['ask'])) {
-                // 守方有シールド：**不替玩家决定**，剩下未处理的部分交给手动（规则 2338 是「可以」）
-                $log('战斗伤害 ' . $dmg . ' 点：已处理 ' . $applied . ' 点，剩余 ' . ($dmg - $applied)
-                    . ' 点因对方持有シールド需其本人决定（可选用シールド代受）');
+                // 守方有シールド：**不替玩家决定**（规则 2338 是「可以」）。
+                // 2026-12-10 修正：不再把剩余伤害「一刀切交给手动」—— 那会让「用盾代受 or 破弃牌库」
+                // 这个**每一点都要问一次**的权利凭空消失（也等于替玩家放弃了盾）。
+                // 改成把剩余点数挂到 battle.pendingDmg，由守方用 battleDamage op 逐点表态；
+                // 期间 battle 停在 ph='damage'，结清后才清空（见 case 'battleDamage'）。
+                $stopped = '盾';
                 break;
             }
             if (empty($res['done'])) { $log('战斗伤害中断：' . sstr($res['reason'] ?? '')); break; }
@@ -1037,6 +1182,13 @@ function battleResolve(array &$r, array $b, callable $log): array {
             $applied++;
         }
         if ($applied > 0) $log('战斗伤害：' . $applied . ' 点 → 对方牌库破弃 ' . $applied . ' 张');
+        $left = $dmg - $applied;
+        if ($left > 0 && $stopped === '盾') {
+            $r['battle']['pendingDmg'] = $left;
+            $r['battle']['ph'] = 'damage';
+            $out['pending'] = $left;
+            $log('战斗伤害还剩 ' . $left . ' 点：对方持有シールド，由对方逐点选择「用盾代受」或「破弃牌库」');
+        }
         return $out;
     }
 
@@ -1065,15 +1217,41 @@ function battleResolve(array &$r, array $b, callable $log): array {
         . '）vs ' . sstr($df['c'] ?? '') . '（AP' . var_export($dAp, true) . '/DP' . var_export($dDp, true) . '）');
 
     // 5/9. 攻击判定：攻方 AP > 守方 DP → 守方得「ダウン情報」（1884）
-    $defDown = ($aAp !== null && $dDp !== null && $aAp > $dDp);
     // 10. 守方反击：守方 AP > 攻方 DP → 攻方得「ダウン情報」
-    $atkDown = ($dAp !== null && $aDp !== null && $dAp > $aDp);
     if ($aAp === null || $dDp === null || $dAp === null || $aDp === null) {
         $log('战斗判定中止：AP/DP 数据缺失，结果请手动处理（不猜）');
         return $out;
     }
-    $log('攻击判定：' . ($defDown ? '攻方 AP' . $aAp . ' > 守方 DP' . $dDp . ' → 守方ダウン' : '未击穿守方 DP' . $dDp));
-    $log('反击判定：' . ($atkDown ? '守方 AP' . $dAp . ' > 攻方 DP' . $aDp . ' → 攻方ダウン' : '未击穿攻方 DP' . $aDp));
+    /* ── 規則 1864-1902：優先 / 通常 两段式判定 ────────────────────────────
+       手順：
+         5. 攻撃の判定（優先）—— 只有攻方有「優先」才进行（1888）
+         6. 防御の判定（優先）—— 只有守方有「優先」才进行（1892）
+         7. ダウンの解決（優先）—— 任一方有「優先」且**另一方**有ダウン情報时进行（1912）
+         8. 任一方处于ダウン → 跳到 12（= 跳过下面全部）
+         9. 攻撃の判定（通常）—— **5 没有进行时**才进行（1896）
+        10. 防御の判定（通常）—— **6 没有进行时**才进行（1899）
+        11. ダウンの解決（通常）—— 任一方有ダウン情報时进行（1916）
+       2026-12-10 前这里只走「通常」链（注释说数据里没有 優先 情報）。现在：
+         · `battleHasPriority()` 认 `battle.prio[seat]`（玩家用 battlePrio op 显式声明）与卡上 `prio`；
+         · 没有 優先 情報时，两段式退化成**与旧实现逐字等价**的通常链（SL-01 前的回归基线不变）。
+       ダウンの解決顺序按 1906/1907：**先守方、后攻方**。 */
+    $ap = battleHasPriority($r, $seat, $atk);
+    $dp = battleHasPriority($r, $foe, $df);
+    $defDownInfo = false; $atkDownInfo = false;
+
+    // 手順5/6：優先判定
+    if ($ap) {
+        if ($aAp > $dDp) { $defDownInfo = true; $log('攻撃判定（優先）：攻方 AP' . $aAp . ' > 守方 DP' . $dDp . ' → 守方ダウン'); }
+        else $log('攻撃判定（優先）：未击穿守方 DP' . $dDp);
+    }
+    if ($dp) {
+        if ($dAp > $aDp) { $atkDownInfo = true; $log('防御判定（優先）：守方 AP' . $dAp . ' > 攻方 DP' . $aDp . ' → 攻方ダウン'); }
+        else $log('防御判定（優先）：未击穿攻方 DP' . $aDp);
+    }
+
+    // 手順7/8：優先ダウンの解決 —— 一旦进行，就跳到 12（1867）
+    $prioResolved = ($ap && $defDownInfo) || ($dp && $atkDownInfo);
+    $defDown = false; $atkDown = false;
 
     // 7/11. ダウンの解決：**先打标记，再兑现破弃**（1903-1909 / 2201）。
     //      用 downMark + downResolve 两个既有函数，不另写一套破弃逻辑。
@@ -1082,8 +1260,29 @@ function battleResolve(array &$r, array $b, callable $log): array {
         triggerOnDown($rr, $s, $i, $c, 'battle_end');
         triggerOnLeave($rr, $s, $c, 'battle_end');
     };
-    if ($defDown) { downMark($r, $foe, $di);  downResolve($r, $foe, $di, null, null, $onBattleDown); }
-    if ($atkDown) { downMark($r, $seat, $ai); downResolve($r, $seat, $ai, null, null, $onBattleDown); }
+    $applyDowns = function (bool $dInfo, bool $aInfo) use (&$r, $foe, $di, $seat, $ai, $onBattleDown): array {
+        $gotD = false; $gotA = false;
+        if ($dInfo) { downMark($r, $foe, $di);  $gotD = (downResolve($r, $foe, $di, null, null, $onBattleDown) === 'trashed'); }
+        if ($aInfo) { downMark($r, $seat, $ai); $gotA = (downResolve($r, $seat, $ai, null, null, $onBattleDown) === 'trashed'); }
+        return [$gotD, $gotA];
+    };
+
+    if ($prioResolved) {
+        [$defDown, $atkDown] = $applyDowns($defDownInfo, $atkDownInfo);
+        $log('ダウン解決（優先）完成：一方已倒下 → 本场战斗不进行通常判定');
+    } else {
+        // 手順9/10：通常判定（各自只在「该侧的優先判定没有进行」时）
+        if (!$ap) {
+            if ($aAp > $dDp) { $defDownInfo = true; $log('攻撃判定（通常）：攻方 AP' . $aAp . ' > 守方 DP' . $dDp . ' → 守方ダウン'); }
+            else $log('攻撃判定（通常）：未击穿守方 DP' . $dDp);
+        }
+        if (!$dp) {
+            if ($dAp > $aDp) { $atkDownInfo = true; $log('防御判定（通常）：守方 AP' . $dAp . ' > 攻方 DP' . $aDp . ' → 攻方ダウン'); }
+            else $log('防御判定（通常）：未击穿攻方 DP' . $aDp);
+        }
+        // 手順11：通常ダウンの解決
+        if ($defDownInfo || $atkDownInfo) [$defDown, $atkDown] = $applyDowns($defDownInfo, $atkDownInfo);
+    }
 
     // 战斗结束时点（规则 2205-2210）：本角色参加、未ダウン、且对战角色ダウン → 登记 ボーナス / デッキ・ボーナス
     if ($defDown && !$atkDown) triggerOnBattleEnd($r, $seat, $atk);
@@ -2032,6 +2231,28 @@ function turnLimitDeny(array $card, string $what): string
     return '这个角色刚登场，本回合不能' . $what . '（到自己回合开始时才解除）';
 }
 
+/* 同名角色不能重复登场（规则 1406）：服务端**权威**校验，不依赖前端软提示。
+   ⚠️ 只在 `$fromHand && layer==='char'` 时调用（见 fieldPlacement）：场内换格 / 从横置区拿回 /
+      卡组顶底都不是「登场」，对它们判同名会把合法搬运全拦死（与 S-U08 同一条纪律）。
+   已存在角色按「正面」计：盖伏角色（f===false）在规则上仍是场上的角色卡，但本项目的
+   同名拦截与前端一致，只对**正面**角色生效（盖伏是隐藏信息，服务端替玩家猜它叫什么不好）。
+   缺卡名 / 卡号不在库 → 放行（软辅助纪律）。 */
+function sameNameDeny(array $r, string $seat, string $cardNo, int $cidI): string {
+    if (cardNameKey($cardNo) === null) return '';
+    foreach (['field', TAPPED] as $zn) {
+        foreach (($r['zones'][$seat][$zn] ?? []) as $c) {
+            if (!is_array($c)) continue;
+            if ((int)($c['i'] ?? 0) === $cidI) continue;
+            if (($c['f'] ?? true) === false) continue;
+            $lay = sstr($c['layer'] ?? '');
+            if (!in_array($lay, ['char', 'area', 'item', 'other'], true)) $lay = cardLayer(sstr($c['c'] ?? ''));
+            if ($lay !== 'char') continue;
+            $other = sstr($c['c'] ?? '');
+            if ($other !== '' && sameNameCards($cardNo, $other)) return '己方场上已有同名角色，不能重复登场';
+        }
+    }
+    return '';
+}
 function fieldPlacement(array $r, string $seat, string $layer, string $slot, int $cidI, int $hostId = 0,
                         string $cardNo = '', bool $fromHand = false): array {
     // 登场制限必须在「自动补位」之前看玩家**实际要的**格：没指格位时是服务端自己在挑，
@@ -2040,6 +2261,15 @@ function fieldPlacement(array $r, string $seat, string $layer, string $slot, int
         $allow = posLimitSlots($cardNo);
         if ($allow !== null && !in_array($slot, $allow, true))
             return ['slot' => $slot, 'trash' => '', 'host' => 0, 'deny' => '这张卡不能登场到该格位'];
+    }
+    // 同名拦截（规则 1406）：与登场制限同一个窄范围 —— 只判「手牌角色登场」。
+    // 判据在 sameNameDeny()（唯一实现），不在这里再抄一遍；失败是**拒绝**（deny），不是破弃。
+    // ⚠️ 只在 auto 模式判：它要读 cards.json 的卡名（5.6MB/请求）。manual 是纯手动桌面，
+    //    同名规则由前端软提示负责；把这条硬校验强加给每个「手牌上场」请求，会让整轮回归慢一个数量级，
+    //    而 manual 本来就不承担权威守门的职责（见 newRoom 的 mode 注释）。
+    if (roomIsAuto($r) && $fromHand && $layer === 'char' && $cardNo !== '') {
+        $sn = sameNameDeny($r, $seat, $cardNo, $cidI);
+        if ($sn !== '') return ['slot' => $slot, 'trash' => '', 'host' => 0, 'deny' => $sn];
     }
     if (!in_array($slot, SLOTS, true)) $slot = (string)(firstEmptySlot($r['zones'][$seat] ?? [], $layer) ?? '');
     if (!in_array($slot, SLOTS, true)) return ['slot' => '', 'trash' => '6 格已满，卡被破坏', 'host' => 0, 'deny' => ''];
@@ -2108,6 +2338,28 @@ function movePosDeny(array $r, string $seat, array $op): string {
     }
     return '';
 }
+// 规则模式下的搬运收敛（docs/41 §4.2）：auto 模式下「手牌 → 场上」必须走宣言（declare），
+// 不许用无校验的 move 把角色/事件直接摆上场 —— 那等于绕开同名、站位、登场回合限制与费用。
+// ⚠️ 只拦 hand→field；其余搬运（场内换位、进墓地/横置区/除外、交付给对手）一律照旧：
+//    那是纯手动桌面必须保留的自由度，全拦会把界面变成死键。
+// `testNoTurnLimit` 是**测试专用旁路**（与登场回合限制共用同一个开关）：回归脚本大量用
+// move 做「摆上去再测别的」的准备，它们验的不是这条规则；真实规则由新增的 e2e SM-01 钉住。
+function moveModeDeny(array $r, string $seat, array $op): string {
+    if (!roomIsAuto($r)) return '';
+    if (sstr($op['zone'] ?? '') !== 'field') return '';
+    if (!empty($op['testNoTurnLimit'])) return '';
+    $ids = $op['ids'] ?? [];
+    if (!is_array($ids)) return '';
+    $want = [];
+    foreach ($ids as $one) if (is_scalar($one) && (int)$one > 0) $want[(int)$one] = true;
+    if (!$want) return '';
+    foreach (($r['zones'][$seat]['hand'] ?? []) as $c) {
+        if (!isset($want[(int)($c['i'] ?? 0)])) continue;
+        return '自动结算模式下，手牌上场要走「宣言」：请把手牌拖到宣言区或格位，不能用搬运直接摆上场';
+    }
+    return '';
+}
+
 // 破棄统一入口（0240/0310：越界一律「先进墓地 + 写日志」，不是拒绝操作）
 function trashCard(array &$r, string $seat, array $card): void {
     unset($card['slot'], $card['layer'], $card['host'], $card['fromSlot'], $card['x'], $card['y']);
@@ -2254,8 +2506,27 @@ function ensureTurn(array &$r): void {
     if (!in_array($ph, ['start', 'main', 'end'], true)) $ph = 'start';
     // 老房间（v1.3 及更早）没有这个键 → 默认「本回合还没抽」，否则老房间一开就永远抽不了牌。
     $done = !empty($t['drawn']);
-    $r['turn'] = ['no' => $no, 'tp' => $tp, 'phase' => $ph, 'drawn' => $done];
+    /* 2026-12-10（规则 0522）：主阶段的「宣言权」是**双边流转**的，不是 TP 独占。
+       0522 手顺 2→3→4→7：TP 宣言 → TP 选择结束 → **NTP 选择结束或宣言** → 才进主阶段结束。
+       这两个键就是这一步的状态机：
+         mainPri  = 当前持有主阶段宣言权的座位（start/main 重置为 TP）
+         mainPass = 各自「已放弃主阶段窗口」的标记（进入 main 时清零）
+       ⚠️ 必须在这里补齐而不是只在 phaseNext 里写：老房间（没有这两个键）一进 main 就读不到，
+          而读的地方一律用 `?? $tp` 兜底 —— 两处兜底迟早不同步，所以统一在唯一的规整点补齐。 */
+    $mainPri = sstr($t['mainPri'] ?? '');
+    if ($mainPri !== '1' && $mainPri !== '2') $mainPri = $tp;
+    $mp = $t['mainPass'] ?? null;
+    $r['turn'] = ['no' => $no, 'tp' => $tp, 'phase' => $ph, 'drawn' => $done,
+                  'mainPri' => $mainPri,
+                  'mainPass' => ['1' => !empty($mp['1']), '2' => !empty($mp['2'])]];
 }
+/* 房间规则模式（见 newRoom 里的注释）。缺键 = manual：老房间与程序化建房保持旧行为。 */
+function ensureMode(array &$r): void {
+    $m = sstr($r['mode'] ?? '');
+    if ($m !== 'auto') $m = 'manual';   // 只认 'auto'；其余（含脏值 / 旧房间缺失）= manual
+    $r['mode'] = $m;
+}
+function roomIsAuto(array $r): bool { return sstr($r['mode'] ?? 'manual') === 'auto'; }
 // 阶段名 → 日志/展示用日文。三处（phaseNext 前后缀、turnPass 落点）共用一份，避免拼错片假名。
 function phaseLabel(string $ph): string {
     if ($ph === 'main') return '主要阶段';
@@ -2449,6 +2720,9 @@ function chainAbilityEntry(array $r, string $seat, int $i, int $n): array {
     }
 
     return ['ok' => true, 'i' => $i, 'n' => $n, 'cid' => $cid,
+            // cost 一并回传：原子支付（tapIds）要判「这条能力是否要求 [T]」，
+            // 判据只能来自 abilities.php 的解析结果，绝不在调用点重新解析 eff。
+            'cost' => (isset($e['cost']) && is_array($e['cost'])) ? $e['cost'] : [],
             'name' => sstr($e['name'] ?? ''), 'text' => sstr($e['text'] ?? ''),
             'limit' => $limit, 'used' => $limit > 0 ? abilityUsedCount($r, $seat, $i, $n) : 0];
 }
@@ -2634,6 +2908,114 @@ function chainFlushCost(array &$r, string $seat, int $seq, array $keepIds = []):
     $r['zones'][$seat]['decl'] = $keep;
     return $n;
 }
+/* ── 原子支付（规则 0603 / 1197）────────────────────────────────────────────
+   规则 0603 的宣言手顺是「主要素指定 → 对象指定 → **使用代偿支付** → 宣言成立」，
+   NOTES（1164）说 [T] 就在这一刻支付；1197 说「手札からコストとして支払うカードは
+   **宣言の処理時**にゴミ箱に置かれています」—— 即费用卡在宣言成立时就已经进墓地，
+   不是等结算才进。旧实现把费用卡停在宣言区（pd=1）到 resolve，与原文不符。
+   本次：同一次 declare/respond 请求里带 costIds / tapIds → **当场扣掉**；
+   旧的两步 payCost 保留为兼容路径（AI/老前端/老房间），但 auto 模式下也改为直接进墓地。
+   ──────────────────────────────────────────────────────────────────────────── */
+// 自己的链上还有没付清的条目？（用于挡住「先开宣言、不付钱就 pass/继续对应」的漏洞）
+function chainOwnUnpaid(?array $ch, string $seat): bool {
+    if ($ch === null) return false;
+    foreach ($ch['items'] as $it) {
+        if (sstr($it['seat'] ?? '') !== $seat) continue;
+        if (($it['paid'] ?? null) !== true) return true;
+    }
+    return false;
+}
+// 把 costIds（手牌）与 tapIds（场上角色）真正扣掉。返回实际破弃的费用卡张数。
+// ⚠️ 只处理**已经通过 chainPrecheck 校验**的 id；这里再查一次是为了避开同一请求内的竞态
+//    （前面几条 op 刚把某张手牌付掉）—— 查不到就跳过，绝不凭空扣一张不存在的卡。
+function chainCommitAtomicCost(array &$r, string $seat, array $op, int $seq): int {
+    $costIds = is_array($op['costIds'] ?? null) ? $op['costIds'] : [];
+    $tapIds  = is_array($op['tapIds'] ?? null) ? $op['tapIds'] : [];
+    $trashed = 0;
+    foreach ($costIds as $one) {
+        if (!is_scalar($one)) continue;
+        $c = removeCard($r, $seat, 'hand', (int)$one);
+        if ($c === null) continue;
+        unset($c['dq'], $c['g'], $c['ref'], $c['pd'], $c['stack']);
+        trashCard($r, $seat, $c);
+        $trashed++;
+    }
+    foreach ($tapIds as $one) {
+        if (!is_scalar($one)) continue;
+        $tid = (int)$one;
+        foreach (($r['zones'][$seat]['field'] ?? []) as $k => $fc) {
+            if ((int)($fc['i'] ?? 0) !== $tid) continue;
+            if ((int)($fc['r'] ?? 0) === 1) break;   // 已行动：预检已挡，这里不重复改
+            $r['zones'][$seat]['field'][$k]['r'] = 1;
+            addLog($r, $seat, '支付 [T]：卡 ' . $tid . ' 原地旋转，进入「行動済み状態」');
+            break;
+        }
+    }
+    return $trashed;
+}
+// 一次 declare/respond 的原子代偿校验。返回 '' = 通过。$srcCard = 宣言本体的卡号（能力宣言传 ''）。
+// $abilCost = 能力条目的 cost（含 'T' 时要求 tapIds）。返回值给玩家看，**不含规则行号**。
+function chainAtomicCostError(array $r, string $seat, array $op, string $srcCard, int $declId, array $abilCost = []): string {
+    $costIds = is_array($op['costIds'] ?? null) ? $op['costIds'] : [];
+    $tapIds  = is_array($op['tapIds'] ?? null) ? $op['tapIds'] : [];
+    if (array_key_exists('costIds', $op) && !is_array($op['costIds'])) return '费用卡要用手牌实例 id 数组指定';
+    if (array_key_exists('tapIds', $op) && !is_array($op['tapIds'])) return '要支付 [T] 的角色要用场上角色实例 id 数组指定';
+    $seen = [];
+    foreach ($costIds as $one) {
+        if (!is_scalar($one) || (int)$one <= 0) return '费用卡要用手牌实例 id 数组指定';
+        $oid = (int)$one;
+        if (isset($seen[$oid])) return '同一张费用卡不能重复指定';
+        $seen[$oid] = true;
+        if ($oid === $declId) return '正在宣言的卡本身不能同时当费用卡';
+        if (chainInHand($r, $seat, $oid) === null) return '卡 ' . $oid . ' 不在自己的手牌，不能作为费用支付';
+    }
+    $seenT = [];
+    foreach ($tapIds as $one) {
+        if (!is_scalar($one) || (int)$one <= 0) return '要支付 [T] 的角色要用场上角色实例 id 数组指定';
+        if (isset($seenT[(int)$one])) return '同一个角色不能重复支付 [T]';
+        $seenT[(int)$one] = true;
+    }
+    if ($tapIds) {
+        [$tapOk, $tapBlocked] = paySplit($r, $seat, ['ids' => $tapIds]);
+        if ($tapBlocked) return '无法支付 [T]：' . $tapBlocked[0][1];
+        if (count($tapOk) !== count($tapIds)) return '存在无法支付 [T] 的角色';
+    }
+    $needTap = in_array('T', $abilCost, true);
+    // auto 模式：要求 [T] 的代偿必须当场指定 1 个角色（宣言成立前支付，规则 0603/1164）。
+    // manual 模式：保持旧行为 —— 代偿由玩家自己用 pay op 处理，卡能力宣言只做「能不能宣言」判定。
+    if ($needTap && roomIsAuto($r) && count($tapIds) !== 1)
+        return '这条能力的使用代偿要支付 [T]：请指定 1 个未行动的自己场上角色';
+    if (!$needTap && count($tapIds) > 0 && $abilCost) return '这条能力不需要支付 [T]';
+
+    // 费用属性匹配（规则 1216-1276）：数量必须正好，属性按多重集包含。
+    $need = ($srcCard !== '') ? cardCostInfo($srcCard) : null;
+    $needCost = ($need !== null && !empty($need['cost'])) ? $need['cost'] : [];
+    if ($needCost) {
+        if (!$costIds) {
+            // 没给费用卡：auto 模式必须当场付清（链条目入链时就得 paid=true）；
+            // manual 模式保留旧两步路径（先 declare、再 payCost）—— 老客户端/老房间不受影响。
+            return roomIsAuto($r) ? '宣言这张卡必须同一次提交费用卡（' . count($needCost) . ' 张）' : '';
+        }
+        if (count($costIds) !== count($needCost))
+            return '这张卡需要 ' . count($needCost) . ' 张费用卡，实际给了 ' . count($costIds) . ' 张';
+        $aList = []; $dataOk = true;
+        foreach ($costIds as $one) {
+            $hc = chainInHand($r, $seat, (int)$one);
+            if ($hc === null) return '卡 ' . (int)$one . ' 不在自己的手牌，不能作为费用支付';
+            $ci = cardCostInfo(sstr($hc['c'] ?? ''));
+            if ($ci === null) { $dataOk = false; continue; }   // 卡号不在库：数据缺失 → 放行（软辅助纪律）
+            $aList[] = $ci['a'];
+        }
+        if ($dataOk) {
+            $err = costMatchError($needCost, $aList);
+            if ($err !== '') return $err;
+        }
+    } elseif (count($costIds) > 0) {
+        return '这张卡不需要费用卡';
+    }
+    return '';
+}
+
 // 找「自己那条待付费的宣言」的下标：$seq>0 时按 seq 精确匹配，否则取自己最后一条未付清的。
 function chainCostIndex(array $ch, string $seat, int $seq): ?int {
     $hit = null;
@@ -2676,10 +3058,12 @@ function chainPrecheck(array $r, string $seat, array $op): string {
     $seq = (int)($op['seq'] ?? 0);
     $src = null;      // 待处理的卡（declare / respond 用）
     $cid = 0;
-    // 能力对应（P2-b）：只有 respond 支持「无卡支路」；declare 的空 ids 能力宣言是另一条既有语义，一字不动。
+    // 能力宣言/能力对应（P2-b）：**declare 与 respond 都支持**无卡支路。
+    // 2026-12-10 起 declare 也解析 ability —— 否则战斗中的能力宣言（`ids:[]`）无法判定
+    // 「是哪条能力」，规则 1850 的禁止项（ステップ系）就无从拦截。
     // 形状不合法（ability 不是对象 / i,n 非标量）→ 直接拒绝，绝不静默退回「从手牌选卡」那条路。
     $abil = null;
-    if ($t === 'respond' && array_key_exists('ability', $op)) {
+    if (($t === 'declare' || $t === 'respond') && array_key_exists('ability', $op)) {
         $abil = chainAbilityArg($op);
         if (isset($abil['err'])) return (string)$abil['err'];
     }
@@ -2713,14 +3097,18 @@ function chainPrecheck(array $r, string $seat, array $op): string {
             $src = $cid > 0 ? chainInHand($r, $seat, $cid) : null;   // 能力宣言没有卡，$cid=0
             if ($cid > 0 && $src === null) return '卡 ' . $cid . ' 不在自己的手牌，不能宣言';
             if ($ch !== null && $cid > 0 && chainHasCard($ch, $cid)) return '卡 ' . $cid . ' 已经在连锁里了';
+            // 未付清的宣言不能继续叠加：auto 模式下旧两步路径不该再存在，出现就是异常状态；
+            // manual 模式保留旧行为（先 declare 再 payCost 是本项目长期的兼容路径，测试也按它写）。
+            // 只挡**自己的**条目，不挡对手（否则会在优先权不在自己时死锁）。
+            if (roomIsAuto($r) && chainOwnUnpaid($ch, $seat)) return '自己还有没付清费用的宣言，先支付费用再继续';
             /* ── S4：战斗中专有宣言（规则 1826-1830 / 1850）────────────────────
                战斗中也会提供宣言时点（バトル中宣言タイミング），此时能宣言的东西**比主阶段窄得多**：
                规则 1850「バトル中の宣言タイミングに、メインフェイズ中の宣言タイミングは提供されません。
                通常、サポート・特殊能力・イベント・基本能力（サポーター等が使用可能。ステップ等は不可）のみです。」
                → 收窄为：**EV（事件卡）+ 角色能力宣言**。
                  手牌角色卡（登場）/ 道具 / 场地 在战斗中都不许宣言 —— 那些是主阶段专属行动。
-               ⚠️ 不判「サポーター vs ステップ」这个细分：那取决于能力名（`abilities.php` 已有条目），
-                  但「哪些基本能力能在战斗中宣言」属卡效语义，本期不猜（AGENTS §0），统一放行能力宣言。
+               → 能力宣言必须能**指名到具体能力**（abil 支路），再由 battleAbilityDeny() 拦 1850 点名的
+                 ステップ系 / 卡面写「バトル中に使用できない」的能力。不再「统一放行能力宣言」。
             */
             $battle = battleOf($r);
             if ($battle !== null) {
@@ -2729,8 +3117,14 @@ function chainPrecheck(array $r, string $seat, array $op): string {
                         ? '还在等对方指定防御者，现在不能宣言'
                         : '战斗已进入结算窗口，不能再宣言';
                 if ($battle['pri'] !== $seat) return '现在不是自己的战斗宣言时机（优先权在 P' . $battle['pri'] . '）';
-                // 能力宣言（$cid=0）放行；有卡时必须是非角色层（EV）
-                if ($cid > 0) {
+                // 能力宣言：必须带 ability（否则不知道是哪条能力，无法判 1850）
+                if ($cid === 0) {
+                    if ($abil === null) return '战斗中的能力宣言要指定角色与能力序号';
+                    $hitA = chainAbilityEntry($r, $seat, (int)$abil['i'], (int)$abil['n']);
+                    if (($hitA['ok'] ?? false) !== true) return (string)($hitA['msg'] ?? '这条能力现在不能宣言');
+                    $denyA = battleAbilityDeny($hitA);
+                    if ($denyA !== '') return $denyA;
+                } else {
                     $lay = sstr($src['layer'] ?? '');
                     if (!in_array($lay, ['char', 'area', 'item', 'other'], true)) $lay = cardLayer(sstr($src['c'] ?? ''));
                     if ($lay !== 'other')
@@ -2754,6 +3148,34 @@ function chainPrecheck(array $r, string $seat, array $op): string {
                     if (($pv['deny'] ?? '') !== '') return (string)$pv['deny'];
                 }
             }
+            /* ── 主阶段的「宣言权」守门（规则 0522 / 0810 / 1400-1401）────────────
+               auto 模式才启用（manual = 纯手动桌面，旧行为一字不改）：
+                 · 必须处于 main 阶段（start/end 只提供各自的时点手顺，不提供宣言タイミング）
+                 · 当前座位必须是 mainPri（0522 的 2→3→4→5 双边流转，不是 TP 独占）
+                 · NTP 自己的主阶段窗口里**不能登场角色/道具/场地**（0810/0814/0815 都写「自分がTPの
+                   メインフェイズ」），事件卡与能力宣言不受此限
+               ⚠️ 这些拦截放在正式结算之前：被拒的声明不压快照、rev 不动。 */
+            if ($battle === null && roomIsAuto($r)) {
+                $phA = sstr($r['turn']['phase'] ?? 'start');
+                $tpA = sstr($r['turn']['tp'] ?? '1');
+                $priA = sstr($r['turn']['mainPri'] ?? $tpA);
+                if ($phA !== 'main') return '只能在主要阶段宣言（当前是' . phaseLabel($phA) . '）';
+                if ($seat !== $priA) return '现在不是自己的主阶段宣言时机（轮到 P' . $priA . '）';
+                if ($src !== null && $seat !== $tpA) {
+                    $lay2 = sstr($src['layer'] ?? '');
+                    if (!in_array($lay2, ['char', 'area', 'item', 'other'], true)) $lay2 = cardLayer(sstr($src['c'] ?? ''));
+                    if ($lay2 !== 'other') return '非回合玩家不能在对手的主要阶段让角色/道具/场地登场';
+                }
+            }
+            // 原子支付（规则 0603 / 1197）：本请求里带的 costIds / tapIds 当场校验。
+            $abilCost = [];
+            if ($abil !== null) {
+                $hitC = chainAbilityEntry($r, $seat, (int)$abil['i'], (int)$abil['n']);
+                if (($hitC['ok'] ?? false) !== true) return (string)($hitC['msg'] ?? '这条能力现在不能宣言');
+                $abilCost = (isset($hitC['cost']) && is_array($hitC['cost'])) ? $hitC['cost'] : [];
+            }
+            $payErr = chainAtomicCostError($r, $seat, $op, $src !== null ? sstr($src['c'] ?? '') : '', $cid, $abilCost);
+            if ($payErr !== '') return $payErr;
             return '';
         }
         case 'payCost': {
@@ -2803,12 +3225,14 @@ function chainPrecheck(array $r, string $seat, array $op): string {
             if ($ch === null) return '没有进行中的连锁，无法放弃对应';
             if ($ch['window'] !== 'response') return '现在不是对应窗口（当前阶段：' . ($ch['window'] === 'resolve' ? '结算' : '宣言') . '）';
             if ($ch['priority'] !== $seat) return '现在不是自己的对应时机（优先权在 P' . $ch['priority'] . '）';
+            if (roomIsAuto($r) && chainOwnUnpaid($ch, $seat)) return '自己还有没付清费用的宣言，先支付费用再放弃对应';
             return '';
         }
         case 'respond': {
             if ($ch === null) return '没有进行中的连锁，无法对应';
             if ($ch['window'] !== 'response') return '现在不是对应窗口';
             if ($ch['priority'] !== $seat) return '现在不是自己的对应时机（优先权在 P' . $ch['priority'] . '）';
+            if (chainOwnUnpaid($ch, $seat)) return '自己还有没付清费用的宣言，先支付费用再继续';
             // 对应只能针对**对手**的宣言 —— 判据是**最近一条**（items 末尾），不是 items[0]：
             // 对应逆序结算（1092-1099）本身就允许 A→B→A 嵌套，拿第一条当判据的话，
             // 只要链主的宣言在开头，链主就永远对不上「对手的对应」（那条错误判据已被 Master 驳回）。
@@ -2821,6 +3245,15 @@ function chainPrecheck(array $r, string $seat, array $op): string {
             if ($abil !== null) {
                 $hit = chainAbilityEntry($r, $seat, (int)$abil['i'], (int)$abil['n']);
                 if (($hit['ok'] ?? false) !== true) return (string)($hit['msg'] ?? '这条能力现在不能用于对应');
+                // 规则 1850：战斗中（含对应宣言）不许使用 ステップ系 / 写明「バトル中に使用できない」的能力
+                $bB = battleOf($r);
+                if ($bB !== null) {
+                    $denyB = battleAbilityDeny($hit);
+                    if ($denyB !== '') return $denyB;
+                }
+                $abilCost = (isset($hit['cost']) && is_array($hit['cost'])) ? $hit['cost'] : [];
+                $payErrA = chainAtomicCostError($r, $seat, $op, '', 0, $abilCost);
+                if ($payErrA !== '') return $payErrA;
                 return '';
             }
             $src = chainInHand($r, $seat, $cid);
@@ -2835,6 +3268,9 @@ function chainPrecheck(array $r, string $seat, array $op): string {
                 return '这类卡不能用于对应（只允许事件/支持/具对应能力的角色）';
             if (chainDst($r, $seat, $lay, $op) === null)
                 return '道具的 host 必须指向自己场上那张角色（先把角色宣言结算落场，再宣言道具）';
+            // 原子支付：与 declare 同一份判据（费用卡当场校验，属性不足整条拒绝）
+            $payErrR = chainAtomicCostError($r, $seat, $op, sstr($src['c'] ?? ''), $cid, []);
+            if ($payErrR !== '') return $payErrR;
             return '';
         }
         case 'resolve': {
@@ -2905,17 +3341,22 @@ function applyOps(array &$r, string $seat, array $ops): array {
         // phaseNext 已在 end 阶段 / turnPass 非 TP 发起 → 都是被拒操作，必须**在压快照之前**分流
         // （理由同 rotate / wakeup / pay：多一帧空快照 = 玩家按 undo 画面不动）。
         if ($t === 'phaseNext') {
-            if (sstr($r['turn']['phase'] ?? 'start') === 'end') {
+            $phN = sstr($r['turn']['phase'] ?? 'start');
+            $tpN = sstr($r['turn']['tp'] ?? '1');
+            if ($phN === 'end') {
                 $secret['warn'][] = ['op' => 'phaseNext', 'ids' => [],
                                      'msg' => '结束阶段已是最后阶段，交棒请点回合结束'];
                 continue;                            // rev 不变、不压快照
             }
-            // 只有 TP 能推进阶段。这是**服务端**门禁，不是只靠前端置灰 ——
-            // 前端置灰只是提示，越过它直接发包太容易了；而 NTP 一旦能替对手推阶段，
-            // 对手的宣称窗口（0601/0602）就被单方面关闭，属于对局完整性问题而不只是错觉。
-            if ($seat !== sstr($r['turn']['tp'] ?? '1')) {
+            /* 主阶段的双边宣言权（规则 0522 手顺 2→3→4→5）：
+               auto 模式下，main 阶段的推进权归 `turn.mainPri`，不再无条件归 TP；
+               manual 模式保持旧口径（只有 TP 能推）。 */
+            $priN = ($phN === 'main' && roomIsAuto($r)) ? sstr($r['turn']['mainPri'] ?? $tpN) : $tpN;
+            if ($seat !== $priN) {
                 $secret['warn'][] = ['op' => 'phaseNext', 'ids' => [],
-                                     'msg' => '只有 TP 能推进阶段；当前 TP 是 P' . sstr($r['turn']['tp'] ?? '1')];
+                                     'msg' => $phN === 'main'
+                                         ? '现在轮到 P' . $priN . ' 结束主阶段宣言时机'
+                                         : '只有 TP 能推进阶段；当前 TP 是 P' . $tpN];
                 continue;                            // rev 不变、不压快照
             }
         }
@@ -2927,7 +3368,79 @@ function applyOps(array &$r, string $seat, array $ops): array {
                                      'msg' => '只有 TP 能交棒；当前 TP 是 P' . sstr($r['turn']['tp'] ?? '1')];
                 continue;                            // rev 不变、不压快照
             }
+            // 规则 0523 手顺 2：结束阶段的手札调整必须先把牌弃到 7 张以下才谈得上交棒。
+            // 只在 auto 模式拦：纯手动桌面允许玩家自己掌握（旧行为）。
+            $handN = count($r['zones'][$seat]['hand'] ?? []);
+            if (roomIsAuto($r) && $handN > 7) {
+                $secret['warn'][] = ['op' => 'turnPass', 'ids' => [],
+                                     'msg' => '手牌 ' . $handN . ' 张，超过 7 张上限：请先完成手牌调整（在结束阶段选牌弃置）'];
+                continue;
+            }
         }
+        /* handAdjust 的自选弃牌（规则 1055-1060）：手顺是「确认张数 → 玩家选 1 张弃 → 回到 1」，
+           所以必须由玩家给 ids，不能由服务端从头截取（那是替玩家选牌，违反「不猜」）。
+           拒绝同样在压快照之前分流：否则会让撤销栈多一帧「什么都没变」。 */
+        if ($t === 'handAdjust') {
+            $handA = $r['zones'][$seat]['hand'] ?? [];
+            $overA = count($handA) - 7;
+            $idsA = $op['ids'] ?? null;
+            if ($overA > 0) {
+                if (roomIsAuto($r)) {
+                    if (!is_array($idsA) || count($idsA) !== $overA) {
+                        $secret['warn'][] = ['op' => 'handAdjust', 'ids' => [],
+                                             'msg' => '请选择恰好 ' . $overA . ' 张手牌弃置（当前手牌 ' . count($handA) . ' 张）'];
+                        continue;
+                    }
+                    $pickA = [];
+                    $badA = false;
+                    foreach ($idsA as $one) {
+                        if (!is_scalar($one) || (int)$one <= 0) { $badA = true; break; }
+                        $idA = (int)$one;
+                        if (isset($pickA[$idA]) || chainInHand($r, $seat, $idA) === null) { $badA = true; break; }
+                        $pickA[$idA] = true;
+                    }
+                    if ($badA || count($pickA) !== $overA) {
+                        $secret['warn'][] = ['op' => 'handAdjust', 'ids' => [],
+                                             'msg' => '所选手牌无效或不在自己手牌中：请重新选择 ' . $overA . ' 张'];
+                        continue;
+                    }
+                } elseif (is_array($idsA) && count($idsA) !== $overA) {
+                    $secret['warn'][] = ['op' => 'handAdjust', 'ids' => [],
+                                         'msg' => '请选择恰好 ' . $overA . ' 张手牌弃置'];
+                    continue;
+                }
+            }
+        }
+        if ($t === 'battlePrio') {
+            $idsP = $op['ids'] ?? [];
+            $cidP = (is_array($idsP) && $idsP && is_scalar($idsP[0])) ? (int)$idsP[0] : 0;
+            $msgP = $cidP <= 0 ? '要指定声明「優先」情報的角色' : battlePrioCheck($r, $seat, $cidP);
+            if ($msgP !== '') {
+                $secret['warn'][] = ['op' => 'battlePrio', 'ids' => [$cidP], 'msg' => $msgP];
+                continue;
+            }
+        }
+        if ($t === 'battleDamage') {
+            $msgD = battleDamageCheck($r, $seat, $op);
+            if ($msgD !== '') {
+                $secret['warn'][] = ['op' => 'battleDamage', 'ids' => [],
+                                     'msg' => $msgD];
+                continue;
+            }
+        }
+        if ($t === 'setMode') {
+            $modeN = sstr($op['mode'] ?? '');
+            if ($modeN !== 'auto' && $modeN !== 'manual') {
+                $secret['warn'][] = ['op' => 'setMode', 'ids' => [], 'msg' => '规则模式只能是「自动结算」或「纯手动桌面」'];
+                continue;
+            }
+            if (sstr($r['mode'] ?? 'manual') === $modeN) {
+                $secret['warn'][] = ['op' => 'setMode', 'ids' => [], 'msg' => '房间已经是这个模式了'];
+                continue;
+            }
+        }
+        /* 搬运收敛（auto 模式）：手牌 → 场上必须走宣言（declare）。
+           与 movePosDeny 一样在压快照之前分流（见下方 move 前置校验）。 */
         // [T] 使用代价支付：1286（対象はキャラ）/ 1289（不处于未行动状态キャラは不可）任一不满足即拒绝。
         // 同样在压快照之前分流，被拒的卡既不移动、也不产生空快照帧。
         if ($t === 'pay') {
@@ -2996,6 +3509,13 @@ function applyOps(array &$r, string $seat, array $ops): array {
         // 否则撤销栈里多一帧「什么都没变」的空快照，玩家按 undo 只看到画面不动（这个坑本文件踩过多次）。
         // 判据本身在 fieldPlacement()（唯一实现），这里只是它的 dry-run 调用点，绝不另写一套。
         if ($t === 'move') {
+            $modeMsg = moveModeDeny($r, $seat, $op);
+            if ($modeMsg !== '') {
+                $secret['warn'][] = ['op' => 'move',
+                                     'ids' => array_map('intval', array_slice((array)($op['ids'] ?? []), 0, 4)),
+                                     'msg' => $modeMsg];
+                continue;                            // rev 不变、不压快照、卡留在手牌
+            }
             $posMsg = movePosDeny($r, $seat, $op);
             if ($posMsg !== '') {
                 $secret['warn'][] = ['op' => 'move',
@@ -3538,10 +4058,78 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     break;
                 }
                 $res = battleResolve($r, $b, function (string $m) use (&$r, $seat): void { addLog($r, $seat, $m); });
-                // 结算完清空战斗。**不清盘**：角色是否倒地、牌库掉了多少都在 battleResolve 里落定。
-                $r['battle'] = null;
-                // 规则 1909 / 2201：战斗中登记的诱発（ガッツ/ペナルティ/ボーナス/デッキ・ボーナス）在战斗结束、角色进墓之后解决
-                triggerResolveAll($r, $seat, 'all');
+                /* 2026-12-10：守方有シールド且还有未表态伤害时，battleResolve 会把剩余点数写进
+                   battle.pendingDmg 并把 ph 切成 'damage'。此时**不能清空 battle**：
+                   清空等于替守方放弃了「用盾代受」的权利，同时也让 battleDamage 无处落点。
+                   结清后由 case 'battleDamage' 自己清空并结算战斗结束诱発。 */
+                if (empty($res['pending'])) {
+                    // 结算完清空战斗。**不清盘**：角色是否倒地、牌库掉了多少都在 battleResolve 里落定。
+                    $r['battle'] = null;
+                    // 规则 1909 / 2201：战斗中登记的诱発在战斗结束、角色进墓之后解决
+                    triggerResolveAll($r, $seat, 'all');
+                }
+                break;
+            }
+            case 'battlePrio': {
+                /* 声明「優先」情報（规则 1888/1892/1912）。为什么需要这个 op：
+                   「優先」只存在于卡效的自由文本里，cards.json 没有结构化字段，引擎不能解析（不猜）。
+                   所以由玩家在战斗里显式声明 —— 这不是「替玩家判定」，而是把卡面已经给出的情報录进状态，
+                   之后 battleResolve 按规则书的两段式判定执行。 */
+                $ids = $op['ids'] ?? [];
+                $cidI = (is_array($ids) && $ids && is_scalar($ids[0])) ? (int)$ids[0] : 0;
+                $msg = battlePrioCheck($r, $seat, $cidI);
+                if ($msg !== '') { $secret['warn'][] = ['op' => 'battlePrio', 'ids' => [$cidI], 'msg' => $msg]; break; }
+                if (!isset($r['battle']['prio']) || !is_array($r['battle']['prio'])) $r['battle']['prio'] = [];
+                $r['battle']['prio'][$seat] = true;
+                addLog($r, $seat, '声明「優先」情報：角色 ' . $cidI . '（本场战斗按優先判定）');
+                break;
+            }
+            case 'battleDamage': {
+                /* 战斗伤害逐点处理（规则 2337-2340 / 1876-1881）：守方每次选择「用盾代受 1 点」
+                   或「破弃牌库 1 张」。规则里シールド 是**每一点都可选**的权利，所以不能一刀切。 */
+                $b = battleOf($r);
+                if ($b === null) break;                       // 预检已挡，双保险
+                $pending = (int)($b['pendingDmg'] ?? 0);
+                $via = sstr($op['via'] ?? 'deck');
+                $useShield = ($via === 'shield');
+                $times = max(1, min($pending, (int)($op['times'] ?? 1)));
+                $done = 0;
+                for ($i = 0; $i < $times; $i++) {
+                    if ($useShield && shieldCount($r, $seat) <= 0) break;   // 盾用完了：剩余必须走牌库
+                    $res = damageDiscard($r, $seat, $useShield);
+                    if (empty($res['done'])) break;
+                    if (!empty($res['card']) && is_array($res['card'])) {
+                        $gone = $res['card']; $gone['f'] = true;
+                        $r['zones'][$seat]['trash'][] = $gone;
+                    }
+                    $done++;
+                }
+                $left = max(0, $pending - $done);
+                if ($done > 0) {
+                    // 文案只说「是什么」：不写规则行号（AGENTS §4）
+                    addLog($r, $seat, '战斗伤害：' . ($useShield ? '用盾代受 ' : '破弃牌库 ')
+                        . $done . ' 点，剩余 ' . $left . ' 点');
+                } elseif ($left > 0) {
+                    // 一点都处理不了（盾区空 / 牌库空）：必须给玩家一句话，不能静默空操作
+                    $secret['warn'][] = ['op' => 'battleDamage', 'ids' => [],
+                                         'msg' => $useShield ? '盾区没有卡，无法用盾代受' : '牌库已空，无法再承受伤害'];
+                }
+                $r['battle']['pendingDmg'] = $left;
+                if ($left <= 0) {
+                    $r['battle'] = null;
+                    addLog($r, $seat, '战斗伤害处理完毕，战斗结束');
+                    triggerResolveAll($r, $seat, 'all');
+                }
+                break;
+            }
+            case 'setMode': {
+                /* 规则模式切换（auto / manual）。与 chain 无关，但同样**必须在压快照前**校验：
+                   被拒的切换不该在撤销栈里留一帧「什么都没变」。 */
+                $m = sstr($op['mode'] ?? '');
+                $r['mode'] = ($m === 'auto') ? 'auto' : 'manual';
+                addLog($r, $seat, $r['mode'] === 'auto'
+                    ? '房间切到「自动结算」：服务端按规则守门（阶段/宣言权、费用原子化、搬运收敛）'
+                    : '房间切到「纯手动桌面」：不做阶段/宣言权的额外拦截');
                 break;
             }
             case 'ability': {
@@ -3757,7 +4345,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $n = count($r['zones'][$seat]['trash']);
                 $r['zones'][$seat]['exile'] = array_merge($r['zones'][$seat]['exile'], $r['zones'][$seat]['trash']);
                 $r['zones'][$seat]['trash'] = [];
-                addLog($r, $seat, "墓地全部除外（$n 张）");
+                addLog($r, $seat, "墓地全部移出游戏（除外区，$n 张；移出游戏的卡不能再回到任何区）");
                 break;
             }
             case 'token': {
@@ -3961,7 +4549,8 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $r['wakeup'] = ['1' => [], '2' => []];
                 // turn 一并重置：重新开局后还停在「回合 7・结束阶段」的话，
                 // 阶段条会显示一个和牌桌完全对不上的回合数，玩家会以为规则引擎算错了。
-                $r['turn'] = ['no' => 1, 'tp' => '1', 'phase' => 'start', 'drawn' => false];
+                $r['turn'] = ['no' => 1, 'tp' => '1', 'phase' => 'start', 'drawn' => false,
+                              'mainPri' => '1', 'mainPass' => ['1' => false, '2' => false]];
                 // v4.0：重新开局必须把连锁一并清掉 —— 链里的 i 全都指向刚被清空的 zones，
                 // 留着它就是一条「点结算抽不到牌、点支付付不了费」的死链，玩家只会以为按钮坏了。
                 $r['chain'] = null;
@@ -3984,11 +4573,43 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 // 已在 end 的情况在上方前置分流里就 continue 了，这里再兜一次是双保险
                 // （防止以后新增调用入口绕过前置校验直接进 switch）。
                 if ($ph === 'end') break;
-                $next = ($ph === 'start') ? 'main' : 'end';
-                $r['turn']['phase'] = $next;
+                $tpNow = sstr($r['turn']['tp'] ?? '1');
                 $no = (int)($r['turn']['no'] ?? 1);
+                if ($ph === 'start') {
+                    $r['turn']['phase'] = 'main';
+                    // 进入主阶段 = 双边宣言权的起点：先归 TP，双方都没放弃（规则 0522 手顺 1-2）
+                    $r['turn']['mainPri'] = $tpNow;
+                    $r['turn']['mainPass'] = ['1' => false, '2' => false];
+                    // 日志必须带「回合 / TP / フェイズ名」三样字样：前端阶段条与测试都按这些字断言。
+                    addLog($r, $seat, '【回合' . $no . '】TP(P' . $tpNow . ')：'
+                        . phaseLabel('start') . ' → ' . phaseLabel('main'));
+                    break;
+                }
+                /* main 阶段（规则 0522 手顺 3-7）：
+                   TP 结束自己的宣言 → **NTP 先获得一次「结束主阶段」的选择**（手顺 4）；
+                   NTP 选择结束 → 7（主阶段结束）；NTP 选择不结束 → 5（NTP 宣言）→ 6 回到 2。
+                   auto 模式按这条流转；manual 模式维持旧行为（直接 main → end，纯手动桌面不折腾）。 */
+                if (roomIsAuto($r)) {
+                    $priNow = sstr($r['turn']['mainPri'] ?? $tpNow);
+                    $ntp = chainSeat($tpNow);
+                    if ($seat === $tpNow && $priNow === $tpNow) {
+                        $r['turn']['mainPri'] = $ntp;
+                        $r['turn']['mainPass'][$ntp] = false;
+                        addLog($r, $seat, '【回合' . $no . '】TP(P' . $tpNow . ')：TP 结束主阶段宣言'
+                            . ' → 开放 P' . $ntp . ' 的主阶段宣言窗口');
+                        break;
+                    }
+                    $r['turn']['mainPass'][$seat] = true;
+                    $r['turn']['phase'] = 'end';
+                    $r['turn']['mainPri'] = $tpNow;
+                    addLog($r, $seat, '【回合' . $no . '】TP(P' . $tpNow . ')：'
+                        . phaseLabel('main') . ' → ' . phaseLabel('end') . '（双方均结束主阶段）');
+                    break;
+                }
+                $next = 'end';
+                $r['turn']['phase'] = $next;
                 // 日志必须带「回合 / TP / フェイズ名」三样字样：前端阶段条与测试都按这些字断言。
-                addLog($r, $seat, '【回合' . $no . '】TP(P' . sstr($r['turn']['tp'] ?? '1') . ')：'
+                addLog($r, $seat, '【回合' . $no . '】TP(P' . $tpNow . ')：'
                     . phaseLabel($ph) . ' → ' . phaseLabel($next));
                 break;
             }
@@ -4003,6 +4624,9 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $r['turn']['phase'] = 'start';
                 // 新回合 = 新的抽牌手順可用了。漏掉这一行就是「第二回合起再也抽不了牌」的静默死锁。
                 $r['turn']['drawn'] = false;
+                // 新回合的主阶段宣言权重新归新 TP，双方的「已放弃」清零。
+                $r['turn']['mainPri'] = $r['turn']['tp'];
+                $r['turn']['mainPass'] = ['1' => false, '2' => false];
                 // 只清**自己**的唤醒名单：替对手清 = 帮他绕过 997。
                 $r['wakeup'][$seat] = [];
                 /* 登場ターン制限 在自己回合开始时解除（规则 1438 NOTES「通常は自ターン開始時に情報は消失」）。
@@ -4056,15 +4680,28 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 break;
             }
             case 'handAdjust': {
-                // 规则 1055-1060：手牌调整 —— 结束阶段に手札を７枚以下にするまで破棄。
-                // 「超出部分从头开始」依次送墓地：手牌是个有顺序的区，从头部丢与从尾部丢对玩家是不同的结果，
-                // 取头部（= 最早抽到的那几张）与官方「手札から選ぶ」的直觉最接近，实现也最可预测。
-                $over = count($r['zones'][$seat]['hand']) - 7;
+                /* 规则 1055-1060：手牌调整 —— 结束阶段把手札弃到 7 张以下。
+                   2026-12-10：改成**玩家自选**（`ids`），不再从数组头部机械截取。
+                   「从头弃」= 服务端替玩家决定弃哪几张，违反「不猜」原则（AGENTS 同款纪律：
+                   handAdjust 之所以长期没有按钮，就是因为旧实现会自动替玩家选牌）。
+                   manual 模式保留旧行为（无 ids 时从头弃），老客户端/老房间不至于卡死。 */
+                $handNow = $r['zones'][$seat]['hand'] ?? [];
+                $over = count($handNow) - 7;
                 if ($over <= 0) {   // 不需要调整也要写日志：否则玩家按了按钮没有任何反馈，会以为按钮坏了
-                    addLog($r, $seat, '手牌调整：无需弃置（手牌 ' . count($r['zones'][$seat]['hand']) . ' 张）');
+                    addLog($r, $seat, '手牌调整：无需弃置（手牌 ' . count($handNow) . ' 张）');
                     break;
                 }
-                $discard = array_splice($r['zones'][$seat]['hand'], 0, $over);
+                $idsH = is_array($op['ids'] ?? null) ? array_values($op['ids']) : [];
+                $discard = [];
+                if ($idsH) {
+                    foreach ($idsH as $one) {
+                        if (!is_scalar($one)) continue;
+                        $c = removeCard($r, $seat, 'hand', (int)$one);
+                        if ($c !== null) $discard[] = $c;
+                    }
+                } else {
+                    $discard = array_splice($r['zones'][$seat]['hand'], 0, $over);
+                }
                 foreach ($discard as $c) trashCard($r, $seat, $c);
                 addLog($r, $seat, '手牌调整：弃置 ' . count($discard) . ' 张（手牌剩 '
                     . count($r['zones'][$seat]['hand']) . ' 张）');
@@ -4240,6 +4877,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                chain 的字段名一个都不许改：前端/断言/AI 都按它们读写。 */
             case 'declare': {
                 $idsIn = is_array($op['ids'] ?? null) ? array_values($op['ids']) : [];
+                $battleBefore = battleOf($r);
                 // 预检已确认「卡在自己手牌」；这里再查一次是为了避开竞态（同一请求内前面几条 op 刚把它付掉）
                 $got = chainCollect($r, $seat, array_slice($idsIn, 0, 1));  // 一次宣言只取一张（预检已拒多张）
                 if ($got === null) break;
@@ -4249,6 +4887,30 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 // seq 从 1 起**连续**：取当前最大值 +1（链中删过条目时也不会跳号，因为结算永远删最大的那条）
                 $seqNext = 1;
                 foreach ($items as $it) $seqNext = max($seqNext, (int)($it['seq'] ?? 0) + 1);
+                /* ── 能力宣言（无卡支路，2026-12-10 新增）────────────────────────────
+                   declare + ability：卡不动（规则 1462），链上只加一条无卡条目。
+                   与 respond 的能力对应是同一份 item 形状、同一份 chainAbilityEntry 判据；
+                   区别只在「谁在宣言」—— declare 是开链/追加，respond 是对应。
+                   使用代偿里的 [T] 由 tapIds 当场支付（规则 1164/1282-1296）。 */
+                if ($card === null && array_key_exists('ability', $op)) {
+                    $abil = chainAbilityArg($op);
+                    if (isset($abil['err'])) break;
+                    $hit = chainAbilityEntry($r, $seat, (int)$abil['i'], (int)$abil['n']);
+                    if (($hit['ok'] ?? false) !== true) break;
+                    abilityMarkUsed($r, $seat, (int)$abil['i'], (int)$abil['n']);
+                    chainCommitAtomicCost($r, $seat, $op, $seqNext);
+                    $items[] = chainAbilityItem($seat, $seqNext, $hit);
+                    $r['chain'] = ['items' => array_values($items), 'priority' => chainSeat($seat),
+                                   'window' => 'response', 'passes' => ['1' => false, '2' => false]];
+                    $aname = sstr($hit['name'] ?? '');
+                    addLog($r, $seat, '宣言 #' . $seqNext . '：角色 ' . (int)$hit['i'] . ' 使用能力'
+                        . ($aname !== '' ? '「' . $aname . '」' : '')
+                        . '（卡不动，等待 P' . chainSeat($seat) . ' 对应）');
+                    // 主阶段里出现新宣言 → 对手重新获得「结束主阶段」的选择权（规则 0522 手顺 2→3→4）
+                    if ($battleBefore === null && sstr($r['turn']['phase'] ?? '') === 'main')
+                        $r['turn']['mainPass'][chainSeat($seat)] = false;
+                    break;
+                }
                 $cardId = $card ? sstr($card['c'] ?? '') : '';
                 $layer  = $card ? $got[0]['layer'] : 'other';
                 // docs/28 §3.1：**卡的实际位置 = zones[seat].decl（dq=seq）** —— 宣言阶段卡就已经离开手牌。
@@ -4259,9 +4921,21 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 // 一次宣言 = 一条 dq（现在恒为一张卡）：cards[] 保留数组形状，兼容旧断言/AI
                 $cards0 = chainPullDecl($r, $seat, $got, $seqNext);
                 if ($got && !$cards0) break;                 // 竞态：一张都没搬进来 → 不留半截条目
-                // 费用由**卡库的 cost 数组**决定（docs/31 §2.4）：免费卡当场就算付清，
-                // 付费卡等 payCost。这里绝不读前端传的 paid —— 那等于让玩家自己声明「我这张免费」。
+                // 费用由**卡库的 cost 数组**决定（docs/31 §2.4）：这里绝不读前端传的 paid ——
+                // 那等于让玩家自己声明「我这张免费」。
+                // 规则 1197：费用卡在**宣言处理时**进墓地 ⇒ 本请求带了 costIds 就当场扣（不再停在 decl 等结算）。
+                $costNeed = 0;
+                $needInfo = ($cardId !== '') ? cardCostInfo($cardId) : null;
+                if ($needInfo !== null && !empty($needInfo['cost'])) $costNeed = count($needInfo['cost']);
                 $needsCost = ($cardId !== '') ? (cardCostCount($cardId) > 0) : false;
+                $costPaid = 0;
+                if (array_key_exists('costIds', $op) || array_key_exists('tapIds', $op))
+                    $costPaid = chainCommitAtomicCost($r, $seat, $op, $seqNext);
+                $paidNow = !$needsCost;
+                if ($needsCost) {
+                    if (array_key_exists('costIds', $op)) $paidNow = ($costPaid === $costNeed);
+                    else $paidNow = false;                   // 旧两步路径：留给 payCost
+                }
                 $items[] = ['seq' => $seqNext, 'seat' => $seat,
                             'i' => $cards0 ? (int)$cards0[0]['i'] : 0,
                             'cards' => $cards0,
@@ -4270,11 +4944,15 @@ function applyOps(array &$r, string $seat, array $ops): array {
                             'needsCost' => $needsCost,
                             'ast' => $card ? parseEffect($cardId)
                                 : ['type' => 'unknown', 'raw' => '能力宣言（没有卡可解析，需手动结算）'],
-                            'paid' => !$needsCost];
+                            'paid' => $paidNow];
                 $r['chain'] = ['items' => array_values($items), 'priority' => chainSeat($seat),
                                'window' => 'response', 'passes' => ['1' => false, '2' => false]];
                 addLog($r, $seat, '宣言 #' . $seqNext . '：' . ($cardId !== '' ? $cardId : '能力宣言')
-                    . '（进宣言区，等待 P' . chainSeat($seat) . ' 对应）');
+                    . '（进宣言区' . ($needsCost ? ($paidNow ? '；费用卡已支付' : '；待支付费用') : '')
+                    . '，等待 P' . chainSeat($seat) . ' 对应）');
+                // 主阶段里出现新宣言 → 对手重新获得「结束主阶段」的选择权（规则 0522 手顺 2→3→4）
+                if ($battleBefore === null && sstr($r['turn']['phase'] ?? '') === 'main')
+                    $r['turn']['mainPass'][chainSeat($seat)] = false;
                 break;
             }
             case 'payCost': {
@@ -4288,16 +4966,21 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $moved = 0;
                 foreach ($ids as $one) {
                     if (!is_scalar($one)) continue;
-                    // 逐张 手牌 → **宣言区**（不是墓地）：费用卡挂在同一条 dq 上标 pd，
-                    // 与现有 declCost/declPay 的存法一致（decl.js 已经在画「已支付」的费用卡）。
-                    // 结算时它们才进墓地（chainFlushCost）—— 费用不退，但也不该在宣言期就消失。
                     $cost = removeCard($r, $seat, 'hand', (int)$one);
                     if ($cost === null) continue;
-                    unset($cost['g'], $cost['ref']);
-                    $cost['dq'] = $itemSeq;
-                    $cost['pd'] = 1;
-                    $cost['f'] = true;
-                    $r['zones'][$seat]['decl'][] = $cost;
+                    unset($cost['dq'], $cost['g'], $cost['ref'], $cost['pd']);
+                    if (roomIsAuto($r)) {
+                        // auto 模式（规则 1197 口径）：费用卡在支付这一刻就进墓地，不再停在宣言区等结算。
+                        // 与原子支付（declare 带 costIds）走同一个终点，两条路径的落点不会分叉。
+                        trashCard($r, $seat, $cost);
+                    } else {
+                        // manual 兼容路径：仍旧挂在同一条 dq 上（decl.js 在画「已支付」的费用卡），
+                        // 结算时由 chainFlushCost() 收进墓地。纯手动桌面的老行为一字不改。
+                        $cost['dq'] = $itemSeq;
+                        $cost['pd'] = 1;
+                        $cost['f'] = true;
+                        $r['zones'][$seat]['decl'][] = $cost;
+                    }
                     $moved++;
                 }
                 // 「已付清」的判据只有一条：**这一次**点到的费用卡全部付掉了。
@@ -4305,7 +4988,8 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $done = ($moved === count($ids));
                 $r['chain']['items'][$ci]['paid'] = $done;
                 addLog($r, $seat, '宣言 #' . $itemSeq . ' 支付费用：'
-                    . $moved . ' 张 → 宣言区' . ($done ? '（已付清）' : '（未付清）'));
+                    . $moved . ' 张 → ' . (roomIsAuto($r) ? '墓地' : '宣言区')
+                    . ($done ? '（已付清）' : '（未付清）'));
                 break;
             }
             case 'pass': {
@@ -4376,7 +5060,17 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 // 与 declare 完全相同的一条路（同一条 dq、cards[] 恒为一张）
                 $cards0 = chainPullDecl($r, $seat, $got, $seqNext);
                 if (!$cards0) break;
+                $needInfoR = cardCostInfo($cardId);
+                $costNeedR = ($needInfoR !== null && !empty($needInfoR['cost'])) ? count($needInfoR['cost']) : 0;
                 $needsCost = cardCostCount($cardId) > 0;
+                $costPaidR = 0;
+                if (array_key_exists('costIds', $op) || array_key_exists('tapIds', $op))
+                    $costPaidR = chainCommitAtomicCost($r, $seat, $op, $seqNext);
+                $paidNowR = !$needsCost;
+                if ($needsCost) {
+                    if (array_key_exists('costIds', $op)) $paidNowR = ($costPaidR === $costNeedR);
+                    else $paidNowR = false;
+                }
                 // 追加到**末尾**：seq 续接，结算逆序时它会**先**结算（规则 1092-1099：最后宣言的先结算）
                 $r['chain']['items'][] = ['seq' => $seqNext, 'seat' => $seat,
                                           'i' => (int)$cards0[0]['i'],
@@ -4384,12 +5078,13 @@ function applyOps(array &$r, string $seat, array $ops): array {
                                           'card' => $cardId,
                                           'layer' => $layer, 'dst' => $dst,
                                           'needsCost' => $needsCost,
-                                          'ast' => parseEffect($cardId), 'paid' => !$needsCost];
+                                          'ast' => parseEffect($cardId), 'paid' => $paidNowR];
                 $r['chain']['priority'] = chainSeat($seat);
                 // passes 重置：新的对应宣言出现 = 所有人都要重新表态一次
                 $r['chain']['passes'] = ['1' => false, '2' => false];
                 addLog($r, $seat, '对应 #' . $seqNext . '：' . $cardId
-                    . '（进宣言区，等待 P' . chainSeat($seat) . ' 应对）');
+                    . '（进宣言区' . ($needsCost ? ($paidNowR ? '；费用卡已支付' : '；待支付费用') : '')
+                    . '，等待 P' . chainSeat($seat) . ' 应对）');
                 break;
             }
             case 'resolve': {
@@ -4846,6 +5541,9 @@ if ($act === 'create') {
     $name = trim(sstr($in['name'] ?? ''));
     $pass = sstr($in['pass'] ?? '');
     $r = newRoom(mb_substr($name, 0, 24) ?: '未命名房间', $pass);
+    // 规则模式由建房方决定（生产前端按顶栏「自动结算」开关传 auto；不传 / 传其它值 = manual）。
+    // 为什么不默认 auto：测试脚本、AI、第三方工具都直接 act=create，默认 auto 会让它们全部按新守门被拒。
+    $r['mode'] = (sstr($in['mode'] ?? '') === 'auto') ? 'auto' : 'manual';
     $id = $r['id'];
     $tok = bin2hex(random_bytes(8));
     $r['players']['1'] = mb_substr(trim(sstr($in['player'] ?? 'P1')), 0, 12) ?: 'P1';

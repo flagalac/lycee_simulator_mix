@@ -331,9 +331,12 @@
     const tp = (t.tp === '1' || t.tp === '2') ? t.tp : null;
     if (!tp) return null;
     const no = Number(t.no);
+    // 主阶段宣言权（规则 0522）：服务端 turn.mainPri。老房间没有这个键 → 归 TP（与后端 ensureTurn 同口径）。
+    const mainPri = (t.mainPri === '1' || t.mainPri === '2') ? t.mainPri : tp;
     return {
       no: (no > 0 ? Math.floor(no) : 0),
       tp,
+      mainPri,
       phase: Object.prototype.hasOwnProperty.call(PHASE_ZH, t.phase) ? t.phase : null,
       // 本回合抽牌手順是否已执行（服务端 turn.drawn）。老房间没有这个字段 → false。
       drawn: !!t.drawn,
@@ -387,13 +390,29 @@
       }
     }
 
-    // 下一阶段：只有 TP 且不在最终阶段时可用
+    // 下一阶段：主要阶段看「谁持有主阶段宣言权」（规则 0522 双边流转），其余看 TP
+    const myMainTurn = (t.phase === 'main' && t.mainPri === seat);
     let nxDis = '', nxT = '';
     if (!isPlayer) { nxDis = ' disabled'; nxT = '观战者不能推进阶段｜' + RULE_TURN + DISCLAIMER; }
-    else if (!isTP) { nxDis = ' disabled'; nxT = '非回合玩家（对手的回合）不能推进阶段，只有 TP 可以｜' + RULE_TP + DISCLAIMER; }
     else if (!t.phase) { nxDis = ' disabled'; nxT = '阶段未知（S.turn.phase 不是 start/main/end）｜' + RULE_TURN + DISCLAIMER; }
     else if (t.phase === 'end') { nxDis = ' disabled'; nxT = '结束阶段是最后一个阶段；要结束回合请用「回合结束（交棒）」｜' + DISCLAIMER; }
-    else { nxT = '推进到下一阶段（开始 → 主要 → 结束 → 回合结束时）｜' + RULE_TURN + DISCLAIMER; }
+    else if (t.phase === 'main' && !myMainTurn) {
+      nxDis = ' disabled';
+      nxT = '现在是 P' + t.mainPri + ' 的主阶段宣言时机（TP 结束后会给 NTP 一次宣言窗口）｜' + RULE_TURN + DISCLAIMER;
+    } else if (!isTP && !myMainTurn) {
+      nxDis = ' disabled';
+      nxT = '非回合玩家（对手的回合）不能推进阶段，只有 TP 可以｜' + RULE_TP + DISCLAIMER;
+    } else if (myMainTurn && !isTP) {
+      nxT = '结束你的主阶段宣言窗口（结束主阶段，进入结束阶段）｜' + RULE_TURN + DISCLAIMER;
+    } else {
+      nxT = (t.phase === 'main'
+        ? '结束主阶段宣言 → 把主阶段宣言权交给对手（对方也结束后进入结束阶段）｜'
+        : '推进到下一阶段（开始 → 主要 → 结束 → 回合结束时）｜') + RULE_TURN + DISCLAIMER;
+    }
+    // 主阶段窗口提示：只有「权不在 TP 手上」时才需要显示（TP 自己的主阶段不用提醒）
+    const mainChip = (t.phase === 'main' && t.mainPri !== t.tp)
+      ? `<span class="turn-done" title="${esc('规则 0522 的主阶段双边流转：TP 已结束宣言，现在轮到 NTP 决定是否宣言或结束主阶段')}">主阶段窗口：P${t.mainPri}</span>`
+      : '';
 
     // 回合结束（交棒）：只有 TP 可用（canTurnPass 未导出时按 S.turn.tp 兜底）
     let psDis = '', psT = '';
@@ -426,6 +445,7 @@
       `<span class="${tpCls}" title="${esc(RULE_TP + DISCLAIMER)}">TP：${t.tp}P（${esc(sideTxt)}）</span>` +
       `<span class="turn-sep">│</span>` +
       `<span class="turn-phases" title="${esc(RULE_TURN + DISCLAIMER)}">${phases}</span>` +
+      mainChip +
       todo +
       mgBtn +
       `<button type="button" id="btnPhaseNext" class="turn-btn"${nxDis} title="${esc(nxT)}">下一阶段</button>` +

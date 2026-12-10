@@ -111,13 +111,17 @@ function paintBattleBar(dz, p) {
   const who = b.seat === '1' ? 'P1' : 'P2';
   const foeSeatName = b.seat === '1' ? 'P2' : 'P1';
   // 文案只说「是什么」：不写规则行号（AGENTS §4）
+  const pend = Number(b.pendingDmg) || 0;
   label.textContent = b.ph === 'defend'
     ? `战斗中：${who} 攻击中 · 等待 ${foeSeatName} 指定防御者`
-    : (b.ph === 'battle'
-        ? `战斗中：${who} 攻击中 · ${b.pri === mySeat() ? '轮到你表态' : '等待对方表态'}`
-        : `战斗结果待结算 · ${b.pri === mySeat() ? '轮到你结算' : '等待对方结算'}`);
+    : (b.ph === 'damage'
+        ? `战斗伤害待处理 · 剩余 ${pend} 点 · ${foeSeatName} 选择「用盾代受」或「破弃牌库」`
+        : (b.ph === 'battle'
+            ? `战斗中：${who} 攻击中 · ${b.pri === mySeat() ? '轮到你表态' : '等待对方表态'}`
+            : `战斗结果待结算 · ${b.pri === mySeat() ? '轮到你结算' : '等待对方结算'}`));
   label.title = '战斗流程：攻击宣言 → 防守方指定同列、未行动的后卫（可不指定）→ 双方结束表态 → 结算。'
-    + '不指定防御者时，攻击直接对牌库造成伤害，攻守双方都不会因此倒下';
+    + '不指定防御者时，攻击直接对牌库造成伤害；对方有盾时可以逐点选择「用盾代受」或「破弃牌库」。'
+    + '卡面效果给出「優先」情報时，可用「标记優先」让本场战斗按優先判定。';
   bar.appendChild(label);
 
   const mkBtn = (id, text, tip, fn) => {
@@ -130,6 +134,17 @@ function paintBattleBar(dz, p) {
   };
 
   const mine = b.pri === mySeat();
+  // 「優先」情報的入口（规则 1864-1902）：只给**本场战斗的参加者**显示，且还没标记过时。
+  // 为什么由玩家点：優先 只出现在卡面效果的自由文本里，cards.json 没有结构化字段，
+  // 引擎不能解析（不猜）—— 所以让玩家把卡面已经给出的情報录进状态。
+  if (b.ph === 'battle' || b.ph === 'result') {
+    const myCharId = (mySeat() === b.seat) ? Number(b.a) : Number(b.d);
+    const already = !!(b.prio && (b.prio[mySeat()] === true || (b.prio[mySeat()] && b.prio[mySeat()][myCharId])));
+    if (myCharId > 0 && !already && (mySeat() === b.seat || Number(b.d) > 0)) {
+      mkBtn('btnBattlePrio', '标记「優先」', '本场战斗中这个角色持有卡面效果赋予的「優先」情報；标记后结算按優先 → 通常两段判定',
+        () => op({ op: 'battlePrio', ids: [myCharId] }));
+    }
+  }
   if (b.ph === 'defend') {
     // 只有守方能动作；且**必须给「不指定」这个出口**（规则 1845 明确允许不指定）
     if (mine && mySeat() !== b.seat) {
@@ -137,6 +152,23 @@ function paintBattleBar(dz, p) {
         () => battleDefendMenu());
       mkBtn('btnDefendNone', '不指定', '不指定防御者：这次攻击会直接对牌库造成伤害，但你场上的角色不会因此倒下',
         () => op({ op: 'defend', ids: [] }));
+    }
+  } else if (b.ph === 'damage') {
+    /* 战斗伤害逐点处理（规则 2338）：只有**受伤害的一方**（守方）能表态。
+       用盾是「可以」不是「必须」，所以「破弃牌库」永远可用；盾空了不显示用盾按钮。 */
+    const hurtSeat = b.seat === '1' ? '2' : '1';
+    if (mySeat() === hurtSeat) {
+      const shields = ((S.zones[mySeat()] || {}).shield || []).length;
+      if (shields > 0) {
+        mkBtn('btnDmgShield', '用盾代受 1 点', '破弃 1 张盾：这张盾进墓地，牌库不减，但仍算受到 1 点伤害',
+          () => op({ op: 'battleDamage', via: 'shield', times: 1 }));
+      }
+      mkBtn('btnDmgDeck', '破弃牌库 1 张', '这一点伤害直接破弃自己牌库顶 1 张（对应的卡进墓地）',
+        () => op({ op: 'battleDamage', via: 'deck', times: 1 }));
+      if (pend > 1) {
+        mkBtn('btnDmgDeckAll', '破弃牌库剩余', '剩余 ' + pend + ' 点全部用牌库承受（不再逐点询问）',
+          () => op({ op: 'battleDamage', via: 'deck', times: pend }));
+      }
     }
   } else if (b.ph === 'battle') {
     if (mine) {
@@ -467,7 +499,10 @@ async function createRoom() {
   // 修复：建房密码取「建房框」的 #roomPass，此前误取加入框的 #joinPass，
   // 导致建房时填的密码完全不生效（UI 有输入框但被忽略）
   const pass = $('#roomPass') ? $('#roomPass').value : '';
-  const j = await api({act:'create'}, {player: name(), name: $('#roomName').value || '未命名房间', pass});
+  /* 规则模式随建房一起定（服务端 mode）：顶栏开关是玩家的选择，建房时把它变成房间状态，
+     双方才共享同一个模式。默认开 → auto（服务端按规则守门）。 */
+  const mode = autoResolveOn() ? 'auto' : 'manual';
+  const j = await api({act:'create'}, {player: name(), name: $('#roomName').value || '未命名房间', pass, mode});
   if (!j.ok) return alert(j.err);
   $('#createBox').hidden = true;
   toast(`房间 ${j.room} 已创建${pass ? ' · 已设密码' : ''}`);
@@ -1213,6 +1248,9 @@ const AUTO_RESOLVE_KEY = 'lycee_auto_resolve';   // 'false' = 关；缺省或其
 function autoResolveOn() {
   try { return localStorage.getItem(AUTO_RESOLVE_KEY) !== 'false'; } catch (e) { return true; }
 }
+// 房间级规则模式（服务端 state.mode）：auto = 服务端按规则守门，manual = 纯手动桌面。
+// 缺键（老房间）= manual —— 与后端 ensureMode() 同一口径，绝不把老房间当成 auto 去拦操作。
+function roomModeAuto() { return !!(S && S.mode === 'auto'); }
 // 按钮的 aria-pressed / 文案必须与 localStorage 一致，否则刷新后开关会骗人
 function applyAutoResolveBtn() {
   const b = $('#btnAutoResolve');
@@ -1228,6 +1266,15 @@ function toggleAutoResolve() {
   const next = !autoResolveOn();
   try { localStorage.setItem(AUTO_RESOLVE_KEY, next ? 'true' : 'false'); } catch (e) { /* 隐私模式忽略 */ }
   applyAutoResolveBtn();
+  /* 2026-12-10：服务端也有一个房间级 mode（auto/manual），它决定**规则守门**的开关
+     （阶段/宣言权、费用原子化、手牌搬运收敛）。只改 localStorage 的话，
+     玩家点「退回手动桌面」后服务端仍在按自动规则拒操作 —— 开关就成了骗人的按钮。
+     所以坐在房间里时同步发给服务端；不在房间/观战者不发（没有可改的对象）。 */
+  if (S && me && me.room && isSeatPlayer()) {
+    // 只在房间模式真的要变时才发：同模式的 setMode 会被服务端正当拒绝（弹一条无意义的 toast）
+    const want = next ? 'auto' : 'manual';
+    if (!S.mode || S.mode !== want) op({ op: 'setMode', mode: want });
+  }
   if (S) renderTable();                 // 提示条随开关出现 / 消失
   toast(next ? '自动结算已开启' : '已退回手动桌面（宣言区只做费用位）');
 }
@@ -1446,13 +1493,75 @@ function chainPayCost(seq) {
  * 也不要自己再补 declAdd（服务端已经写好了）。
  * ⚠️ 这里**不替服务端判时机**（不提「不是我的宣言时机」这类前置）：前端只发意图，
  *    拒绝口径与文案全在服务端的 secret.warn 里，两处各判一次迟早分叉。 */
+/* ── 费用卡的「宣言时一次选齐」（规则 0603 / 1197，2026-12-10）────────────
+   规则 0603 的宣言手顺里，使用代偿是在**宣言成立前**支付的；1197 说费用卡在宣言处理时就已经
+   进墓地。所以前端必须在发 declare 的同一次请求里带上 costIds（手牌实例 id 数组），
+   而不是先宣言、再走 payCost 两步。服务端 auto 模式下也会拒绝不带 costIds 的付费宣言。
+   属性够不够由服务端判（costMatchError），前端只收集「哪几张」，绝不自己算匹配 ——
+   两份判据必然漂移，而漂移的表现是「界面说能付、服务端拒」。 */
+let modalCancelHook = null;   // closeModal 时回调（未确认就关弹窗 → 视同取消）
+function cardCostCountOf(cid) {
+  const c = cid ? CARDS[cid] : null;
+  return (c && Array.isArray(c.cost)) ? c.cost.length : 0;
+}
+function chainPickCost(costN, titleName) {
+  return new Promise(resolve => {
+    if (!(S && S.zones)) return resolve(null);
+    const zs = S.zones[mySeat()] || {};
+    const hand = Array.isArray(zs.hand) ? zs.hand : [];
+    if (hand.length < costN) { toast('手牌不足：宣言这张卡需要 ' + costN + ' 张费用卡'); return resolve(null); }
+    let settled = false;
+    const finish = v => { if (settled) return; settled = true; modalCancelHook = null; resolve(v); };
+    modal(`<h3>支付费用 · ${esc(titleName || '宣言')}</h3>
+      <div class="hint">这张卡需要 ${costN} 张手牌作为费用：请选够 ${costN} 张。属性是否满足由服务端判定（不满足会直接拒绝并提示缺什么）。</div>
+      <div class="rowwrap" style="max-height:44vh;overflow:auto"></div>
+      <div class="row"><button class="primary" id="declCostGo">确认宣言</button><button id="declCostCancel">取消</button></div>`, b => {
+      const wrap = b.querySelector('.rowwrap');
+      const pick = new Set();
+      for (const c of hand) {
+        const dd = document.createElement('div');
+        dd.className = 'peekcard'; dd.style.cursor = 'pointer';
+        // 卡名来自对局状态 -> 一律 esc()（SEC-1）
+        dd.innerHTML = `<img src="${c.c ? img(c.c) : back}" onerror="this.src='${back}'"><div>${c.c ? esc(cname(c.c)) : '??'}</div>`;
+        dd.onclick = () => {
+          if (pick.has(c.i)) { pick.delete(c.i); dd.style.outline = ''; }
+          else { pick.add(c.i); dd.style.outline = '2px solid var(--acc)'; }
+        };
+        wrap.appendChild(dd);
+      }
+      b.querySelector('#declCostCancel').onclick = () => { finish(null); closeModal(); };
+      b.querySelector('#declCostGo').onclick = () => {
+        if (pick.size !== costN) return toast('要选够 ' + costN + ' 张费用卡');
+        const picked = [...pick];
+        finish(picked);
+        closeModal();
+      };
+      modalCancelHook = () => finish(null);
+    });
+  });
+}
 function chainDeclareSend(ids, slot, extra) {
-  const body = Object.assign({ op: 'declare', ids }, extra || {});
-  if (slot) body.slot = slot;                    // 不带 slot = 结算时留区、提示手动登场
-  return op(body).then(j => {
-    if (!j) return false;                        // 被拒：secret.warn 的 msg 已由 op() 原样 toast
-    toast('已宣言 1 张卡（已进宣言区），等待对方对应', 2600);
-    return true;
+  const list = (Array.isArray(ids) ? ids : []).filter(n => Number.isFinite(n));
+  const card = handCardsOf(list)[0] || null;
+  const costN = cardCostCountOf(card && card.c);
+  const send = costIds => {
+    const body = Object.assign({ op: 'declare', ids: list }, extra || {});
+    if (slot) body.slot = slot;                    // 不带 slot = 结算时留区、提示手动登场
+    if (costIds && costIds.length) body.costIds = costIds;
+    return op(body).then(j => {
+      if (!j) return false;                        // 被拒：secret.warn 的 msg 已由 op() 原样 toast
+      toast('已宣言 1 张卡（已进宣言区），等待对方对应', 2600);
+      return true;
+    });
+  };
+  if (!costN) return send(null);
+  // 纯手动桌面（房间 mode=manual）保留旧的两步互动：先宣言、再走 payCost。
+  // auto 房间才强制「宣言时一次选齐费用卡」（服务端同样只在这个模式下拒绝不带 costIds 的付费宣言）。
+  if (!roomModeAuto()) return send(null);
+  // 付费卡：先选齐费用卡再一次发出（原子支付）
+  return chainPickCost(costN, card ? cname(card.c) : '').then(picked => {
+    if (!picked) return false;
+    return send(picked);
   });
 }
 function chainDeclareDrop(ids, slot) {
@@ -1642,7 +1751,8 @@ function renderTable() {
   const drawOrder = ['1','2'].filter(p => p !== mySeat()).concat(mySeat());
   for (const p of drawOrder) {
     const zs = S.zones[p];
-    for (const zn of PILES) renderPile(t, p, zn, zs[zn] || []);
+    for (const zn of PILES) renderPile(t, p, zn, zs[zn] || [],
+      zn === 'exile' ? '除外区：移出游戏（ゲームから取り除く）的卡，不能再回到任何区域' : '');
     renderHand(t, p, zs.hand);
     renderField(t, p, zs.field);
     // v2.4：横置区收窄到 130×170 后与 deck/trash 同排版（只显示顶张），改由 renderPile 统一渲染；
@@ -1848,7 +1958,58 @@ function renderHand(t, p, cards) {
     d.appendChild(im);
     if (c.m && typeof c.m === 'object') addMarkerBadges(d, left, top, c.m, CW);
   });
+  if (mine && roomModeAuto() && S && S.turn && S.turn.tp === mySeat() && S.turn.phase === 'end' && cards.length > 7) {
+    /* 手札调整（规则 1055-1060）：结束阶段把手牌弃到 7 张以下。
+       以前**故意不给按钮**，因为服务端会「从头弃」= 替玩家选牌（违反不猜）；
+       现在服务端支持 handAdjust 的 ids（玩家自选），这里才补上写入口。 */
+    const ab = document.createElement('button');
+    ab.type = 'button'; ab.id = 'btnHandAdjust'; ab.className = 'turn-btn turn-todo';
+    ab.textContent = '手牌调整（弃到 7 张）';
+    ab.title = '结束阶段的手札调整：由你自己选要弃哪几张；当前 ' + cards.length + ' 张，需要弃 ' + (cards.length - 7) + ' 张';
+    ab.style.cssText = 'position:absolute;right:8px;bottom:8px;z-index:5;pointer-events:auto';
+    ab.onpointerdown = e => e.stopPropagation();
+    ab.onclick = e => { e.stopPropagation(); e.preventDefault(); openHandAdjust(cards.length - 7); };
+    d.appendChild(ab);
+  }
   t.appendChild(d);
+}
+// 手牌调整的自选弃牌弹窗（规则 1055-1060）。与费用卡选择同一套交互：
+// 玩家自己点要弃的牌，服务端只验「恰好 N 张且都在自己手牌」。
+function openHandAdjust(over) {
+  if (!isSeatPlayer()) return toast('观战者不能操作');
+  const zs = (S && S.zones) ? S.zones[mySeat()] : null;
+  const hand = (zs && Array.isArray(zs.hand)) ? zs.hand : [];
+  if (over <= 0) return;
+  let settled = false;
+  const finish = () => { if (settled) return; settled = true; modalCancelHook = null; };
+  modal(`<h3>手牌调整 · 弃 ${over} 张</h3>
+    <div class="hint">结束阶段要把手牌弃到 7 张以下：请自己选要弃的 ${over} 张（不选会一直被拦住交棒）。</div>
+    <div class="rowwrap" style="max-height:44vh;overflow:auto"></div>
+    <div class="row"><button class="primary" id="handAdjustGo">确认弃置</button><button id="handAdjustCancel">取消</button></div>`, b => {
+    const wrap = b.querySelector('.rowwrap');
+    const pick = new Set();
+    for (const c of hand) {
+      const dd = document.createElement('div');
+      dd.className = 'peekcard'; dd.style.cursor = 'pointer';
+      dd.innerHTML = `<img src="${c.c ? img(c.c) : back}" onerror="this.src='${back}'"><div>${c.c ? esc(cname(c.c)) : '??'}</div>`;
+      dd.onclick = () => {
+        if (pick.has(c.i)) { pick.delete(c.i); dd.style.outline = ''; }
+        else { pick.add(c.i); dd.style.outline = '2px solid var(--acc)'; }
+      };
+      wrap.appendChild(dd);
+    }
+    b.querySelector('#handAdjustCancel').onclick = () => { finish(); closeModal(); };
+    b.querySelector('#handAdjustGo').onclick = () => {
+      if (pick.size !== over) return toast('要选够 ' + over + ' 张');
+      const ids = [...pick];
+      finish(); closeModal();
+      op({ op: 'handAdjust', ids }).then(j => {
+        if (!j) return;
+        toast('手牌调整完成：弃置 ' + ids.length + ' 张', 2600);
+      });
+    };
+    modalCancelHook = () => finish();
+  });
 }
 // 在场地容器内画一张卡（含叠放子卡 / 盖伏 / 角标 / 拖拽 / 右键）
 // w/h 按层缩放（场地卡 0.86、道具 44×62、事件卡 48×66），z 是本层的层序基准
@@ -2323,6 +2484,8 @@ function closeModal(){
   // 按 Esc 关掉之后、下次打开之前那段窗口里，残留监听会把任意一次「点遮罩关菜单」
   // 当成落标记 —— 凭空多一个 token，且没人看得出它是哪来的（实测复现：Esc 取消后点遮罩 +1）。
   if (tokenDown) { const m = $('#modal'); if (m) m.removeEventListener('pointerdown', tokenDown, true); tokenDown = null; }
+  // 费用卡选择等「用弹窗收集输入」的流程：未确认就关闭弹窗 = 取消（否则 Promise 永远不 settle）
+  if (modalCancelHook) { const h = modalCancelHook; modalCancelHook = null; h(); }
   $('#modal').hidden = true;
 }
 // 遮罩关闭：只在「按在遮罩本身上」时关。
@@ -2571,6 +2734,10 @@ function emptySlotMenu(p, slot) {
           // 手牌 → 指定格：先做同名 + 站位拦截（只判自己的格位），拦下就留在原地
           if (deployBlocked([c.i], p === mySeat() ? slot : undefined)) return;
           closeModal();
+          /* 自动结算开着时，手牌上场必须走**宣言**（服务端 auto 模式也会拒 move 手牌上场）。
+             这里直接复用拖拽那条 declare 路径：费用卡选择、dst.slot 全按同一套来。
+             关掉开关（纯手动桌面）才走老的 move —— 两条路不交叉。 */
+          if (autoResolveOn()) { chainDeclareSend([c.i], slot); return; }
           op({ op: 'move', ids: [c.i], zone: 'field', slot, dstSeat: p, f: true });
         };
         wrap.appendChild(dd);

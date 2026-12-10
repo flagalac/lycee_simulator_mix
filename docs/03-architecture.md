@@ -82,10 +82,10 @@
 响应 = 操作者视角的完整 state（rev 递增）。其他玩家靠 `?act=state&rev=N` 轮询；
 rev 相同返回 `{same:true}` 空荷，省流量。
 
-### 已实现 ops 全集（**46 个**，v4.0 口径）
+### 已实现 ops 全集（**49 个**，v4.0 口径）
 
-> **计数真源**：`server/api.php` 的 `applyOps()` switch 的实际 `case` 分支名（去重）= **45**（无 `default` 分支）。
-> 早期文档写的「19 个」（v0.8 前）、「21 个」（v0.9）、「29 个」（v3.2）、「34 个」均已过时。
+> **计数真源**：`server/api.php` 的 `applyOps()` switch 的实际 `case` 分支名（去重）= **49**（无 `default` 分支）。
+> 早期文档写的「19 个」（v0.8 前）、「21 个」（v0.9）、「29 个」（v3.2）、「34 个」「46 个」均已过时。
 > 一致性由 `e2e B-42` 双向钉住（缺=代码少实现，多=文档漏登记）。
 > ⚠️ `act=leave` 是 **HTTP 接口**（`AGENTS.md §2` 的 `act` 清单），**不是 op**，不要混进本清单计数。
 
@@ -114,10 +114,10 @@ rev 相同返回 `{same:true}` 空荷，省流量。
 
 // —— 回合 / 阶段（v1.3 新增，docs/12）——
 {"op":"turnEnd"}                                   // スタートフェイズ終了: 清空本座位的唤醒名单
-{"op":"phaseNext"}                                 // start -> main -> end
-{"op":"turnPass"}                                  // TP 交棒、turn.no++、phase 复位 start、抽牌额度复位
+{"op":"phaseNext"}                                 // auto: start→main；main 按 turn.mainPri 双边流转（TP→NTP→end）；manual: start→main→end
+{"op":"turnPass"}                                  // TP 交棒、turn.no++、phase 复位 start、抽牌额度复位；auto 下手牌>7 先拒
 {"op":"warmup"}                                    // 抽牌手順: 抽 2 张(先攻第 1 回合 1 张); 记录 turn.drawn
-{"op":"handAdjust"}                                // 结束阶段手牌调整: 超过 7 张的部分从头依次弃置
+{"op":"handAdjust","ids":[..]}                     // 结束阶段手牌调整: 玩家自选 ids 弃到 7 张（auto 必须给 ids）；manual 无 ids 时兼容「从头弃」
 {"op":"pay","ids":[1]}                             // [T] 代償支付: 目标未行动角色原地旋转 90°(r=1), 不离场
 {"op":"wakeup","ids":[1]}                          // 唤醒: 场上已行动角色原地立回(r:1 -> 0); 记录 wakeup[seat]
 
@@ -128,11 +128,18 @@ rev 相同返回 `{same:true}` 空荷，省流量。
 {"op":"declClear","seq":1}                         // 宣言失败/无效化: 幻影删除, 残留费用卡 -> 墓地(已付不退)
 
 // —— 连锁 / 自动结算（v4.0 新增，docs/28）——
-{"op":"declare","ids":[5],"slot?":"G","host?":3}   // 宣言: 卡从手牌 -> 宣言区(dq=seq), 按 layer 算 dst; window='response', 优先权交对手
-{"op":"payCost","seq":1,"ids":[2,3]}               // 为链上某条宣言付费: 手牌 -> 宣言区(同 dq, pd=1); 本次 ids 全付完才 paid=true
+{"op":"declare","ids":[5],"slot?":"G","host?":3,"costIds?":[2,3],"tapIds?":[7],"ability?":{"i":8,"n":0}}
+                                                   // 宣言: 卡从手牌 -> 宣言区(dq=seq), 按 layer 算 dst; window='response', 优先权交对手
+                                                   // costIds = 同一次请求里支付的手牌费用卡（规则 1197：宣言处理时直接进墓地）；tapIds = [T]
+                                                   // ability = 无卡能力宣言（declare 与 respond 都支持）
+{"op":"payCost","seq":1,"ids":[2,3]}               // 旧两步兼容：auto 下费用卡直接进墓地；manual 下仍进宣言区(同 dq, pd=1)
 {"op":"pass"}                                      // 放弃对应: 非链主 pass -> 立刻 window='resolve'、优先权归链主; 链主 pass -> 优先权交对手
-{"op":"respond","ids":[6],"slot?":"G","host?":4}   // 对应: 追加到链尾(seq 续接), 卡进宣言区; 不能对应自己那条(判 items 末尾); passes 重置
+{"op":"respond","ids":[6],"slot?":"G","host?":4,"costIds?":[2,3],"ability?":{"i":8,"n":0}}
+                                                   // 对应: 追加到链尾(seq 续接), 卡进宣言区; 不能对应自己那条(判 items 末尾); passes 重置
 {"op":"resolve"}                                   // 结算 seq 最大的一条: ① 按 dst 送卡(复用 move 的破弃/6格满/站位限制) ② 执行 ast ③ 日志 ④ 移条目; 空链置 null
+{"op":"battlePrio","ids":[7]}                      // 声明本场战斗的「優先」情報（规则 1888/1892/1912；不从卡面自由文本解析）
+{"op":"battleDamage","via":"shield|deck","times":1} // 守方逐点处理 pendingDmg（规则 2338：用盾 or 破弃牌库）
+{"op":"setMode","mode":"auto|manual"}              // 房间规则模式：auto = 服务端守门（阶段/宣言权、费用原子化、搬运收敛）
 
 // —— v4.0 第四/五/六期（战斗 / 基本能力 / 予約 / 回復 / マリガン）——
 {"op":"shieldAdd","n?":1}                          // シールド区加卡（规则 2329-2404）
