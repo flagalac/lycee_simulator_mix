@@ -25,7 +25,7 @@ v3.1 / v3.2 续开发轮已交付并入库：`a7c678a` ~ `2368bc1` 共 9 笔 `[c
 - 主阶段双边宣言权（0522，`turn.mainPri/mainPass`）+ 阶段/行动权守门；`handAdjust` 改为玩家自选 ids。
 - 服务端同名角色拦截（1406，`cardNameKey/sameNameDeny`，auto 模式）+ auto 下手牌不能直接 move 上场。
 - 新增 op：`battlePrio` / `battleDamage` / `setMode`（`applyOps` case 46 → 49，`docs/03` 同步）。
-- 基线：`e2e 316 → 323`（新增 `AR-01~AR-07`）；`engine 57` / `ui_flow 165` / `ast 485` / `store 37+19` / `docs_claims 26` 不变。
+- 基线：`e2e 316 → 323`（新增 `AR-01~AR-07`）；`ui_flow 165 → 167`（新增 `HA-01` 手牌区高亮、`TC-01` 能力 [T] 代偿选人）；`engine 57` / `ast 485` / `store 37+19` / `docs_claims 26` 不变。
 
 **2026-12-11 规则引擎修正 review 补强**：
 - `優先` 字段改名 `battle.prioInfo`/`card.prioInfo`（与宣言优先权 `battle.pri` 只差两字母，防混读）；
@@ -35,7 +35,9 @@ v3.1 / v3.2 续开发轮已交付并入库：`a7c678a` ~ `2368bc1` 共 9 笔 `[c
   并装填进程级 override；`cardRecord`/效果解析全部命中，不再每个请求读 5.4MB `cards.json`。
   `sanitize` 整键剥掉（含双方卡组信息）；`init`/`undo`/`restart` 失效重建。
 - 回归：`AR-04` 改为 manual 房间 + 翻面仍拒；`SP-03` 主/目标改用不同卡名（原两张 CH-1899 会撞同名）。
-- 全量验收：`e2e 323/323`（60s，比缓存前 68~78s 更快）· `ui_flow 165/165` · 其余基线不变。
+- 全量验收：`e2e 323/323`（60s，比缓存前 68~78s 更快）· `ui_flow 167/167` · 其余基线不变。
+- 2026-12-11 补强：结束阶段手牌 >7 的**整块高亮**（`HA-01`）；能力 `[T]` 代偿的**选人弹窗 + tapIds**
+  （`TC-01`），并修掉 `respond` 能力支路漏调 `chainCommitAtomicCost`（预检过、执行不扣）的服务端缺口。
 
 **2026-12-06 v4.0 第一期已入库**（`AGENTS.md §0` 边界反转：默认开启自动结算，顶栏开关可退回手动桌面）：
 `chain` 状态机 5 op（declare / payCost / pass / respond / resolve，含 `dst` 送卡与逆序结算）· 前端自动结算开关与窗口提示 · `AI` 走同一接口 · AST v1 解析器（`docs/29`）· 全卡池效果普查（`docs/30`）。
