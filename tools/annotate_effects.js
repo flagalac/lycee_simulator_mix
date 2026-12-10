@@ -291,10 +291,14 @@ function primaryLine(rawText) {
   return seg.length ? seg[0] : '';
 }
 /** 使用/起动信号：玩家主动宣言使用 → activation（首行级）
- *  ⚠️ 「使用できない」是**否定**（限制），不能当使用信号 → 用 (?!ない) 排除。 */
+ *  ⚠️ 「使用できない」是**否定**（限制），不能当使用信号 → 用 (?!ない) 排除。
+ *  P7f：`使う` / `用いる` 是「使用する」的口语/文语同义形
+ *   （例「このキャラの参加しているバトル中に使う。バトルを中断する。」），
+ *   旧版只认「使用する」→ 2 条误落 continuous 兜底。否定形 `使えない/使わない/用いない` 仍排除。 */
 function hasUseSignal(rawText) {
   const head = primaryLine(rawText);
-  return /使用する|使用でき(?!ない)|使用します/.test(head);
+  if (/使えない|使わない|用いない/.test(head)) return false;
+  return /使用する|使用でき(?!ない)|使用します|使う|用いる/.test(head);
 }
 /** 使用型后缀标记：「（１ターンに１回まで使用可能）」——使用型的标准尾巴 */
 function hasUsePossible(rawText) {
@@ -308,8 +312,14 @@ function hasTimingSignal(rawText) {
 }
 /** 全文级信号：首行两级都没命中时才用 */
 function hasUseSignalAnywhere(rawText) {
-  const t = String(rawText || '');
-  return /使用する|使用でき(?!ない)|使用します/.test(t) || hasUsePossible(t);
+  const t = String(rawText || '').replace(/[｜|]/g, '\n');
+  /* P7f 修：否定形只跳过**所在句**，不能再像第一版那样「全文出现 使わない 就废弃整条」。
+     否则「…使わない場合、…」这种尾部条件会把前面的「使用する／使う」一起反噬（实测 8 条 activation→continuous 回归）。 */
+  for (const s of t.split(/[。\n]/)) {
+    if (/使えない|使わない|用いない|使用できない/.test(s)) continue;
+    if (/使用する|使用でき(?!ない)|使用します|使う|用いる/.test(s)) return true;
+  }
+  return hasUsePossible(t);
 }
 function hasTimingSignalAnywhere(rawText) {
   return /とき|時[、,]/.test(String(rawText || ''));
@@ -322,12 +332,19 @@ function hasTimingSignalAnywhere(rawText) {
  *  并补「宣言/可选执行」语言（docs/39 §2：宣言型/コスト型 → activation）。 */
 const ONE_SHOT_VERBS = /破棄する|移動する|取り除く|ゲームから取り除く|行動済み状態にする|未行動状態にする|配置する|登場させる|ドローする|ドローし|公開する|指定する|に入れる|に置く|に戻す|除去する|破壊する/;
 /** 宣言/可选执行语言 → activation（宣言型・コスト型） */
-const DECLARE_SIGNAL = /として宣言する|を宣言する|宣言する。|ことができる|できる。/;
+const DECLARE_SIGNAL = /として宣言する|を宣言する|宣言する。|ことができる|できる。|できる$|宣言する$/;
 function hasOneShotOp(rawText) {
-  const t = String(rawText || '');
-  // 「〜できない」是限制（持续生效），不是一次性动作
-  if (/できない/.test(t)) return false;
-  return ONE_SHOT_VERBS.test(t) || DECLARE_SIGNAL.test(t);
+  const t = String(rawText || '').replace(/[｜|]/g, '\n');
+  /* P7f：旧版「全文只要出现 できない 就返回 false」太宽 —— 40 条记录同时含
+     一次性动作和「使用できない／指定できない」（如「自分のデッキを１枚破棄する。
+     ターン進行中のキャラ全ては攻撃キャラに指定できない。」）被整条压进 continuous。
+     改成按句判定：含 `できない` 的从句只表示限制，跳过；其他句子仍有一次动作就判 activation。
+     纯限制句（「バトル中に使用できない。サポートの使用を宣言できない。」）没有动作句，仍落 continuous。 */
+  for (const s of t.split(/[。\n]/)) {
+    if (/できない/.test(s)) continue;
+    if (ONE_SHOT_VERBS.test(s) || DECLARE_SIGNAL.test(s)) return true;
+  }
+  return false;
 }
 
 /* P7 修（审核代理实测 6 条 timing 错 + 223 条落泛化 'triggered'）：
