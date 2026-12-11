@@ -1576,25 +1576,37 @@ function triggerTimingSteps(string $text, array $phrases): ?array {
             if (!is_array($st)) return null;
             if (sstr($st['type'] ?? '') === 'trigger') {
                 $when = sstr($st['when'] ?? '');
-                $hit = false;
+                // 句首命中请求的时点；时点后若还带「条件」，拆成 when 包装（docs/43）。
+                $phHit = null;
                 foreach ($phrases as $ph) {
-                    if ($when !== '' && strpos($when, $ph) === 0) { $hit = true; break; }
+                    if ($when !== '' && strpos($when, $ph) === 0) { $phHit = $ph; break; }
                 }
-                if (!$hit) {
-                    // 另一个「已知时点」的分支 → 交给对应钩子，跳过；
-                    // 其余（条件句/未知时机）→ 整条能力拒绝，绝不只执行前半。
-                    $known = false;
-                    foreach (triggerKnownTimingPhrases() as $kp) {
-                        if ($when !== '' && strpos($when, $kp) === 0) { $known = true; break; }
+                if ($phHit !== null) {
+                    $then = (isset($st['then']) && is_array($st['then'])) ? $st['then'] : [];
+                    if (!$then) continue;
+                    foreach ($then as $t) if (!$flat($t)) return null;
+                    $rest = trim(preg_replace('/^' . preg_quote($phHit, '/') . '\s*[、,]?\s*/u', '', $when));
+                    if ($rest !== '') {
+                        if (triggerCondKind($rest) === null) return null;
+                        $out[] = ['type' => 'when', 'when' => $rest, 'then' => $then];
+                    } else {
+                        foreach ($then as $t) $out[] = $t;
                     }
-                    if ($known) continue;
-                    return null;
+                    $matched = true;
+                    continue;
                 }
+                // 另一个「已知时点」的分支 → 交给对应钩子，跳过；
+                // 条件分支 → 包装成 when（只接受 docs/43 支持的条件）；其余 → 整条拒绝。
+                $known = false;
+                foreach (triggerKnownTimingPhrases() as $kp) {
+                    if ($when !== '' && strpos($when, $kp) === 0) { $known = true; break; }
+                }
+                if ($known) continue;
+                if (triggerCondKind($when) === null) return null;
                 $then = (isset($st['then']) && is_array($st['then'])) ? $st['then'] : [];
                 if (!$then) continue;
                 foreach ($then as $t) if (!$flat($t)) return null;
-                $matched = true;
-                foreach ($then as $t) $out[] = $t;
+                $out[] = ['type' => 'when', 'when' => $when, 'then' => $then];
             } else {
                 if (!$flat($st)) return null;
                 $out[] = $st;
@@ -1606,10 +1618,89 @@ function triggerTimingSteps(string $text, array $phrases): ?array {
     return null;
 }
 
+// 条件句式识别（docs/43 §5）。返回 null = 不支持 → 注册阶段整条拒绝。
+function triggerCondKind(string $when): ?string {
+    $w = trim($when);
+    if (preg_match('/^自分の手札の枚数が[０-９0-9]+枚以上の場合$/u', $w)) return 'hand_self';
+    if (preg_match('/^相手の手札の枚数が[０-９0-9]+枚以上の場合$/u', $w)) return 'hand_opp';
+    if (strpos($w, 'このキャラがＡＦに登場している場合') === 0) return 'af';
+    if (strpos($w, 'そのカードが複数の属性を持つ場合') === 0) return 'multi_attr';
+    if (strpos($w, 'そのうち男性キャラが含まれている場合') === 0) return 'male_in_last';
+    if (preg_match('/このターン中、.*デッキがダメージを受けていない場合/u', $w)) return 'no_deck_dmg';
+    if (preg_match('/^対象が「(.+)」の場合$/u', $w, $m)) return 'target:' . $m[1];
+    return null;
+}
+
+// 条件求值。true/false = 确定；null = 数据缺失/不可判 → 调用方必须整条 manual。
+function triggerCondEval(string $when, array &$r, string $seat, array $trig, array &$ctx): ?bool {
+    $w = trim($when);
+    if (preg_match('/^自分の手札の枚数が([０-９0-9]+)枚以上の場合$/u', $w, $m)) {
+        return count($r['zones'][$seat]['hand'] ?? []) >= triggerParseDigits($m[1]);
+    }
+    if (preg_match('/^相手の手札の枚数が([０-９0-9]+)枚以上の場合$/u', $w, $m)) {
+        return count($r['zones'][chainSeat($seat)]['hand'] ?? []) >= triggerParseDigits($m[1]);
+    }
+    if (strpos($w, 'このキャラがＡＦに登場している場合') === 0) {
+        $cidI = (int)($trig['cidI'] ?? 0);
+        foreach (($r['zones'][$seat]['field'] ?? []) as $c) {
+            if ((int)($c['i'] ?? 0) !== $cidI) continue;
+            $slot = sstr($c['slot'] ?? '');
+            return $slot !== '' && battleIsAF($slot);
+        }
+        return false;   // 已不在场 = 条件不成立
+    }
+    if (strpos($w, 'そのカードが複数の属性を持つ場合') === 0) {
+        $last = (isset($ctx['lastDiscard']) && is_array($ctx['lastDiscard'])) ? $ctx['lastDiscard'] : [];
+        if (!$last) return null;
+        $rec = cardRecord(sstr($last[0]['c'] ?? ''));
+        if ($rec === null) return null;
+        return count((array)($rec['a'] ?? [])) > 1;
+    }
+    if (strpos($w, 'そのうち男性キャラが含まれている場合') === 0) {
+        $last = (isset($ctx['lastDiscard']) && is_array($ctx['lastDiscard'])) ? $ctx['lastDiscard'] : [];
+        if (!$last) return null;
+        $anyMale = false;
+        foreach ($last as $c) {
+            $rec = cardRecord(sstr($c['c'] ?? ''));
+            if ($rec === null) return null;
+            $sex = $rec['sex'] ?? null;
+            if ($sex !== 'male' && $sex !== 'female') return null;   // docs/43 T7-D1 数据未补 → 不可判
+            if ($sex === 'male') $anyMale = true;
+        }
+        return $anyMale;
+    }
+    if (preg_match('/このターン中、.*デッキがダメージを受けていない場合/u', $w)) {
+        $who = (strpos($w, '相手のデッキ') !== false) ? chainSeat($seat) : $seat;
+        $dd = $r['turn']['deckDmg'][$who] ?? 0;
+        return (int)$dd === 0;
+    }
+    if (preg_match('/^対象が「(.+)」の場合$/u', $w, $m)) {
+        $st = $trig['meta']['supportTarget'] ?? null;
+        if (!is_array($st) || empty($st['c'])) return null;
+        $rec = cardRecord(sstr($st['c']));
+        if ($rec === null) return null;
+        return sstr($rec['n'] ?? '') === $m[1];
+    }
+    return null;
+}
+
+// 回合开始/结束：为场上角色登记任意名「〜ターン開始/終了時」能力。
+function triggerOnTurnTiming(array &$r, string $seat, string $timing, array $phrases): int {
+    $count = 0;
+    foreach (($r['zones'][$seat]['field'] ?? []) as $c) {
+        if (!is_array($c) || empty($c['f'])) continue;
+        $lay = sstr($c['layer'] ?? '');
+        if (!in_array($lay, ['char', 'area', 'item', 'other'], true)) $lay = cardLayer(sstr($c['c'] ?? ''));
+        if ($lay !== 'char') continue;
+        $count += triggerRegisterArbitrary($r, $timing, $seat, $c, $phrases, 'immediate');
+    }
+    return $count;
+}
+
 // 按「句首时点短语」登记任意名诱発能力；返回登记条数。
 // 登记时把**预解析好的 steps** 放进 meta，解决层直接执行，避免再解析整条多时点文本时失败。
 function triggerRegisterArbitrary(array &$r, string $timing, string $seat, array $card,
-                                  array $phrases, string $resolveAt = 'immediate'): int {
+                                  array $phrases, string $resolveAt = 'immediate', array $extraMeta = []): int {
     $cid = sstr($card['c'] ?? '');
     if ($cid === '') return 0;
     $std = triggerAbilityNames();
@@ -1621,7 +1712,8 @@ function triggerRegisterArbitrary(array &$r, string $timing, string $seat, array
         $steps = triggerTimingSteps($text, $phrases);
         if ($steps === null) continue;
         if (triggerRegister($r, $timing, $name !== '' ? $name : '(自动)', $seat, $card,
-                            (int)($e['idx'] ?? 0), $text, $resolveAt, ['steps' => $steps])) {
+                            (int)($e['idx'] ?? 0), $text, $resolveAt,
+                            array_merge($extraMeta, ['steps' => $steps]))) {
             $count++;
         }
     }
@@ -1860,7 +1952,7 @@ function triggerCanAutoStep(array $st, array $r, string $seat, int $cidI): bool 
 }
 
 // 执行单个已通过 triggerCanAutoStep() 校验的诱発步骤。
-function triggerExecStep(array &$r, string $seat, array $st, array $trig, string $tag): void {
+function triggerExecStep(array &$r, string $seat, array $st, array $trig, string $tag, ?array &$ctx = null): void {
     $type = sstr($st['type'] ?? '');
     if ($type === 'draw') {
         $n = (int)$st['n'];
@@ -1884,6 +1976,7 @@ function triggerExecStep(array &$r, string $seat, array $st, array $trig, string
             $deck = $r['zones'][$targetSeat]['deck'] ?? [];
             $gone = array_splice($deck, 0, $n);
             $r['zones'][$targetSeat]['deck'] = $deck;
+            if ($ctx !== null) $ctx['lastDiscard'] = $gone;
             foreach ($gone as $c) trashCard($r, $targetSeat, $c);
             $got = count($gone);
             addLog($r, $seat, $tag . $whoLabel . '牌库破弃 ' . $got . ' 张 → 墓地'
@@ -1892,13 +1985,16 @@ function triggerExecStep(array &$r, string $seat, array $st, array $trig, string
         }
         $hand = $r['zones'][$targetSeat]['hand'] ?? [];
         $got = 0;
+        $goneHand = [];
         for ($k = 0; $k < $n && count($hand) > 0; $k++) {
             $pick = random_int(0, count($hand) - 1);
             $c = $hand[$pick];
             array_splice($hand, $pick, 1);
             trashCard($r, $targetSeat, $c);
+            $goneHand[] = $c;
             $got++;
         }
+        if ($ctx !== null) $ctx['lastDiscard'] = $goneHand;
         $r['zones'][$targetSeat]['hand'] = $hand;
         addLog($r, $seat, $tag . '对方手牌随机破弃 ' . $got . ' 张 → 墓地');
         return;
@@ -1917,6 +2013,7 @@ function triggerExecStep(array &$r, string $seat, array $st, array $trig, string
             addLog($r, $seat, $tag . '角色 ' . $cidI . ' 横置（→ 横置区）');
         } elseif ($type === 'trash') {
             array_splice($r['zones'][$seat]['field'], $k, 1);
+            if ($ctx !== null) $ctx['lastDiscard'] = [$c];
             trashCard($r, $seat, $c);
             addLog($r, $seat, $tag . '角色 ' . $cidI . ' 破棄 → 墓地');
             // 离场自触发链路：把新产生的离场诱発接回同批解决时机，由外层迭代循环与 1 回合 1 次上限守门
@@ -1973,17 +2070,33 @@ function triggerResolveOne(array &$r, array $trig): void {
     }
 
     if ($steps) {
-        $allOk = true;
-        foreach ($steps as $st) {
-            if (!is_array($st) || !triggerCanAutoStep($st, $r, $seat, $cidI)) { $allOk = false; break; }
-        }
-        if ($allOk) {
-            foreach ($steps as $st) triggerExecStep($r, $seat, $st, $trig, $tag);
+        // docs/43：条件节点按 ctx 顺序求值；任何一步不可判（null）→ 整条回滚成 manual，
+        // 绝不留下「只执行了前半」的半截状态。
+        $backup = $r;
+        $ctx = ['lastDiscard' => []];
+        $ok = true;
+        $run = function (array $list) use (&$run, &$r, $seat, $trig, $cidI, $tag, &$ctx, &$ok): void {
+            foreach ($list as $st) {
+                if (!is_array($st)) { $ok = false; return; }
+                if (sstr($st['type'] ?? '') === 'when') {
+                    $res = triggerCondEval(sstr($st['when'] ?? ''), $r, $seat, $trig, $ctx);
+                    if ($res === null) { $ok = false; return; }
+                    if ($res === true) { $run((array)($st['then'] ?? [])); if (!$ok) return; }
+                    else addLog($r, $seat, $tag . '条件不满足，跳过：' . sstr($st['when'] ?? ''));
+                    continue;
+                }
+                if (!triggerCanAutoStep($st, $r, $seat, $cidI)) { $ok = false; return; }
+                triggerExecStep($r, $seat, $st, $trig, $tag, $ctx);
+            }
+        };
+        $run($steps);
+        if ($ok) {
             if ($ab === 'ターンリカバリー') {
                 addLog($r, $seat, $tag . '本回合至结束阶段己方リカバリー不再处理');
             }
             return;
         }
+        $r = $backup;   // 原子回滚：条件不可判/步骤不可执行 → 整条 manual
     }
 
     // 降级路径：目标选择 / 可选效果 / 未收录句式一律不猜，原文交回玩家
@@ -2079,6 +2192,8 @@ function damageDiscard(array &$r, string $seat, bool $useShield = false): array 
     }
     $deck = $r['zones'][$seat]['deck'] ?? null;
     if (!is_array($deck) || !$deck) return ['done' => false, 'reason' => '卡组已空，无法再承受伤害'];
+    // docs/43 T7-D2：本回合牌库实际受伤计数（盾代受不递增）
+    $r['turn']['deckDmg'][$seat] = (int)($r['turn']['deckDmg'][$seat] ?? 0) + 1;
     $card = array_shift($r['zones'][$seat]['deck']);
     return ['done' => true, 'via' => 'deck', 'card' => $card];
 }
@@ -3806,6 +3921,8 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     break;
                 }
                 $r['zones'][$target] = newZones();
+                // 新局 = 本回合牌库受伤计数清零（docs/43 T7-D2）
+                $r['turn']['deckDmg'] = ['1' => 0, '2' => 0];
                 // 清掉属于该座位的未解决诱発（重装卡组相当于该侧新局开始）
                 $r['triggers'] = array_values(array_filter(
                     $r['triggers'] ?? [],
@@ -4444,10 +4561,15 @@ function applyOps(array &$r, string $seat, array $ops): array {
                             function (string $m) use (&$r, $seat): void { addLog($r, $seat, $m); });
                         // P7i：任意名「このキャラのサポートを宣言したとき」能力（支援成立时）。
                         if ($msg === '') {
+                            $tgtC = '';
+                            foreach (($r['zones'][$seat]['field'] ?? []) as $tc) {
+                                if ((int)($tc['i'] ?? 0) === $tgtI) { $tgtC = sstr($tc['c'] ?? ''); break; }
+                            }
                             foreach (($r['zones'][$seat]['field'] ?? []) as $c) {
                                 if ((int)($c['i'] ?? 0) !== $mainI) continue;
                                 $nArb = triggerRegisterArbitrary($r, 'support', $seat, $c,
-                                    ['このキャラのサポートを宣言したとき'], 'immediate');
+                                    ['このキャラのサポートを宣言したとき'], 'immediate',
+                                    ['supportTarget' => ['i' => $tgtI, 'c' => $tgtC]]);
                                 if ($nArb > 0) triggerResolveAll($r, $seat, 'immediate');
                                 break;
                             }
@@ -4835,6 +4957,10 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     // 日志必须带「回合 / TP / フェイズ名」三样字样：前端阶段条与测试都按这些字断言。
                     addLog($r, $seat, '【回合' . $no . '】TP(P' . $tpNow . ')：'
                         . phaseLabel('start') . ' → ' . phaseLabel('main'));
+                    // 第 1 回合（没有经过 turnPass）的回合开始时点
+                    $nTurnStart = triggerOnTurnTiming($r, $tpNow, 'turn_start',
+                        ['ターン開始時', '自ターン開始時']);
+                    if ($nTurnStart > 0) triggerResolveAll($r, $tpNow, 'immediate');
                     break;
                 }
                 /* main 阶段（规则 0522 手顺 3-7）：
@@ -4856,6 +4982,8 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     $r['turn']['mainPri'] = $tpNow;
                     addLog($r, $seat, '【回合' . $no . '】TP(P' . $tpNow . ')：'
                         . phaseLabel('main') . ' → ' . phaseLabel('end') . '（双方均结束主阶段）');
+                    $nTurnEnd = triggerOnTurnTiming($r, $tpNow, 'turn_end', ['ターン終了時', '自ターン終了時']);
+                    if ($nTurnEnd > 0) triggerResolveAll($r, $tpNow, 'immediate');
                     break;
                 }
                 $next = 'end';
@@ -4863,6 +4991,8 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 // 日志必须带「回合 / TP / フェイズ名」三样字样：前端阶段条与测试都按这些字断言。
                 addLog($r, $seat, '【回合' . $no . '】TP(P' . $tpNow . ')：'
                     . phaseLabel($ph) . ' → ' . phaseLabel($next));
+                $nTurnEnd = triggerOnTurnTiming($r, $tpNow, 'turn_end', ['ターン終了時', '自ターン終了時']);
+                if ($nTurnEnd > 0) triggerResolveAll($r, $tpNow, 'immediate');
                 break;
             }
             case 'turnPass': {
@@ -4871,9 +5001,14 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $no = (int)($r['turn']['no'] ?? 1);
                 // 非 TP 发起已在上方前置分流里 continue，这里再兜一次。
                 if ($tp !== $seat) break;
+                // 旧 TP 的回合结束时机（docs/43 T7-D5）
+                $nTurnEnd = triggerOnTurnTiming($r, $tp, 'turn_end', ['ターン終了時', '自ターン終了時']);
+                if ($nTurnEnd > 0) triggerResolveAll($r, $tp, 'immediate');
                 $r['turn']['no'] = $no + 1;
                 $r['turn']['tp'] = ($tp === '1') ? '2' : '1';
                 $r['turn']['phase'] = 'start';
+                // 新回合的「本回合牌库受伤」计数清零（docs/43 T7-D2）
+                $r['turn']['deckDmg'] = ['1' => 0, '2' => 0];
                 // 新回合 = 新的抽牌手順可用了。漏掉这一行就是「第二回合起再也抽不了牌」的静默死锁。
                 $r['turn']['drawn'] = false;
                 // 新回合的主阶段宣言权重新归新 TP，双方的「已放弃」清零。
@@ -4889,6 +5024,10 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 clearJustPlayed($r, sstr($r['turn']['tp']));
                 addLog($r, $seat, '【回合' . $no . '】TP(P' . $tp . ')：回合结束 → 交棒给 P'
                     . $r['turn']['tp'] . '（回合' . $r['turn']['no'] . ' ' . phaseLabel('start') . '）');
+                // 新 TP 的回合开始时点（docs/43 T7-D5）
+                $nTurnStart = triggerOnTurnTiming($r, sstr($r['turn']['tp']), 'turn_start',
+                    ['ターン開始時', '自ターン開始時']);
+                if ($nTurnStart > 0) triggerResolveAll($r, sstr($r['turn']['tp']), 'immediate');
                 break;
             }
             case 'warmup': {

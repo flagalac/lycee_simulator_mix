@@ -6990,11 +6990,17 @@ $regArbLeave = triggerOnLeave($r7, '1', $arb7, 'immediate');
 triggerResolveAll($r7, '1', 'immediate');
 $p2AfterLeave7 = count($r7['zones']['2']['deck']);
 
-// 条件型任意名（乙女のハート：登场 + 「そのうち男性キャラが含まれている場合」）不得登记
+// 条件型任意名（乙女のハート：登场 + 「そのうち男性キャラが含まれている場合」）：
+// 条件求值因 sex 数据缺失返回 null → 整条回滚 manual，不得只执行无条件前半。
 $r8 = $mk();
 $cond8 = mkcard($r8, 'CH-4344', true); $cond8['slot'] = 'G'; $cond8['layer'] = 'char';
 $r8['zones']['1']['field'][] = $cond8;
 $regCond8 = triggerOnEnter($r8, '1', $cond8, 'immediate');
+$condP2Before8 = count($r8['zones']['2']['deck']);
+triggerResolveAll($r8, '1', 'immediate');
+$condP2After8 = count($r8['zones']['2']['deck']);
+$condManual8 = false;
+foreach (($r8['log'] ?? []) as $lg) if (strpos(sstr($lg['m'] ?? ''), '需手动处理') !== false) { $condManual8 = true; break; }
 
 // 标准名不重复登记：ペナルティ 仍只登记 1 条
 $r9 = $mk();
@@ -7013,6 +7019,28 @@ $condSteps = triggerTimingSteps(
     'このキャラが登場したとき、相手のデッキを２枚破棄する。そのうち男性キャラが含まれている場合、自分のデッキを３枚破棄する。',
     ['このキャラが登場したとき']);
 
+// 9) docs/43 条件求值器：可判的返回 true/false，缺数据的返回 null
+$r10 = $mk();
+for ($k = 0; $k < 5; $k++) $r10['zones']['1']['hand'][] = mkcard($r10, 'CH-0001');
+$ctx10 = ['lastDiscard' => []];
+$cHand = triggerCondEval('自分の手札の枚数が５枚以上の場合', $r10, '1', [], $ctx10);
+$r10['zones']['2']['hand'] = [mkcard($r10, 'CH-0001')];
+$cHandOpp = triggerCondEval('相手の手札の枚数が５枚以上の場合', $r10, '1', [], $ctx10);
+$af10 = mkcard($r10, 'CH-0001', true); $af10['slot'] = 'G'; $af10['layer'] = 'char';
+$r10['zones']['1']['field'][] = $af10;
+$cAf = triggerCondEval('このキャラがＡＦに登場している場合', $r10, '1', ['cidI' => $af10['i']], $ctx10);
+$ctxMA = ['lastDiscard' => [['c' => 'CH-4426B']]];
+$cMulti = triggerCondEval('そのカードが複数の属性を持つ場合', $r10, '1', [], $ctxMA);
+$ctxM = ['lastDiscard' => [['c' => 'CH-0001']]];
+$cMale = triggerCondEval('そのうち男性キャラが含まれている場合', $r10, '1', [], $ctxM);
+$r10['turn']['deckDmg'] = ['1' => 0, '2' => 1];
+$cDmgNo = triggerCondEval('このターン中、相手のデッキがダメージを受けていない場合', $r10, '1', [], $ctx10);
+$r10['turn']['deckDmg']['2'] = 0;
+$cDmgYes = triggerCondEval('このターン中、相手のデッキがダメージを受けていない場合', $r10, '1', [], $ctx10);
+$n10 = cardRecord('CH-0001')['n'] ?? '';
+$cTarget = triggerCondEval('対象が「' . $n10 . '」の場合', $r10, '1',
+    ['meta' => ['supportTarget' => ['c' => 'CH-0001']]], $ctx10);
+
 echo json_encode([
     'recEq' => $regEq, 'handEq' => $handAfterEq, 'recLess' => $regLess, 'handLess' => $handAfterLess,
     'trTurn1' => $trTurn1, 'trTurn2' => $trTurn2, 'p1DeckTR' => $p1DeckAfterTR, 'recBlocked' => $recBlocked,
@@ -7022,10 +7050,13 @@ echo json_encode([
     'done6' => $done6, 'left6' => $left6, 'capLog' => $capLog,
     'regArbEnter' => $regArbEnter, 'p2Before7' => $p2Before7, 'p2AfterEnter7' => $p2AfterEnter7,
     'regArbLeave' => $regArbLeave, 'p2AfterLeave7' => $p2AfterLeave7,
-    'regCond8' => $regCond8, 'regStd9' => $regStd9,
+    'regCond8' => $regCond8, 'condP2Before8' => $condP2Before8, 'condP2After8' => $condP2After8,
+    'condManual8' => $condManual8, 'regStd9' => $regStd9,
     'atkStepN' => is_array($atkSteps) ? count($atkSteps) : -1,
     'eqStepN' => is_array($eqSteps) ? count($eqSteps) : -1,
-    'condStepsNull' => $condSteps === null,
+    'condTypes' => is_array($condSteps) ? array_map(function ($s) { return sstr($s['type'] ?? ''); }, $condSteps) : null,
+    'cHand' => $cHand, 'cHandOpp' => $cHandOpp, 'cAf' => $cAf, 'cMulti' => $cMulti,
+    'cMaleNull' => $cMale === null, 'cDmgNo' => $cDmgNo, 'cDmgYes' => $cDmgYes, 'cTarget' => $cTarget,
 ], JSON_UNESCAPED_UNICODE);
 `;
       const cli = spawnSync('php', [], { input: phpCode, encoding: 'utf8' });
@@ -7053,24 +7084,37 @@ echo json_encode([
 
       const arbOk = j && j.regArbEnter >= 1 && j.p2AfterEnter7 === j.p2Before7 - 2
         && j.regArbLeave >= 1 && j.p2AfterLeave7 === j.p2AfterEnter7 - 1;
-      const noGuessOk = j && j.regCond8 === 0;   // 含条件节点 → 不登记
+      const noGuessOk = j && j.regCond8 >= 1 && j.condP2Before8 === j.condP2After8 && j.condManual8 === true;
       const noDupOk = j && j.regStd9 === 1;      // 标准名不重复
-      chk('TR-07', 'P7i：任意名「〜とき」能力的登场/离场登记；含条件节点不登记；标准名不重复',
-        'CH-4019A（メガ･ド･ダイブ）登场登记并弃对方 2、离场登记并弃对方 1；'
-        + 'CH-4344（乙女のハート，含「そのうち男性キャラが含まれている場合」）登记 0；ペナルティ 仍只登记 1',
+      chk('TR-07', 'P7i/P7j：任意名「〜とき」能力的登场/离场登记；条件缺数据整条回滚 manual；标准名不重复',
+        'CH-4019A 登场弃对方 2、离场弃对方 1；'
+        + 'CH-4344（含「そのうち男性キャラ…」，sex 数据缺失）登记但整条回滚：对方牌库不变、日志含「需手动处理」；ペナルティ 仍只登记 1',
         `regArbEnter=${j && j.regArbEnter} p2 ${j && j.p2Before7}→${j && j.p2AfterEnter7}；`
-        + `regArbLeave=${j && j.regArbLeave} p2→${j && j.p2AfterLeave7}；regCond8=${j && j.regCond8}；regStd9=${j && j.regStd9}`,
+        + `regArbLeave=${j && j.regArbLeave} p2→${j && j.p2AfterLeave7}；`
+        + `regCond8=${j && j.regCond8} p2 ${j && j.condP2Before8}→${j && j.condP2After8} manual=${j && j.condManual8}；regStd9=${j && j.regStd9}`,
         cli.status === 0 && arbOk && noGuessOk && noDupOk,
         '任意名诱発能力此前因 triggerCardEntries 只收 8 个标准名而从不入队；'
-        + 'P7i 只登记「句首 = 已知时点 + AST 全扁平」的能力，含条件/选择节点一律不猜');
+        + '条件不可判（sex 缺失）时整条回滚，不许只执行无条件前半');
 
-      const stepsOk = j && j.atkStepN === 2 && j.eqStepN === 1 && j.condStepsNull === true;
-      chk('TR-08', 'P7i：攻击/装备时点步骤抽取正确；含条件分支整条拒绝',
+      const stepsOk = j && j.atkStepN === 2 && j.eqStepN === 1
+        && Array.isArray(j.condTypes) && j.condTypes.join(',') === 'discard,when';
+      chk('TR-08', 'P7i/P7j：攻击/装备时点步骤抽取；条件分支保留为 when 节点',
         '攻击指定 → 弃1+抽1（2 步）；装备 → 只取装备分支的抽2（1 步）；'
-        + '「登场 + そのうち男性キャラが含まれている場合」→ null（整条不登记）',
-        `atkStepN=${j && j.atkStepN}；eqStepN=${j && j.eqStepN}；condStepsNull=${j && j.condStepsNull}`,
+        + '「登场 + 男性条件」→ [discard, when]（条件节点保留，执行时求值）',
+        `atkStepN=${j && j.atkStepN}；eqStepN=${j && j.eqStepN}；condTypes=${JSON.stringify(j && j.condTypes)}`,
         cli.status === 0 && stepsOk,
-        '多时点能力 AST 是 seq 里嵌 trigger；只取匹配时点的 then 步骤，条件分支不得被拆开执行');
+        '多时点能力 AST 是 seq 里嵌 trigger；只取匹配时点的 then 步骤，条件节点保留为 when 由执行器求值');
+
+      const condEvalOk = j && j.cHand === true && j.cHandOpp === false && j.cAf === true
+        && j.cMulti === true && j.cMaleNull === true && j.cDmgNo === false && j.cDmgYes === true
+        && j.cTarget === true;
+      chk('TR-09', 'docs/43 条件求值器：可判条件给 true/false，缺数据（sex）返回 null',
+        '手牌5→true / 对方手牌1→false；AF→true；多属性→true；性别缺失→null；'
+        + '对方牌库受伤→false、未受伤→true；支援目标名匹配→true',
+        `hand=${j && j.cHand}/${j && j.cHandOpp} af=${j && j.cAf} multi=${j && j.cMulti} `
+        + `maleNull=${j && j.cMaleNull} dmg=${j && j.cDmgNo}/${j && j.cDmgYes} target=${j && j.cTarget}`,
+        cli.status === 0 && condEvalOk,
+        'docs/43 §5：可判条件必须给确定值；sex 等数据缺失必须 null → 整条 manual，不许猜');
     }
   }
 
