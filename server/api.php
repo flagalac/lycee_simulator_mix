@@ -1508,6 +1508,126 @@ function triggerCardEntries(string $cid): array {
     return triggerCardEntriesFromText(sstr($rec['eff'] ?? ''));
 }
 
+/* ── P7i：任意名「〜とき」能力的注册（triggerAbilityNames 白名单之外）──────────
+   现状：`triggerCardEntriesFromText()` 只返回 8 个标准名的条目，
+   卡池里大量「夏やすみ」「メガ･ド･ダイブ」这类任意名诱発能力**从不入队**。
+   这里补一条窄入口：只登记「句首 = 已知时点短语」且 AST 能完全扁平化成
+   draw/discard/trash/rest/wakeup 的能力；任何条件节点/选择节点一律不登记（保持不猜）。
+   标准名仍走既有分支，避免重复入队。 */
+function triggerAllCardEntries(string $cid): array {
+    static $cache = [];
+    if (array_key_exists($cid, $cache)) return $cache[$cid];
+    $out = [];
+    if ($cid !== '') {
+        foreach (lycee_card_abilities($cid) as $idx => $ab) {
+            $text = sstr($ab['text'] ?? '');
+            if ($text === '') continue;
+            $out[] = ['name' => sstr($ab['name'] ?? ''), 'text' => $text, 'idx' => (int)$idx];
+        }
+    }
+    return $cache[$cid] = $out;
+}
+
+// 引擎已知的全部「时点短语」——只用于区分「另一个时点的分支（可跳过）」与
+// 「条件分支（必须整条拒绝）」。条件分支若被忽略，会变成「只执行无条件前半」，属静默改效果。
+function triggerKnownTimingPhrases(): array {
+    return [
+        'このキャラが登場したとき', 'このキャラが場を離れるとき', 'このキャラが自分の場を離れるとき',
+        'このキャラが自分の場から取り除かれたとき', 'このキャラが場から取り除かれたとき',
+        'このキャラを攻撃キャラに指定したとき', 'このキャラをバトル参加キャラに指定したとき',
+        'このキャラのサポートを宣言したとき', 'このアイテムを装備したとき', 'このアイテムが場から離れたとき',
+    ];
+}
+
+// 从 AST 里取出「匹配给定时点」的扁平步骤。
+// 多时点能力的 AST 是 seq 里嵌 trigger(when, then)，整条不是扁平 seq —— 之前因此全部登记失败。
+// 只接受 draw/discard/trash/rest/wakeup；含条件/选择/其它节点 → 返回 null（不登记）。
+function triggerTimingSteps(string $text, array $phrases): ?array {
+    $ast = lycee_ast_parse_text($text);
+    $type = sstr($ast['type'] ?? '');
+    $ok = ['draw', 'discard', 'trash', 'rest', 'wakeup'];
+    $flat = function ($st) use ($ok) {
+        return is_array($st) && in_array(sstr($st['type'] ?? ''), $ok, true);
+    };
+    $firstOf = function ($s) {
+        $parts = preg_split('/[。\n]/u', sstr($s));
+        return (is_array($parts) && isset($parts[0])) ? trim($parts[0]) : '';
+    };
+    $phraseHit = function ($s) use ($phrases, $firstOf) {
+        $first = $firstOf($s);
+        if ($first === '') return false;
+        foreach ($phrases as $ph) if (strpos($first, $ph) === 0) return true;
+        return false;
+    };
+    if ($type === 'seq') {
+        $steps = (isset($ast['steps']) && is_array($ast['steps'])) ? $ast['steps'] : [];
+        if (!$steps) return null;
+        $hasTrigger = false;
+        foreach ($steps as $st) if (is_array($st) && sstr($st['type'] ?? '') === 'trigger') { $hasTrigger = true; break; }
+        if (!$hasTrigger) {
+            // 扁平能力也必须句首命中时点（否则「創作」这类 costed/使用型会被误登记）。
+            if (!$phraseHit($text)) return null;
+            foreach ($steps as $st) if (!$flat($st)) return null;
+            return $steps;
+        }
+        $out = [];
+        $matched = false;
+        foreach ($steps as $st) {
+            if (!is_array($st)) return null;
+            if (sstr($st['type'] ?? '') === 'trigger') {
+                $when = sstr($st['when'] ?? '');
+                $hit = false;
+                foreach ($phrases as $ph) {
+                    if ($when !== '' && strpos($when, $ph) === 0) { $hit = true; break; }
+                }
+                if (!$hit) {
+                    // 另一个「已知时点」的分支 → 交给对应钩子，跳过；
+                    // 其余（条件句/未知时机）→ 整条能力拒绝，绝不只执行前半。
+                    $known = false;
+                    foreach (triggerKnownTimingPhrases() as $kp) {
+                        if ($when !== '' && strpos($when, $kp) === 0) { $known = true; break; }
+                    }
+                    if ($known) continue;
+                    return null;
+                }
+                $then = (isset($st['then']) && is_array($st['then'])) ? $st['then'] : [];
+                if (!$then) continue;
+                foreach ($then as $t) if (!$flat($t)) return null;
+                $matched = true;
+                foreach ($then as $t) $out[] = $t;
+            } else {
+                if (!$flat($st)) return null;
+                $out[] = $st;
+            }
+        }
+        return ($matched && $out) ? $out : null;
+    }
+    if (in_array($type, $ok, true)) return $phraseHit($text) ? [$ast] : null;
+    return null;
+}
+
+// 按「句首时点短语」登记任意名诱発能力；返回登记条数。
+// 登记时把**预解析好的 steps** 放进 meta，解决层直接执行，避免再解析整条多时点文本时失败。
+function triggerRegisterArbitrary(array &$r, string $timing, string $seat, array $card,
+                                  array $phrases, string $resolveAt = 'immediate'): int {
+    $cid = sstr($card['c'] ?? '');
+    if ($cid === '') return 0;
+    $std = triggerAbilityNames();
+    $count = 0;
+    foreach (triggerAllCardEntries($cid) as $e) {
+        $name = sstr($e['name'] ?? '');
+        if (in_array($name, $std, true)) continue;       // 标准名由既有分支处理
+        $text = sstr($e['text'] ?? '');
+        $steps = triggerTimingSteps($text, $phrases);
+        if ($steps === null) continue;
+        if (triggerRegister($r, $timing, $name !== '' ? $name : '(自动)', $seat, $card,
+                            (int)($e['idx'] ?? 0), $text, $resolveAt, ['steps' => $steps])) {
+            $count++;
+        }
+    }
+    return $count;
+}
+
 // 统计某座位场上（field）当前的角色数量（规则 2162：リカバリー 计数包含自身）。
 function triggerFieldCharCount(array $r, string $seat): int {
     $n = 0;
@@ -1544,7 +1664,7 @@ function triggerRegister(array &$r, string $timing, string $ability, string $sea
     ensureTriggers($r);
     $no = (int)($r['turn']['no'] ?? 1);
     $cidI = (int)($card['i'] ?? 0);
-    $onceKey = $no . '|' . $seat . '|' . $cidI . '|' . $abIdx . '|' . $ability;
+    $onceKey = $no . '|' . $seat . '|' . $cidI . '|' . $abIdx . '|' . $ability . '|' . $timing;
     if (!empty($r['triggerState']['once'][$onceKey])) return false;
     $r['triggerState']['once'][$onceKey] = true;
 
@@ -1574,7 +1694,7 @@ function triggerOnEnter(array &$r, string $seat, array $card, string $resolveAt 
     if (!in_array($lay, ['char', 'area', 'item', 'other'], true)) $lay = cardLayer(sstr($card['c'] ?? ''));
     if ($lay !== 'char') return 0;
     $entries = $entriesOverride ?? triggerCardEntries(sstr($card['c'] ?? ''));
-    if (!$entries) return 0;
+    // ⚠️ 不再因「没有标准名条目」提前返回：任意名「〜とき」能力（P7i）也要入队。
 
     ensureTriggers($r);
     $no = (int)($r['turn']['no'] ?? 1);
@@ -1617,10 +1737,10 @@ function triggerOnEnter(array &$r, string $seat, array $card, string $resolveAt 
             }
         }
     }
+    // P7i：任意名「このキャラが登場したとき」能力（扁平步骤）也入队。
+    $count += triggerRegisterArbitrary($r, 'enter', $seat, $card, ['このキャラが登場したとき'], $resolveAt);
     return $count;
 }
-
-// 时机 2：离场（规则 2187-2192 ペナルティ）。
 // 仅对正面在场上的角色生效；盖伏角色离场不具印刷能力，且不该向日志泄露卡号。
 function triggerOnLeave(array &$r, string $seat, array $card, string $resolveAt = 'immediate',
                         ?array $entriesOverride = null): int {
@@ -1629,7 +1749,6 @@ function triggerOnLeave(array &$r, string $seat, array $card, string $resolveAt 
     if (!in_array($lay, ['char', 'area', 'item', 'other'], true)) $lay = cardLayer(sstr($card['c'] ?? ''));
     if ($lay !== 'char') return 0;
     $entries = $entriesOverride ?? triggerCardEntries(sstr($card['c'] ?? ''));
-    if (!$entries) return 0;
     $count = 0;
     foreach ($entries as $e) {
         if (sstr($e['name'] ?? '') !== 'ペナルティ') continue;
@@ -1638,6 +1757,11 @@ function triggerOnLeave(array &$r, string $seat, array $card, string $resolveAt 
             $count++;
         }
     }
+    // P7i：任意名「离场 / 被移除」能力（扁平步骤）也入队。
+    $count += triggerRegisterArbitrary($r, 'leave', $seat, $card, [
+        'このキャラが場を離れるとき', 'このキャラが自分の場を離れるとき',
+        'このキャラが自分の場から取り除かれたとき', 'このキャラが場から取り除かれたとき',
+    ], $resolveAt);
     return $count;
 }
 
@@ -1838,7 +1962,11 @@ function triggerResolveOne(array &$r, array $trig): void {
     $ast = lycee_ast_parse_text($txt);
     $atype = sstr($ast['type'] ?? 'unknown');
     $steps = [];
-    if ($atype === 'seq' && isset($ast['steps']) && is_array($ast['steps'])) {
+    // P7i：任意名多时点能力在登记时已把「匹配时点的 then 步骤」预解析进 meta.steps；
+    // 整条文本再解析会得到 trigger 包装节点（不可扁平），所以优先用预解析结果。
+    if (isset($meta['steps']) && is_array($meta['steps']) && $meta['steps']) {
+        $steps = array_values($meta['steps']);
+    } elseif ($atype === 'seq' && isset($ast['steps']) && is_array($ast['steps'])) {
         $steps = array_values($ast['steps']);
     } elseif (in_array($atype, ['draw', 'discard', 'trash', 'rest', 'wakeup'], true)) {
         $steps = [$ast];
@@ -2964,6 +3092,11 @@ function chainSendCard(array &$r, string $seat, array $item, array $items): stri
     if ($v['host'] > 0) $card['host'] = (int)$v['host'];
     $r['zones'][$seat]['field'][] = $card;
     if ($layer === 'char') triggerOnEnter($r, $seat, $card, 'immediate');
+    elseif ($layer === 'item' && (int)($v['host'] ?? 0) > 0) {
+        // P7i：任意名「このアイテムを装備したとき」能力（宣言装备路径）。
+        $nArb = triggerRegisterArbitrary($r, 'equip', $seat, $card, ['このアイテムを装備したとき'], 'immediate');
+        if ($nArb > 0) triggerResolveAll($r, $seat, 'immediate');
+    }
     return '卡 ' . $cid . ' → 格 ' . $v['slot'] . ($v['host'] > 0 ? '（装到卡 ' . $v['host'] . '）' : '');
 }
 // 同一条连锁的**费用卡**（dq=seq、带 pd、不是幻影）在结算后进墓地。
@@ -3892,6 +4025,11 @@ function applyOps(array &$r, string $seat, array $ops): array {
                             if ($dstSeat === $seat && in_array($srcZn, ['hand', 'trash', 'deck'], true)) {
                                 triggerOnEnter($r, $dstSeat, $found, 'immediate');
                             }
+                        } elseif ($layer === 'item' && $dstSeat === $seat && (int)($found['host'] ?? 0) > 0) {
+                            // P7i：任意名「このアイテムを装備したとき」能力（手动装备路径）。
+                            $nArb = triggerRegisterArbitrary($r, 'equip', $dstSeat, $found,
+                                ['このアイテムを装備したとき'], 'immediate');
+                            if ($nArb > 0) triggerResolveAll($r, $dstSeat, 'immediate');
                         }
                     } else {
                         // (d) 离开 field/tapped 去其他区：清掉格位相关字段并复位「未行动」
@@ -4061,6 +4199,15 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 if ($msg !== '') { $secret['warn'][] = ['op' => 'attack', 'ids' => [$cidI], 'msg' => $msg]; break; }
                 $r['battle'] = ['a' => $cidI, 'd' => 0, 'seat' => $seat, 'ph' => 'defend', 'pri' => chainSeat($seat)];
                 addLog($r, $seat, '攻击宣言：角色 ' . $cidI . ' → 等待对方指定防御者（也可以不指定）');
+                // P7i：任意名「攻击/バトル参加キャラに指定したとき」能力。
+                foreach (($r['zones'][$seat]['field'] ?? []) as $c) {
+                    if ((int)($c['i'] ?? 0) !== $cidI) continue;
+                    $nArb = triggerRegisterArbitrary($r, 'attack', $seat, $c, [
+                        'このキャラを攻撃キャラに指定したとき', 'このキャラをバトル参加キャラに指定したとき',
+                    ], 'immediate');
+                    if ($nArb > 0) triggerResolveAll($r, $seat, 'immediate');
+                    break;
+                }
                 break;
             }
             case 'defend': {
@@ -4295,6 +4442,16 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     case 'support':
                         $msg = supportApply($r, $seat, $mainI, $tgtI,
                             function (string $m) use (&$r, $seat): void { addLog($r, $seat, $m); });
+                        // P7i：任意名「このキャラのサポートを宣言したとき」能力（支援成立时）。
+                        if ($msg === '') {
+                            foreach (($r['zones'][$seat]['field'] ?? []) as $c) {
+                                if ((int)($c['i'] ?? 0) !== $mainI) continue;
+                                $nArb = triggerRegisterArbitrary($r, 'support', $seat, $c,
+                                    ['このキャラのサポートを宣言したとき'], 'immediate');
+                                if ($nArb > 0) triggerResolveAll($r, $seat, 'immediate');
+                                break;
+                            }
+                        }
                         break;
                     case 'trash-self':
                         $msg = (function (array &$r, string $seat, int $i): string {

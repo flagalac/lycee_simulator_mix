@@ -105,6 +105,7 @@
 | **P7f** | **起动信号补全：`使う` + `できない` 从句按句判定** | 主控（不走 Gemini） | ✅ | P7e 后自审再抓 42 条：`使う/用いる` 2 条 +「一次性动作 + `できない` 限制」38 条 + `trigger→activation` 1 条。修 `hasUseSignal*` 与 `hasOneShotOp`（按句跳过限制从句），并补 `DECLARE_SIGNAL` 的句尾形防回归。结果 **39 条 continuous→activation**、**1 条 trigger→activation**、**0 条 activation→continuous**；三桶 **6247/5508/364**；落盘 1626 零漂移；样本 27 组 / 353 条。全量闸门 202.9s 全绿 |
 | **P7g** | **IT/AR 纯授予效果段 = continuous + 半角中点归一** | 主控（不走 Gemini） | ✅ | 复核实测 493 条 IT/AR 效果记录里约 120 条「授予」被判 activation（授予内容含一次性动词）。修：① `isPureGrantEffect()`——句首授予、前面无一次性动作/时点、非自失型 → `continuous`（混合/自失保持原判）；② 名称 `･`/`·` → `・` 归一（修 `タックス･トラッシュ`）；③ `ONE_SHOT_VERBS` 补 `装備する` / `ドロ[-－]する`（修 11+1 条反向错误）。三桶 6247/5508/364 → **6156/5490/473**；落盘 1626 零漂移；样本 353 → **352**。主控独立判据复判 + 逐条仲裁：**0 条明确错误 / 5 条边界 → 98.6%~100%**（非独立审核代理） |
 | **P7h** | **T7-5 首包：零选择 `seq` 链验证（6 种文本 / 39 条）** | 主控（不走 Gemini） | ✅ | 严格逐句核对后只取「`ast=seq` + 每步 draw/discard + 无选择词/无 trigger 包装」的 6 种文本。补 `astEffectOps()`：`seq` 没有 `effects` 字段，原审核比对只能比空串 → 从 `ast.steps` 摊平后再比。落盘 1626→**1665**，自动可执行 1602→**1641（+39）**，覆盖率 **13.30%→13.63%**，`review_mismatch=0`。剩余 90 条含 trigger 包装/条件句、31 条 `ast=none`，需代码。 |
+| **P7i** | **任意名「〜とき」trigger 注册（登场/离场/攻击/支援/装备）** | 主控（不走 Gemini） | ✅ | 修 `triggerAbilityNames` 只收 8 个标准名导致任意名诱発能力从不入队：新增 `triggerAllCardEntries` / `triggerTimingSteps` / `triggerRegisterArbitrary`。只登记「匹配已知时点 + 该时点分支的步骤全扁平（draw/discard/trash/rest/wakeup）」；条件分支**整条拒绝**（不拆开只执行前半）。`onceKey` 补 timing（否则同一能力的登场/离场互相去重）。挂接 enter/leave/attack/support/equip 五个点。运行时解锁 **25 条**（21 登场/离场 + 4 攻击/支援/装备）；注解覆盖率不变（文本驱动执行，不进 review 表）。e2e 323→**325**（TR-07/TR-08） |
 | P7 | T4-1 AST + effects 扩充 | Gemini | ⬜ | 待发包。**T3 报告显示可执行类别只有 3 类且已实现 → T4-1 暂无「扩类」材料**；先等 Master 对 T4 范围（T4-2/T4-3 先行、T4-1 暂缓）的裁决。T4 前置审计与替代专项 **T7 解析覆盖率** 的拆分见 `docs/41` |
 | P8 | T4-2 trigger 白名单镜像 | Gemini | ⬜ | 待发包 |
 | P9 | T4-3 activation EV/IT/AR | Gemini | ⬜ | 待发包（**依赖 P7c 的新 IT/AR 契约**） |
@@ -314,6 +315,29 @@ e2e 316/316 · ast 485/485 · docs_claims 25/25 · store_json 37/37 · store_par
 
 **结果**：落盘 1626→**1665**、自动可执行 1602→**1641（+39）**、覆盖率 **13.30%→13.63%**、
 `review_mismatch=0`。剩余 90 条含 trigger 包装/条件句，31 条 `ast=none` —— 需解析/执行层代码。
+
+### P7i：任意名「〜とき」trigger 注册（2026-12-11）
+
+**缺口**：`triggerAbilityNames()` 只收 8 个标准名（ペナルティ/ボーナス/…），
+卡池里「夏やすみ」「メガ･ド･ダイブ」这类任意名诱発能力**从不入队** —— 实测 25 条纯时点记录因此永远不触发。
+
+**修法**（`server/api.php`，只登记「确定能做」的）：
+
+1. `triggerAllCardEntries()`：绕过标准名白名单，取全部能力条目（带 idx/name/text）。
+2. `triggerTimingSteps($text,$phrases)`：多时点能力的 AST 是 `seq` 里嵌 `trigger(when,then)`；
+   只取**匹配给定时点**的 `then` 步骤，且要求全部是 draw/discard/trash/rest/wakeup。
+   - 另一个**已知时点**的分支 → 跳过（交给对应钩子）；
+   - **条件分支**（如「そのうち男性キャラが含まれている場合」）→ **整条返回 null**，
+     绝不拆开只执行无条件前半。
+3. `triggerRegisterArbitrary()`：把预解析好的 `steps` 写进 `meta.steps`；
+   `triggerResolveOne()` 优先用 meta steps（整条多时点文本再解析会得到 trigger 包装，不可扁平）。
+4. `triggerRegister()` 的 `onceKey` 补 `timing` —— 否则同一能力的登场与离场会互相去重。
+5. 挂接五个动作点：登场 / 离场 / 攻击或バトル参加指定 / サポート宣言 / 装备。
+
+**结果**：运行时解锁 **25 条**（21 登场/离场 + 4 攻击/支援/装备）；
+含条件分支的 9 条仍拒绝。注解覆盖率不变（这些是文本驱动执行，不进 review 表）。
+测试：`e2e TR-07`（登场/离场登记与执行、条件不登记、标准名不重复）、
+`TR-08`（攻击/装备时点步骤抽取、条件整条拒绝）；e2e 323→**325**。
 
 ### 契约变更（需 Master 知悉）
 

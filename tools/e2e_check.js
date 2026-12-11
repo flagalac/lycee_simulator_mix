@@ -6978,6 +6978,41 @@ $done6 = triggerResolveAll($r6, '1', 'immediate');
 $left6 = count($r6['triggers']);
 $capLog = end($r6['log'])['m'] ?? '';
 
+// 7) P7i 任意名「〜とき」能力：登场/离场登记 + 条件型拒绝
+$r7 = $mk();
+$arb7 = mkcard($r7, 'CH-4019A', true); $arb7['slot'] = 'G'; $arb7['layer'] = 'char';
+$r7['zones']['1']['field'][] = $arb7;
+$regArbEnter = triggerOnEnter($r7, '1', $arb7, 'immediate');
+$p2Before7 = count($r7['zones']['2']['deck']);
+triggerResolveAll($r7, '1', 'immediate');
+$p2AfterEnter7 = count($r7['zones']['2']['deck']);
+$regArbLeave = triggerOnLeave($r7, '1', $arb7, 'immediate');
+triggerResolveAll($r7, '1', 'immediate');
+$p2AfterLeave7 = count($r7['zones']['2']['deck']);
+
+// 条件型任意名（乙女のハート：登场 + 「そのうち男性キャラが含まれている場合」）不得登记
+$r8 = $mk();
+$cond8 = mkcard($r8, 'CH-4344', true); $cond8['slot'] = 'G'; $cond8['layer'] = 'char';
+$r8['zones']['1']['field'][] = $cond8;
+$regCond8 = triggerOnEnter($r8, '1', $cond8, 'immediate');
+
+// 标准名不重复登记：ペナルティ 仍只登记 1 条
+$r9 = $mk();
+$std9 = mkcard($r9, 'CH-1086', true); $std9['slot'] = 'G'; $std9['layer'] = 'char';
+$r9['zones']['1']['field'][] = $std9;
+$regStd9 = triggerOnLeave($r9, '1', $std9, 'immediate');
+
+// 8) P7i 时点步骤抽取：攻击/装备命中，条件句整条拒绝
+$atkSteps = triggerTimingSteps(
+    'このキャラを攻撃キャラに指定したとき、自分のデッキを１枚破棄する。自分のデッキから１枚ドローする。',
+    ['このキャラを攻撃キャラに指定したとき']);
+$eqSteps = triggerTimingSteps(
+    'このアイテムを装備したとき、自分のデッキから２枚ドローする。このアイテムが場から離れたとき、自分のデッキを１枚破棄する。',
+    ['このアイテムを装備したとき']);
+$condSteps = triggerTimingSteps(
+    'このキャラが登場したとき、相手のデッキを２枚破棄する。そのうち男性キャラが含まれている場合、自分のデッキを３枚破棄する。',
+    ['このキャラが登場したとき']);
+
 echo json_encode([
     'recEq' => $regEq, 'handEq' => $handAfterEq, 'recLess' => $regLess, 'handLess' => $handAfterLess,
     'trTurn1' => $trTurn1, 'trTurn2' => $trTurn2, 'p1DeckTR' => $p1DeckAfterTR, 'recBlocked' => $recBlocked,
@@ -6985,6 +7020,12 @@ echo json_encode([
     'gutsState' => $gutsState, 'queuedBeforeBattleEnd' => $queuedBeforeBattleEnd, 'queuedAfter' => count($r4['triggers']), 'gutsLog' => $gutsLog,
     'priReg' => $priReg, 'priLog' => $priLog,
     'done6' => $done6, 'left6' => $left6, 'capLog' => $capLog,
+    'regArbEnter' => $regArbEnter, 'p2Before7' => $p2Before7, 'p2AfterEnter7' => $p2AfterEnter7,
+    'regArbLeave' => $regArbLeave, 'p2AfterLeave7' => $p2AfterLeave7,
+    'regCond8' => $regCond8, 'regStd9' => $regStd9,
+    'atkStepN' => is_array($atkSteps) ? count($atkSteps) : -1,
+    'eqStepN' => is_array($eqSteps) ? count($eqSteps) : -1,
+    'condStepsNull' => $condSteps === null,
 ], JSON_UNESCAPED_UNICODE);
 `;
       const cli = spawnSync('php', [], { input: phpCode, encoding: 'utf8' });
@@ -7009,6 +7050,27 @@ echo json_encode([
         `gutsOk=${gutsOk}；priOk=${priOk}；capOk=${capOk}；stdout=${cli.stdout}`,
         cli.status === 0 && gutsOk && priOk && capOk,
         '规则 1909/2201（ガッツ 角色进墓后才于战后解决）、规则 2228（プリンシパル 保守提示）、迭代循环+TRIGGER_RESOLVE_MAX 防无限递归');
+
+      const arbOk = j && j.regArbEnter >= 1 && j.p2AfterEnter7 === j.p2Before7 - 2
+        && j.regArbLeave >= 1 && j.p2AfterLeave7 === j.p2AfterEnter7 - 1;
+      const noGuessOk = j && j.regCond8 === 0;   // 含条件节点 → 不登记
+      const noDupOk = j && j.regStd9 === 1;      // 标准名不重复
+      chk('TR-07', 'P7i：任意名「〜とき」能力的登场/离场登记；含条件节点不登记；标准名不重复',
+        'CH-4019A（メガ･ド･ダイブ）登场登记并弃对方 2、离场登记并弃对方 1；'
+        + 'CH-4344（乙女のハート，含「そのうち男性キャラが含まれている場合」）登记 0；ペナルティ 仍只登记 1',
+        `regArbEnter=${j && j.regArbEnter} p2 ${j && j.p2Before7}→${j && j.p2AfterEnter7}；`
+        + `regArbLeave=${j && j.regArbLeave} p2→${j && j.p2AfterLeave7}；regCond8=${j && j.regCond8}；regStd9=${j && j.regStd9}`,
+        cli.status === 0 && arbOk && noGuessOk && noDupOk,
+        '任意名诱発能力此前因 triggerCardEntries 只收 8 个标准名而从不入队；'
+        + 'P7i 只登记「句首 = 已知时点 + AST 全扁平」的能力，含条件/选择节点一律不猜');
+
+      const stepsOk = j && j.atkStepN === 2 && j.eqStepN === 1 && j.condStepsNull === true;
+      chk('TR-08', 'P7i：攻击/装备时点步骤抽取正确；含条件分支整条拒绝',
+        '攻击指定 → 弃1+抽1（2 步）；装备 → 只取装备分支的抽2（1 步）；'
+        + '「登场 + そのうち男性キャラが含まれている場合」→ null（整条不登记）',
+        `atkStepN=${j && j.atkStepN}；eqStepN=${j && j.eqStepN}；condStepsNull=${j && j.condStepsNull}`,
+        cli.status === 0 && stepsOk,
+        '多时点能力 AST 是 seq 里嵌 trigger；只取匹配时点的 then 步骤，条件分支不得被拆开执行');
     }
   }
 
