@@ -62,3 +62,7 @@ tmp_*.log
 
 # LLM 标注批次（由 tools/annotate_effects.js --export 生成，可随时重出，不入库）
 data/annotation_batches/
+
+# 本地下载产物（Gemini 生成代码等）与 DSH 插件（非本项目产物）—— 不入库，避免污染 status
+downloads/
+plugins/
