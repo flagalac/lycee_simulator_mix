@@ -333,6 +333,42 @@ if (c0292 && c0292.ast) {
     randDisc);
 }
 
+// ── 6-d. continuous 不得落入一次性 op（docs/39 §2 桶表 / docs/40 T4-4·T4-5）──
+// continuous 是**运行时派生重算桶**（api.php 的 recomputeContinuous），不是一次性可结算 op。
+// docs/39 §2 明写「continuous → 一次性 op（写成 op 即错，必须是派生重算）」。
+// 这里做源码级守门：任何把 continuous 塞进 AST/effects 的一次性 op 白名单，
+// 或把它接进 applyOps 的 case 的行为，都会让「持续能力」被当成抽/弃/破弃一次执行 → 立即红。
+// ⚠️ 不靠「文档契约」猜：字段名/集合直接从真实 PHP 源码里提取再断言。
+{
+  const cfs = require('fs');
+  const srcAst = cfs.readFileSync(path.join(__dirname, '..', 'server', 'rules', 'ast.php'), 'utf8');
+  const srcFx = cfs.readFileSync(path.join(__dirname, '..', 'server', 'rules', 'effects.php'), 'utf8');
+  const srcApi = cfs.readFileSync(path.join(__dirname, '..', 'server', 'api.php'), 'utf8');
+
+  // ① ast.php 三处一次性 op 白名单（池统计 / selftest 分档 / CSV 扫描）都不得含 continuous。
+  const autoLists = srcAst.match(/\$autoTypes\s*=\s*\[[^\]]*\]/g) || [];
+  ok('ast.php 必须保留 $autoTypes 一次性 op 白名单（>=3 处，否则闸门锁不住）', autoLists.length >= 3, autoLists.length);
+  ok('ast.php 的 $autoTypes 不得含 continuous（持续能力写成 op 即错）',
+    autoLists.length >= 3 && autoLists.every(x => !/'continuous'|"continuous"/.test(x)), autoLists);
+
+  // ② effects.php 的执行侧白名单同样不得含 continuous。
+  const fxList = (srcFx.match(/const\s+EFFECT_AUTO_TYPES\s*=\s*\[[^\]]*\]/) || [''])[0];
+  ok('effects.php 的 EFFECT_AUTO_TYPES 不得含 continuous',
+    !!fxList && !/'continuous'|"continuous"/.test(fxList), fxList);
+
+  // ③ 本脚本自己的「一次性 op」口径也不得含 continuous（自检一致性）。
+  ok('ast_check 的 AUTO_TYPES（一次性 op 口径）不得含 continuous',
+    !AUTO_TYPES.includes('continuous'), AUTO_TYPES);
+
+  // ④ continuous 的派生重算只作为读侧函数存在，不接 applyOps 的一次性 op case。
+  ok('api.php 不得存在 case continuous 一次性 op', !/case\s+'continuous'\s*:/.test(srcApi),
+    (srcApi.match(/case\s+'continuous'\s*:/g) || []));
+  const contCalls = srcApi.match(/recomputeContinuous\s*\(\s*\$r\s*\)/g) || [];
+  ok('recomputeContinuous 必须是独立派生函数，且只被 battleStat 读侧调用一次（不接写侧 op）',
+    /function\s+recomputeContinuous\s*\(/.test(srcApi) && contCalls.length === 1,
+    srcApi.match(/recomputeContinuous\s*\([^)]*\)/g) || []);
+}
+
 
 // ── 7. CLI 其它模式必须与 selftest 一致（否则「接口」和「自测」是两套东西） ──
 const tplClause1 = res.cases.find(c => c.id === 'rule_clause_1');

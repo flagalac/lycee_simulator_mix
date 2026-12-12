@@ -931,6 +931,94 @@ function supportApply(array &$r, string $seat, int $mainI, int $targetI, callabl
     return '';
 }
 
+/* ---------- 常時型（continuous）声明白名单（唯一表，后续增补只改这里）----------
+   只收「无条件 + 静态值 + self/host/slot 目标」的卡。不做卡文解析：continuous 判定本身是
+   兜底桶，文本里的「AP+1」多数是一次性 activation，解析器必然误判。
+   卡号取自卡实例的 `c` 字段（web/cards.json 的键），命中时整数组写入实例 `cont`；
+   白名单未命中的卡一律不写 `cont`，行为与现状逐字一致。
+   单条格式：['k'=>'ap'|'dp'|'sp', 'n'=>int, 'to'=>'self'|'host'|'slot', 'a'=>int(能力序号)]。
+   to='host' = 装到场上的宿主角色（IT）；to='slot' = 配置所在格上的角色（AR）。 */
+function continuousDecl(string $cid): array {
+    static $map = [
+        // IT-0120 長剣：「このキャラにＡＰ＋１する」— 装备期间持续，宿主=get host
+        'IT-0120' => [['k' => 'ap', 'n' => 1, 'to' => 'host', 'a' => 0]],
+        // AR-0012 石化トラップ：「このキャラにＤＰ＋１する」— 配置期间持续，目标=所在格角色
+        'AR-0012' => [['k' => 'dp', 'n' => 1, 'to' => 'slot', 'a' => 0]],
+    ];
+    return $map[$cid] ?? [];
+}
+
+/* ---------- 常時型（continuous）派生重算（docs/40 T4-4 / docs/39 §5 第 5 条）----------
+   这是**读侧派生函数**，不是 op：绝不写进 applyOps 的 switch，也绝不回写房间状态 $r。
+   原始值/当前值分离沿用既有契约（cardStat 487 / battleStat 937 / e2e MD-01·02）：
+     cardStat() 永远给 cards.json 原值（「元のＡＰ」= 伤害要用它）；
+     本函数只产出「属于 continuous 的当前值增量」，由 battleStat() 叠加在
+     base(cardStat 原值) + md + battle.sp 之上（判定要用它），仍受 127 上限约束。
+   数据来源：在场卡实例上的 `cont` 声明数组（由装备/配置/持续能力入口写入；本任务只做
+   读侧骨架，没有声明时返回空表，现有行为与数值完全不变）。单条声明格式：
+     ['k'=>'ap'|'dp'|'sp', 'n'=>int, 'to'=>'self'|'host'|'slot', 'a'=>int(能力序号)]
+   四条语义全部由「每次都从当前场面重新推导」保证，没有事件队列、没有 once 标记：
+     ① 同源不叠加：以「座位:来源实例:能力序号:目标模式:目标实例:属性」为唯一键，
+        同一来源同一能力只计一次（规则「持続的処理の重複の禁止」；消失后复归会
+        因重新扫描而再次计入，与该规则的复归例外一致）；
+     ② 离场即消失：来源卡不在 field 区 → 不产出；IT 的 host 不在同座位 field → 不产出；
+     ③ 已行动仍生效：完全不读 r 标记，r=1 与 r=0 一视同仁（docs/07:7608）；
+     ④ AR 移动不重触发：纯函数按当前 slot 重算，移动只改变派生结果、不产生「再触发一次」。 */
+function recomputeContinuous(array $r): array {
+    $out = [];
+    foreach (['1', '2'] as $seat) {
+        $field = $r['zones'][$seat]['field'] ?? [];
+        if (!is_array($field)) continue;
+        // 同座位 field 内先建实例索引：IT 的 host 绑定、AR 的 slot 目标都只认「现在还在场」的卡。
+        $onField = [];
+        foreach ($field as $c) {
+            if (!is_array($c)) continue;
+            $i = (int)($c['i'] ?? 0);
+            if ($i > 0) $onField[$i] = $c;
+        }
+        $seen = [];
+        foreach ($onField as $i => $src) {
+            $cont = $src['cont'] ?? null;
+            if (!is_array($cont)) continue;
+            // ③ r=1 的来源照样进入重算：常時型不随「已行动」消失，这里刻意不检查 r。
+            foreach ($cont as $g) {
+                if (!is_array($g)) continue;
+                $key = sstr($g['k'] ?? '');
+                if (!in_array($key, ['ap', 'dp', 'sp'], true)) continue;   // 未知属性不猜
+                if (!is_numeric($g['n'] ?? null)) continue;                 // 数值缺失不猜
+                $n = (int)$g['n'];
+                if ($n === 0) continue;
+                $to = sstr($g['to'] ?? 'self');
+                $ability = (int)($g['a'] ?? 0);
+                // 目标实例：self=来源自身；host=IT 绑定宿主；slot=AR 当前同格角色。
+                // ② 宿主 / 同格角色必须现在还在 field，否则该 continuous 不产出（离场即消失）。
+                if ($to === 'host') {
+                    $hid = (int)($src['host'] ?? 0);
+                    if ($hid <= 0 || !isset($onField[$hid])) continue;
+                    $target = $hid;
+                } elseif ($to === 'slot') {
+                    $t = battleCharAt($r, $seat, sstr($src['slot'] ?? ''));
+                    if ($t === null) continue;
+                    $target = (int)($t['i'] ?? 0);
+                    if ($target <= 0) continue;
+                } elseif ($to === 'self') {
+                    $target = $i;
+                } else {
+                    continue;                                              // 不支持的目标模式不猜
+                }
+                // ① 同源不叠加：同一来源 + 能力序号 + 目标 + 属性只计一次。
+                $dk = $seat . ':' . $i . ':' . $ability . ':' . $to . ':' . $target . ':' . $key;
+                if (isset($seen[$dk])) continue;
+                $seen[$dk] = true;
+                if (!isset($out[$seat][$target]) || !is_array($out[$seat][$target])) $out[$seat][$target] = [];
+                $out[$seat][$target][$key] = ($out[$seat][$target][$key] ?? 0) + $n;
+            }
+        }
+    }
+    // ④ 没有 once / 事件队列：同一 $r 永远算出同一结果，AR 移动只是换个 slot 再算，不会重复触发。
+    return $out;
+}
+
 // 取一张卡在本场战斗中的**修正后**数值（原始值 + battle.sp 里累积的修正）。
 // ⚠️ 这是战斗判定的唯一取数入口：直接用 cardStat() 会漏掉サポート 加的数值。
 //    「元のＡＰ」（伤害用）**不走这里** —— 它按定义不受任何修正（AGENTS 的 DMG 口径）。
@@ -942,7 +1030,13 @@ function battleStat(array $r, string $seat, int $cidI, array $card, string $key)
        这里才叠加修正（判定要用它）。见 docs/34 §3.4 / §4 第 1 批 1a。 */
     $md = $card['md'] ?? null;
     if (is_array($md) && isset($md[$key]) && is_numeric($md[$key])) $base += (int)$md[$key];
-    /* ② サポート 修正（战斗中临时加值，战斗结束随 battle 消失） */
+    /* ② 常時型（continuous）派生重算增量：从当前场面纯推导，不回写 $r、不碰原始值。
+       同源不叠加 / 离场消失（含 IT host 离场）/ 已行动仍生效 / AR 移动不重触发
+       全部在 recomputeContinuous() 内实现；这里只叠加结果。 */
+    $cont = recomputeContinuous($r);
+    if (isset($cont[$seat][$cidI][$key]) && is_numeric($cont[$seat][$cidI][$key]))
+        $base += (int)$cont[$seat][$cidI][$key];
+    /* ③ サポート 修正（战斗中临时加值，战斗结束随 battle 消失） */
     $b = battleOf($r);
     if ($b === null) {
         return min(127, $base);           // 规则 406：能力值上限 127
@@ -1963,7 +2057,7 @@ function triggerExecStep(array &$r, string $seat, array $st, array $trig, string
         $r['zones'][$seat]['hand'] = array_merge($r['zones'][$seat]['hand'] ?? [], $taken);
         $got = count($taken);
         addLog($r, $seat, $tag . ($got === 0 ? '卡组已空，抽不到牌'
-            : ($got === $n ? "抽 $n 张" : "抽 $n 张（卡组不足，实际 $got 张）")));
+            : ($got === $n ? "抽 $n 张" : "抽 $n 张（卡组不足，实际 $got 张）")), 'trigger');
         return;
     }
     if ($type === 'discard') {
@@ -1980,7 +2074,7 @@ function triggerExecStep(array &$r, string $seat, array $st, array $trig, string
             foreach ($gone as $c) trashCard($r, $targetSeat, $c);
             $got = count($gone);
             addLog($r, $seat, $tag . $whoLabel . '牌库破弃 ' . $got . ' 张 → 墓地'
-                . ($got < $n ? '（牌库不足，请求 ' . $n . ' 张）' : ''));
+                . ($got < $n ? '（牌库不足，请求 ' . $n . ' 张）' : ''), 'trigger');
             return;
         }
         $hand = $r['zones'][$targetSeat]['hand'] ?? [];
@@ -1996,7 +2090,7 @@ function triggerExecStep(array &$r, string $seat, array $st, array $trig, string
         }
         if ($ctx !== null) $ctx['lastDiscard'] = $goneHand;
         $r['zones'][$targetSeat]['hand'] = $hand;
-        addLog($r, $seat, $tag . '对方手牌随机破弃 ' . $got . ' 张 → 墓地');
+        addLog($r, $seat, $tag . '对方手牌随机破弃 ' . $got . ' 张 → 墓地', 'trigger');
         return;
     }
     $cidI = (int)($trig['cidI'] ?? 0);
@@ -2004,18 +2098,18 @@ function triggerExecStep(array &$r, string $seat, array $st, array $trig, string
         if ((int)($c['i'] ?? 0) !== $cidI) continue;
         if ($type === 'wakeup') {
             $r['zones'][$seat]['field'][$k]['r'] = 0;
-            addLog($r, $seat, $tag . '角色 ' . $cidI . ' 恢复未行动（r 1 → 0）');
+            addLog($r, $seat, $tag . '角色 ' . $cidI . ' 恢复未行动（r 1 → 0）', 'trigger');
         } elseif ($type === 'rest') {
             array_splice($r['zones'][$seat]['field'], $k, 1);
             unset($c['fromSlot'], $c['x'], $c['y']);
             $c['slot'] = TAPPED; $c['r'] = 1; $c['f'] = true;
             $r['zones'][$seat][TAPPED][] = $c;
-            addLog($r, $seat, $tag . '角色 ' . $cidI . ' 横置（→ 横置区）');
+            addLog($r, $seat, $tag . '角色 ' . $cidI . ' 横置（→ 横置区）', 'trigger');
         } elseif ($type === 'trash') {
             array_splice($r['zones'][$seat]['field'], $k, 1);
             if ($ctx !== null) $ctx['lastDiscard'] = [$c];
             trashCard($r, $seat, $c);
-            addLog($r, $seat, $tag . '角色 ' . $cidI . ' 破棄 → 墓地');
+            addLog($r, $seat, $tag . '角色 ' . $cidI . ' 破棄 → 墓地', 'trigger');
             // 离场自触发链路：把新产生的离场诱発接回同批解决时机，由外层迭代循环与 1 回合 1 次上限守门
             triggerOnLeave($r, $seat, $c, sstr($trig['resolveAt'] ?? 'immediate'));
         }
@@ -2036,24 +2130,24 @@ function triggerResolveOne(array &$r, array $trig): void {
 
     if ($ab === 'ガッツ') {
         $costLbl = triggerCostLabel((array)($meta['cost'] ?? []), $txt);
-        addLog($r, $seat, $tag . '角色已进墓地；请确认是否支付代偿 ' . $costLbl . '，若支付则将墓地的该角色无偿登场（需手动选择格位与支付）');
+        addLog($r, $seat, $tag . '角色已进墓地；请确认是否支付代偿 ' . $costLbl . '，若支付则将墓地的该角色无偿登场（需手动选择格位与支付）', 'trigger');
         return;
     }
     if ($ab === 'チャージ') {
         $cn = (int)($meta['chargeN'] ?? 0);
         $cntTxt = $cn > 0 ? ('至多 ' . $cn . ' 张') : '併記枚数';
         addLog($r, $seat, $tag . '请手动处理——可将己方牌库顶' . $cntTxt . '破棄，并将己方墓地' . $cntTxt . '置于该角色下方作为チャージ'
-            . ($txt !== '' ? '（原文：' . $txt . '）' : ''));
+            . ($txt !== '' ? '（原文：' . $txt . '）' : ''), 'trigger');
         return;
     }
     if ($ab === 'プリンシパル') {
         addLog($r, $seat, $tag . '若本次登场宣言是因对方效果而失败，可将墓地的该角色横置（回合结束前可无偿再次宣言登场）'
-            . ($txt !== '' ? '（原文：' . $txt . '）' : ''));
+            . ($txt !== '' ? '（原文：' . $txt . '）' : ''), 'trigger');
         return;
     }
 
     if ($txt === '') {
-        addLog($r, $seat, $tag . '需手动处理（无效果文本）');
+        addLog($r, $seat, $tag . '需手动处理（无效果文本）', 'trigger');
         return;
     }
     $ast = lycee_ast_parse_text($txt);
@@ -2082,7 +2176,7 @@ function triggerResolveOne(array &$r, array $trig): void {
                     $res = triggerCondEval(sstr($st['when'] ?? ''), $r, $seat, $trig, $ctx);
                     if ($res === null) { $ok = false; return; }
                     if ($res === true) { $run((array)($st['then'] ?? [])); if (!$ok) return; }
-                    else addLog($r, $seat, $tag . '条件不满足，跳过：' . sstr($st['when'] ?? ''));
+                    else addLog($r, $seat, $tag . '条件不满足，跳过：' . sstr($st['when'] ?? ''), 'trigger');
                     continue;
                 }
                 if (!triggerCanAutoStep($st, $r, $seat, $cidI)) { $ok = false; return; }
@@ -2092,7 +2186,7 @@ function triggerResolveOne(array &$r, array $trig): void {
         $run($steps);
         if ($ok) {
             if ($ab === 'ターンリカバリー') {
-                addLog($r, $seat, $tag . '本回合至结束阶段己方リカバリー不再处理');
+                addLog($r, $seat, $tag . '本回合至结束阶段己方リカバリー不再处理', 'trigger');
             }
             return;
         }
@@ -2100,9 +2194,9 @@ function triggerResolveOne(array &$r, array $trig): void {
     }
 
     // 降级路径：目标选择 / 可选效果 / 未收录句式一律不猜，原文交回玩家
-    addLog($r, $seat, $tag . '需手动处理：' . $txt);
+    addLog($r, $seat, $tag . '需手动处理：' . $txt, 'trigger');
     if ($ab === 'ターンリカバリー') {
-        addLog($r, $seat, $tag . '本回合至结束阶段己方リカバリー不再处理');
+        addLog($r, $seat, $tag . '本回合至结束阶段己方リカバリー不再处理', 'trigger');
     }
 }
 
@@ -2151,7 +2245,7 @@ function triggerResolveAll(array &$r, string $fallbackSeat, string $resolveAt = 
         }
         if ($dropped > 0) {
             $r['triggers'] = $left;
-            addLog($r, $fallbackSeat, '诱発结算达到单次上限，剩余 ' . $dropped . ' 条诱発效果请手动处理');
+            addLog($r, $fallbackSeat, '诱発结算达到单次上限，剩余 ' . $dropped . ' 条诱発效果请手动处理', 'trigger');
         }
     }
     return $done;
@@ -2242,8 +2336,12 @@ function sanitize(array $r, string $seat): array {
     if ($ownIds) $out['revealedIds'] = array_values(array_unique($ownIds));
     return $out;
 }
-function addLog(array &$r, string $who, string $txt): void {
-    array_push($r['log'], ['t' => round(microtime(true) * 1000), 'p' => $who, 'm' => $txt]);
+function addLog(array &$r, string $who, string $txt, string $kind = ''): void {
+    $entry = ['t' => round(microtime(true) * 1000), 'p' => $who, 'm' => $txt];
+    // 可选桶标签：只认白名单英文枚举，且仅当调用方显式传值时才挂 k 字段。
+    // continuous 是纯派生重算、没有离散结算时刻，不给它造日志点（会刷屏）。
+    if ($kind !== '' && in_array($kind, ['activation', 'trigger', 'continuous'], true)) $entry['k'] = $kind;
+    array_push($r['log'], $entry);
     if (count($r['log']) > 200) $r['log'] = array_slice($r['log'], -200);
 }
 
@@ -3205,6 +3303,10 @@ function chainSendCard(array &$r, string $seat, array $item, array $items): stri
     // 登場ターン制限：resolve 这一拍就是「被宣言送出的角色真的登场」（来源恒为宣言区）
     markJustPlayed($card, $layer, 'decl', 'field');
     if ($v['host'] > 0) $card['host'] = (int)$v['host'];
+    // 常時型声明：此刻 host/slot 已由上面的预检与赋值确定，只加 cont，不改宿主/格位/原始 ap-dp-sp。
+    // 纯派生重算每次扫 field，卡离场自然失效，这里无需任何删除逻辑。
+    $cont = continuousDecl(sstr($card['c'] ?? ''));
+    if ($cont) $card['cont'] = $cont;
     $r['zones'][$seat]['field'][] = $card;
     if ($layer === 'char') triggerOnEnter($r, $seat, $card, 'immediate');
     elseif ($layer === 'item' && (int)($v['host'] ?? 0) > 0) {
@@ -4134,6 +4236,9 @@ function applyOps(array &$r, string $seat, array $ops): array {
                         // 场内换格、横置区拿回来是搬运，不算登场（判据在 markJustPlayed 里）。
                         // `testNoTurnLimit` = 测试专用旁路（与 noshuffle 同类），生产不会传。
                         markJustPlayed($found, $layer, $srcZn, $dstZn, !empty($op['testNoTurnLimit']));
+                        // 常時型声明：与 chain 的 resolve 同一份白名单，只加 cont，不改宿主/格位/原始值。
+                        $cont = continuousDecl(sstr($found['c'] ?? ''));
+                        if ($cont) $found['cont'] = $cont;
                         insertCard($r, $dstSeat, 'field', $found, $where);
                         // v1.6：move→field 不再写 wakeup 名单 —— 唤醒只走 op wakeup。
                         // 手动上场（手牌登场 / 从横置区拿回来）不是一次唤醒指定，不该消耗 997 的额度。
@@ -5516,8 +5621,8 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     $at = sstr($ab['text'] ?? '');
                     addLog($r, $ownSeat, '请手动处理能力效果'
                         . ($an !== '' ? '「' . $an . '」' : '（角色 ' . (int)($ab['i'] ?? 0) . '）')
-                        . '：系统不自动执行能力效果，使用代偿与目标选择都由你手动完成');
-                    if ($at !== '') addLog($r, $ownSeat, '能力原文：' . $at);   // 原文照抄，不删行、不猜
+                        . '：系统不自动执行能力效果，使用代偿与目标选择都由你手动完成', 'activation');
+                    if ($at !== '') addLog($r, $ownSeat, '能力原文：' . $at, 'activation');   // 原文照抄，不删行、不猜
                 } else {
                     $w = chainSendCard($r, $ownSeat, $item, $items);
                     applyEffect($r, $ownSeat, $item);

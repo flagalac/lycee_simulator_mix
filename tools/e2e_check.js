@@ -7165,6 +7165,217 @@ echo json_encode([
       + '所以断言必须验位置而不能只验张数。卡池实测 1059 张卡面提到「デッキの一番下」，属高频处理');
   }
 
+  /* ---------- RK. continuous 派生重算（docs/40 T4-4）----------
+   * A 域已落地两条**写入点**（chainSendCard / move 在卡落 field 前查 continuousDecl 白名单写 cont）
+   * 与一条**读侧纯派生**（battleStat → recomputeContinuous）。本组只用真实白名单卡 + 公开 op：
+   *   · IT-0120（長剣）走 declare → pass → resolve，验证 chain 写入点；
+   *   · AR-0012（石化トラップ）走 move → field，验证 move 写入点。
+   * 派生值从**战斗日志** `战斗开始：X（APa/DPb）vs Y（APc/DPd）` 读 —— 那是 battleStat
+   * 唯一对外可见的观测点（服务端只在 battleResolve 里调 battleStat，日志把四个值原样打印）。
+   * ⚠️ 每一步都在**当前 state 现场反查实例 id**，绝不复用开局快照（AGENTS §3 血泪教训）。
+   */
+  section('RK · continuous 派生重算（白名单写入 + 四条语义）');
+  {
+    const CARDS_RK = (() => { try { return require(path.join(ROOT, 'web', 'cards.json')).cards || {}; } catch (e) { return {}; } })();
+    const pick = (st, seat, zone, cid) => ((((st.zones || {})[seat] || {})[zone] || []).find(c => c.c === cid) || null);
+    const contOf = (card) => (card && Array.isArray(card.cont)) ? card.cont : null;
+    // 战斗日志里 battleStat 的四个派生值；用 matchAll 取两对 (AP,DP)，顺序固定为攻方→守方
+    const statLine = (st) => (st.log || []).map(l => l.m || '').filter(m => /^战斗开始：/.test(m)).pop() || '';
+    const parseStats = (line) => {
+      const hits = [...line.matchAll(/AP(\d+)\/DP(\d+)/g)];
+      return hits.length >= 2 ? { aAp: +hits[0][1], aDp: +hits[0][2], dAp: +hits[1][1], dDp: +hits[1][2] } : null;
+    };
+    // noshuffle:1 + open=0 + draw N → 手牌内容完全确定（AGENTS §3）。
+    // EV-0711 属性齐全且零费用，专职给 IT-0120 付 1 点 Sky。
+    const DECK_AT = ['CH-4426B', 'IT-0120', 'EV-0711', 'EV-0711', 'EV-0711', 'EV-0711', 'CH-0009', 'CH-0006', 'CH-2041', 'CH-0736'];
+    const DECK_DF = ['CH-2611', 'AR-0012', 'CH-0009', 'EV-0711', 'EV-0711', 'CH-0006', 'CH-2041', 'CH-0736'];
+
+    const mkRK = async (name) => {
+      const rm = await mkRoom(name, '');
+      const jn = await srvPost('join', { player: 'P2rk', room: rm.room, pass: '' });
+      const t2 = jn.json.token;
+      await op(rm.room, rm.token, '', [{ op: 'init', open: 0, cards: DECK_AT, noshuffle: 1 }, { op: 'draw', n: 6 }]);
+      await op(rm.room, t2, '', [{ op: 'init', open: 0, cards: DECK_DF, noshuffle: 1 }, { op: 'draw', n: 4 }]);
+      await op(rm.room, rm.token, '', [{ op: 'janken', choice: 1 }]);   // 1 vs 2 → P1 先攻
+      await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]);
+      const s = await state(rm.room, rm.token, '', 0);
+      await op(rm.room, rm.token, '', [{ op: 'phaseNext' }]);          // start → main
+      let st = await state(rm.room, rm.token, '', 0);
+      const host = pick(st, '1', 'hand', 'CH-4426B');
+      if (host) await op(rm.room, rm.token, '', [{ op: 'move', ids: [host.i], zone: 'field', slot: 'G' }]);
+      st = await state(rm.room, t2, '', 0);
+      const dfd = pick(st, '2', 'hand', 'CH-2611');
+      if (dfd) await op(rm.room, t2, '', [{ op: 'move', ids: [dfd.i], zone: 'field', slot: 'J' }]);
+      return { room: rm.room, atTok: rm.token, dfTok: t2, tp: s.turn.tp };
+    };
+
+    // 公开 declare 链把 IT-0120 装到 G 的宿主；每一步实例 id 都从当前 state 取
+    const equipIT = async (c) => {
+      let st = await state(c.room, c.atTok, '', 0);
+      const host = pick(st, '1', 'field', 'CH-4426B');
+      const it = pick(st, '1', 'hand', 'IT-0120');
+      if (!host || !it) return null;
+      let d = await op(c.room, c.atTok, '', [{ op: 'declare', ids: [it.i], host: host.i }]);
+      const item = (((d.chain || {}).items || [])[0]) || {};
+      st = await state(c.room, c.atTok, '', 0);
+      const pay = pick(st, '1', 'hand', 'EV-0711');
+      if (pay) d = await op(c.room, c.atTok, '', [{ op: 'payCost', seq: item.seq || 1, ids: [pay.i] }]);
+      await op(c.room, c.dfTok, '', [{ op: 'pass' }]);
+      const fin = await op(c.room, c.atTok, '', [{ op: 'resolve' }]);
+      st = await state(c.room, c.atTok, '', 0);
+      return { hostId: host.i, itId: it.i, warn: (((fin.secret || {}).warn || []).map(x => x.msg)), st };
+    };
+
+    // 一场 G↔J 战斗拆成 start / finish，中间可以插入 pay 等测试动作
+    const startFight = async (c) => {
+      let st = await state(c.room, c.atTok, '', 0);
+      const at = pick(st, '1', 'field', 'CH-4426B');
+      st = await state(c.room, c.dfTok, '', 0);
+      const df = pick(st, '2', 'field', 'CH-2611');
+      if (!at || !df) return null;
+      await op(c.room, c.atTok, '', [{ op: 'attack', ids: [at.i] }]);
+      await op(c.room, c.dfTok, '', [{ op: 'defend', ids: [df.i] }]);
+      return { atId: at.i, dfId: df.i };
+    };
+    const finishFight = async (c) => {
+      for (let k = 0; k < 6; k++) {
+        const sb = await state(c.room, c.atTok, '', 0);
+        if (!sb.battle) break;
+        const bt = sb.battle;
+        const tok = (bt.pri === '1' ? c.atTok : c.dfTok);
+        await op(c.room, tok, '', [bt.ph === 'result' ? { op: 'battleResolve' } : { op: 'battlePass' }]);
+        if (bt.ph === 'result') break;
+      }
+      const fin = await state(c.room, c.atTok, '', 0);
+      const line = statLine(fin);
+      return { line, stats: parseStats(line), fin };
+    };
+    const driveFight = async (c) => { if (!await startFight(c)) return { line: '', stats: null }; return finishFight(c); };
+    const wakeAt = async (c) => {
+      const st = await state(c.room, c.atTok, '', 0);
+      const at = pick(st, '1', 'field', 'CH-4426B');
+      if (at) await op(c.room, c.atTok, '', [{ op: 'wakeup', ids: [at.i] }]);
+    };
+
+    // ── RK-01 / RK-02：IT 走 declare 链的写入证据 + 同源不叠加 ──
+    {
+      const c = await mkRK('rk-it-write');
+      const eq = await equipIT(c);
+      const itCard = eq && pick(eq.st, '1', 'field', 'IT-0120');
+      const cont = contOf(itCard);
+      chk('RK-01', '白名单写入（chain 路径）：IT-0120 经 declare 落到 field 时带 cont:ap+1→host',
+        'IT-0120 在 1P field，cont 恰为 [{k:"ap",n:1,to:"host",a:0}]，host 指向 CH-4426B 实例；无 warn',
+        `tp=${c.tp}；IT cont=${JSON.stringify(cont)}；host=${itCard && itCard.host}；`
+        + `期望 host=${eq && eq.hostId}；warn=${JSON.stringify(eq && eq.warn)}；`
+        + `1P field=${JSON.stringify((eq ? eq.st.zones['1'].field : []).map(x => ({ i: x.i, c: x.c, slot: x.slot, layer: x.layer, host: x.host })))}`,
+        c.tp === '1' && !!eq && eq.warn.length === 0 && !!cont && cont.length === 1
+        && cont[0].k === 'ap' && Number(cont[0].n) === 1 && cont[0].to === 'host'
+        && Number(cont[0].a) === 0 && Number(itCard.host) === Number(eq.hostId),
+        '写入点 server/api.php:3308-3309（chainSendCard）在卡 push 进 field 前查 continuousDecl(sstr($card["c"]))；'
+        + '回读卡实例上的 cont 是「写入侧生效」的直接证据，不是从数值反推');
+
+      const f1 = await driveFight(c);
+      const baseAp = (CARDS_RK['CH-4426B'] || {}).ap;
+      chk('RK-02', '同源不叠加：一张 IT-0120 只给宿主 +1 AP（battleStat 派生 AP=5，不是 6）',
+        `战斗日志攻方 AP=${Number(baseAp) + 1}（CH-4426B 原始 ${baseAp} + cont +1）；同一来源 a=0 只计一次`,
+        `日志=${JSON.stringify(f1.line)}；派生=${JSON.stringify(f1.stats)}；cont=${JSON.stringify(cont)}；`
+        + `cardStat 原始 AP=${baseAp}`,
+        !!f1.stats && f1.stats.aAp === Number(baseAp) + 1 && Number(baseAp) === 4,
+        'recomputeContinuous 用「座位:来源实例:能力序号:目标:属性」作唯一键去重；'
+        + '若同一条 ap+1 被累加两次，战斗日志这里会显示 AP6');
+    }
+
+    // ── RK-03：来源卡离场即消失 ──
+    {
+      const c = await mkRK('rk-it-leave');
+      const eq = await equipIT(c);
+      const f1 = await driveFight(c);
+      // IT 从 field 搬回手牌：实例 id 现场反查，不复用 equipIT 里的旧 id
+      let st = await state(c.room, c.atTok, '', 0);
+      const itNow = pick(st, '1', 'field', 'IT-0120');
+      if (itNow) await op(c.room, c.atTok, '', [{ op: 'move', ids: [itNow.i], zone: 'hand' }]);
+      st = await state(c.room, c.atTok, '', 0);
+      await wakeAt(c);
+      const f2 = await driveFight(c);
+      const itInHand = pick(st, '1', 'hand', 'IT-0120');
+      chk('RK-03', '离场即消失：IT 来源卡离开 field 后宿主的 cont 加值不再产出',
+        'IT 在 field 时攻方 AP=5；搬回手牌后同一宿主 AP=4（退回 cardStat 原始值）；'
+        + '卡上 cont 字段仍在但 recomputeContinuous 只扫 field',
+        `有 IT=${JSON.stringify(f1.stats)}；IT 离场后=${JSON.stringify(f2.stats)}；`
+        + `IT 在手=${!!itInHand}；IT 仍在 field=${!!pick(st, '1', 'field', 'IT-0120')}；`
+        + `手牌那张的 cont=${JSON.stringify(contOf(itInHand))}；日志后=${JSON.stringify(f2.line)}`,
+        !!eq && !!f1.stats && f1.stats.aAp === 5 && !!f2.stats && f2.stats.aAp === 4
+        && !!itInHand && !pick(st, '1', 'field', 'IT-0120'),
+        'recomputeContinuous 每次从当前 field 重新推导，来源不在 field 就不产出。'
+        + 'IT 的 host 字段即使还指向场上角色也没用 —— 宿主离场时道具还会被 relayItems 一起带走，'
+        + '两条离场路径都由「不在 field → 不产出」统一覆盖');
+    }
+
+    // ── RK-04：宿主 r=1（已行动）时 cont 仍生效 ──
+    {
+      const c = await mkRK('rk-it-acted');
+      await equipIT(c);
+      await startFight(c);
+      // defend 已指定后再用 [T] 把宿主按成 r=1（pay 前置校验不检查战斗窗口，仍合法）
+      let st = await state(c.room, c.atTok, '', 0);
+      const hostMid = pick(st, '1', 'field', 'CH-4426B');
+      const pr = await op(c.room, c.atTok, '', [{ op: 'pay', ids: [hostMid.i] }]);
+      st = await state(c.room, c.atTok, '', 0);
+      const hostAfter = pick(st, '1', 'field', 'CH-4426B');
+      const f1 = await finishFight(c);
+      chk('RK-04', '已行动仍生效：宿主 r=1 时 cont 加值仍在（recomputeContinuous 刻意不读 r）',
+        'pay 后宿主 field 卡 r===1，同场战斗日志攻方 AP 仍为 5（不退回原始 4）',
+        `pay warn=${JSON.stringify(((pr.secret || {}).warn || []).map(x => x.msg))}；`
+        + `宿主 r=${hostAfter && hostAfter.r}；派生=${JSON.stringify(f1.stats)}；日志=${JSON.stringify(f1.line)}`,
+        Number(hostAfter && hostAfter.r) === 1 && !!f1.stats && f1.stats.aAp === 5,
+        'docs/07:7608「常時型は行動済みでも有効」；战斗结算本身也会把攻击者置 r=1，'
+        + '若 recomputeContinuous 误按 r 过滤，所有战斗里的 IT 加值都会静默消失（与 SP 支援那次同类 bug）');
+    }
+
+    // ── RK-05 / RK-06：AR 走 move 的写入证据 + 移动不重触发 ──
+    {
+      const c = await mkRK('rk-ar-move');
+      // AR-0012 通过 move 落到 P2 的 J 格（与 CH-2611 同格；layer=area 不套角色登场制限）
+      let st = await state(c.room, c.dfTok, '', 0);
+      const ar = pick(st, '2', 'hand', 'AR-0012');
+      if (ar) await op(c.room, c.dfTok, '', [{ op: 'move', ids: [ar.i], zone: 'field', slot: 'J' }]);
+      st = await state(c.room, c.dfTok, '', 0);
+      const arOn = pick(st, '2', 'field', 'AR-0012');
+      const cont = contOf(arOn);
+      chk('RK-05', '白名单写入（move 路径）：AR-0012 经 move 落到 field 时带 cont:dp+1→slot',
+        'AR-0012 在 2P field 的 J 格，cont 恰为 [{k:"dp",n:1,to:"slot",a:0}]',
+        `AR cont=${JSON.stringify(cont)}；slot=${arOn && arOn.slot}；`
+        + `2P field=${JSON.stringify(st.zones['2'].field.map(x => ({ i: x.i, c: x.c, slot: x.slot, layer: x.layer })))}`,
+        !!ar && !!cont && cont.length === 1 && cont[0].k === 'dp' && Number(cont[0].n) === 1
+        && cont[0].to === 'slot' && Number(cont[0].a) === 0 && arOn.slot === 'J',
+        '写入点 server/api.php:4240-4241（move case）与 chain 共用同一份 continuousDecl 白名单；'
+        + '两条写入路径都要有直接证据，缺一条就是「界面显示但没人写」的死功能');
+
+      const f1 = await driveFight(c);
+      // AR 从 J → K（空格）→ J；每一步实例 id 都在当前 state 现场反查
+      st = await state(c.room, c.dfTok, '', 0);
+      let arNow = pick(st, '2', 'field', 'AR-0012');
+      if (arNow) await op(c.room, c.dfTok, '', [{ op: 'move', ids: [arNow.i], zone: 'field', slot: 'K' }]);
+      st = await state(c.room, c.dfTok, '', 0);
+      arNow = pick(st, '2', 'field', 'AR-0012');
+      if (arNow) await op(c.room, c.dfTok, '', [{ op: 'move', ids: [arNow.i], zone: 'field', slot: 'J' }]);
+      st = await state(c.room, c.dfTok, '', 0);
+      const arBack = pick(st, '2', 'field', 'AR-0012');
+      await wakeAt(c);
+      const f2 = await driveFight(c);
+      const baseDp = (CARDS_RK['CH-2611'] || {}).dp;
+      chk('RK-06', 'AR 移动不重触发：AR-0012 移出 J 再移回，目标 DP 仍是 +1 不叠加',
+        `移动前后战斗日志守方 DP 都是 ${Number(baseDp) + 1}（CH-2611 原始 ${baseDp} + cont 1），不是 ${Number(baseDp) + 2}`,
+        `移动前=${JSON.stringify(f1.stats)}；移回后=${JSON.stringify(f2.stats)}；`
+        + `AR 回到 slot=${arBack && arBack.slot}；cont=${JSON.stringify(contOf(arBack))}；`
+        + `原始 DP=${baseDp}；日志后=${JSON.stringify(f2.line)}`,
+        !!f1.stats && f1.stats.dDp === Number(baseDp) + 1 && !!f2.stats && f2.stats.dDp === Number(baseDp) + 1
+        && !!arBack && arBack.slot === 'J' && Number(baseDp) === 5,
+        'recomputeContinuous 是纯函数、无 once / 无事件队列：每次按当前 slot 重算，'
+        + '移动只改变派生目标，不会「再触发一次」把 DP 叠到 7');
+    }
+  }
+
   /* ---------- 汇总 ---------- */
   console.log('\n══════════ 汇总 ══════════');
   const pass = R.filter(x => x.ok).length, fail = R.filter(x => !x.ok);

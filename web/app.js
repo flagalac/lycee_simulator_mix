@@ -1841,10 +1841,13 @@ function renderTable() {
   // 座位名是「谁在上面/谁在下面」的标识，必须跟着槽位上下排，不能左右并列
   addLabel(t, 30, TH/2-24, `${pl[upSeat]??'空位'} （${upSeat}P）`, 16);
   addLabel(t, 30, TH/2+2,  `${pl[loSeat]??'空位'} （${loSeat}P）`, 16);
+  // 能力结算日志按三桶加前缀：服务端在命中结算的日志 entry 上带 k 枚举，前端只做中文桶名展示
+  // 未知 / 缺省 k 一律不显示前缀；前缀只用桶名，不带任何行号或编号（文案铁律）
+  const KM = {activation:'起动', trigger:'誘発', continuous:'常時'};
   const lc = $('#logContent');
   if (lc) {
     lc.innerHTML = (S.log||[]).map(l=>
-      `<div><span class="tg">${l.p==='sys'?'系统':esc(pl[l.p]||l.p)}</span>：${esc(l.m)}</div>`).join('');
+      `<div><span class="tg">${l.p==='sys'?'系统':esc(pl[l.p]||l.p)}</span>${KM[l.k] ? '['+KM[l.k]+']' : ''}：${esc(l.m)}</div>`).join('');
     if (!lc.hidden && lc.offsetParent) lc.scrollTop = lc.scrollHeight;   // 每次重写 innerHTML，需显式滚到底
   }
   window.LyceeRules?.onState?.(S, me);   // 跨 agent 钩子（规则辅助层，可选）

@@ -105,10 +105,10 @@ function effectManual(array &$r, string $seat, array $lines): void
     foreach ($lines as $ln) {
         $s = effectStr($ln);
         if ($s === '') continue;
-        addLog($r, $seat, '需手动处理：' . $s);
+        addLog($r, $seat, '需手动处理：' . $s, 'activation');
         $n++;
     }
-    if ($n === 0) addLog($r, $seat, '需手动处理：（无效果文本）');
+    if ($n === 0) addLog($r, $seat, '需手动处理：（无效果文本）', 'activation');
 }
 
 /** 老名字保留：一期就是它把「降级」收敛成一个出口，调用方/文档都在引用这个名字 */
@@ -141,7 +141,7 @@ function effectStep(array &$r, string $seat, array $ast, array $item, string $ta
             // 如实记录实际抽到的张数：卡组不足时不能谎报（同 case 'draw' 的口径）
             $got = count($taken);
             addLog($r, $seat, $tag . ($got === 0 ? '卡组已空，抽不到牌'
-                : ($got === $n ? "抽 $n 张" : "抽 $n 张（卡组不足，实际 $got 张）")));
+                : ($got === $n ? "抽 $n 张" : "抽 $n 张（卡组不足，实际 $got 张）")), 'activation');
             return true;
         }
         case 'discard': {
@@ -151,7 +151,7 @@ function effectStep(array &$r, string $seat, array $ast, array $item, string $ta
             $gone = array_splice($hand, 0, $n);
             $r['zones'][$seat]['hand'] = $hand;
             foreach ($gone as $c) trashCard($r, $seat, $c);
-            addLog($r, $seat, $tag . '弃 ' . count($gone) . ' 张 → 墓地');
+            addLog($r, $seat, $tag . '弃 ' . count($gone) . ' 张 → 墓地', 'activation');
             return true;
         }
         case 'rest':
@@ -167,7 +167,7 @@ function effectStep(array &$r, string $seat, array $ast, array $item, string $ta
             if ($k === null) { effectManual($r, $seat, [effectTextOf($ast, $card)]); return true; }
             if ($type === 'wakeup') {
                 $r['zones'][$seat]['field'][$k]['r'] = 0;
-                addLog($r, $seat, $tag . '卡 ' . $cid . ' 恢复未行动（r 1 → 0）');
+                addLog($r, $seat, $tag . '卡 ' . $cid . ' 恢复未行动（r 1 → 0）', 'activation');
             } elseif ($type === 'rest') {
                 // 「横に置く」= 进横置区（TAPPED），与 [T] 支付的原地旋转是两条路径（docs/13 §3.2）
                 $c = $r['zones'][$seat]['field'][$k];
@@ -175,12 +175,12 @@ function effectStep(array &$r, string $seat, array $ast, array $item, string $ta
                 unset($c['fromSlot'], $c['x'], $c['y']);
                 $c['slot'] = TAPPED; $c['r'] = 1; $c['f'] = true;
                 $r['zones'][$seat][TAPPED][] = $c;
-                addLog($r, $seat, $tag . '卡 ' . $cid . ' 横置（→ 横置区）');
+                addLog($r, $seat, $tag . '卡 ' . $cid . ' 横置（→ 横置区）', 'activation');
             } else {
                 $c = $r['zones'][$seat]['field'][$k];
                 array_splice($r['zones'][$seat]['field'], $k, 1);
                 trashCard($r, $seat, $c);
-                addLog($r, $seat, $tag . '卡 ' . $cid . ' 破棄 → 墓地');
+                addLog($r, $seat, $tag . '卡 ' . $cid . ' 破棄 → 墓地', 'activation');
                 if (function_exists('triggerOnLeave')) triggerOnLeave($r, $seat, $c, 'immediate');
             }
             return true;
