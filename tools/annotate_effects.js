@@ -322,6 +322,33 @@ function primaryLine(rawText) {
   const seg = t.split(/[。\n]/).map(s => s.trim()).filter(Boolean);
   return seg.length ? seg[0] : '';
 }
+
+/* P7i（审核代理 7 条错误·规则②）：**授予能力名括号里的动词/时机不是外层效果信号**。
+   「キャラ全てはターン終了時まで[デッキ・ボーナス:…一番上に置く。]を得る」里的「置く」
+   属于被授予的能力内容，不能驱动外层的 one-shot / 使用 / とき 判定（CH-1611 误落 activation）。
+   这里只做保守剥离：把 `[ ... ]`（含一层嵌套、允许未闭合）整段去掉，不动全角 `（...）`。
+   只用于信号判定；src_type / keyword / timing 元数据仍走原文，不受影响。 */
+function stripGrantedBrackets(text) {
+  // 逐句剥离：未闭合的 `[` 不允许吃掉下一句（AR-0008 的
+  // 「[タックス・トラッシュ：[…破棄する。]を得る。…指定したとき…」曾整条被吞 → 漏掉外层时机）。
+  return String(text || '')
+    .split(/(?<=[。\n])/)
+    // OCR 常见「[サポーター］」这种 ASCII 开括号 + 全角闭括号，必须一并吃掉，
+    // 否则 CH-5651#1 的「…を使用したとき」整句被当成括号内容吞掉 → 漏判 trigger。
+    .map(seg => seg.replace(/[\[［][^\[\]［］]*(?:[\[［][^\[\]［］]*[\]］][^\[\]［］]*)*[\]］]?/g, ''))
+    .join('');
+}
+/** 明确的起动宣言动词——不含「使用できる / 使用可能」这类**许可/次数上限**表达。
+ *  P7i 规则③：「このキャラのサポートは…使用できる」是许可，不是宣言；
+ *  无明确「使用する」且有 〜とき → trigger（CH-2229）。 */
+function hasExplicitUseDecl(rawText) {
+  const t = stripGrantedBrackets(String(rawText || '')).replace(/[｜|]/g, '\n');
+  for (const s of t.split(/[。\n]/)) {
+    if (/使えない|使わない|用いない|使用できない/.test(s)) continue;
+    if (/使用する|使用します|使う|用いる/.test(s)) return true;
+  }
+  return false;
+}
 /** 使用/起动信号：玩家主动宣言使用 → activation（首行级）
  *  ⚠️ 「使用できない」是**否定**（限制），不能当使用信号 → 用 (?!ない) 排除。
  *  P7f：`使う` / `用いる` 是「使用する」的口语/文语同义形
@@ -362,7 +389,7 @@ function hasTimingSignalAnywhere(rawText) {
  *  用途：兜底分支区分「一次性动作」（起动）vs「持续生效」（常時）。
  *  P7 修（审核代理实测 4 条漏判）：动词表补「〜に入れる/〜に置く/〜に戻す/ドローし」，
  *  并补「宣言/可选执行」语言（docs/39 §2：宣言型/コスト型 → activation）。 */
-const ONE_SHOT_VERBS = /破棄する|移動する|取り除く|ゲームから取り除く|行動済み状態にする|未行動状態にする|配置する|登場させる|装備する|ドローする|ドロ[-－]する|ドローし|公開する|指定する|に入れる|に置く|に戻す|除去する|破壊する/;
+const ONE_SHOT_VERBS = /破棄する|移動する|取り除く|ゲームから取り除く|除外する|行動済み状態にする|未行動状態にする|配置する|登場させる|装備する|ドローする|ドロ[-－]する|ドローし|公開する|指定する|に入れる|に置く|に戻す|除去する|破壊する|好きな値にする|好きな数にする/;
 /** 宣言/可选执行语言 → activation（宣言型・コスト型） */
 const DECLARE_SIGNAL = /として宣言する|を宣言する|宣言する。|ことができる|できる。|できる$|宣言する$/;
 function hasOneShotOp(rawText) {
@@ -538,6 +565,12 @@ function decideBucket(a, t, cardType) {
   let srcType = a.srcType;
   let era = a.era;
   const hay = a.hay;
+  // P7i 规则②：信号判定一律用「剥掉授予能力名括号」后的文本，避免括号内的
+  // 置く / 使用する / とき 驱动外层桶（CH-1611、IT-0071）。元数据仍用原文。
+  const sigText = stripGrantedBrackets(t);
+  /* 审核代理明确要求：自失型（「この特殊能力は…失われる」）**保持原判**，不随纯授予整族
+     翻成 continuous。这类卡的一次性动词虽写在授予括号里，语义仍是一次性起动。 */
+  const oneShotText = SELF_LOST_GRANT.test(t) ? t : sigText;
 
   if (cardType === 'EV') {
     runtimeKind = 'activation';
@@ -554,10 +587,10 @@ function decideBucket(a, t, cardType) {
       if (a.isSideAttack) {
         runtimeKind = 'continuous';
         processVal = 'ambiguous';
-      } else if (a.isOldInstantKeyword || hasTimingSignal(t)) {
+      } else if (a.isOldInstantKeyword || hasTimingSignal(sigText)) {
         runtimeKind = 'trigger';
         processVal = 'instant';
-      } else if (hasUseSignal(t) || hasUsePossible(t)) {
+      } else if (hasUseSignal(sigText) || hasUsePossible(sigText)) {
         /* P7 修：旧时常型里也有「○大中可以使用」的使用型（使用代偿 + 使用宣言）。
            判据：分型说是常时型，但文本明写「使用」→ 实为使用型 → activation。
            典型：CH-2878A#2 お説教モード「バトル中に使用する。…」、CH-1373A#0 寶藏院流槍術 */
@@ -579,7 +612,7 @@ function decideBucket(a, t, cardType) {
     } else if (hay.includes('アシスト') || hay.includes('サポーター')) {
       runtimeKind = 'continuous';
     } else {
-      runtimeKind = hasTimingSignal(t) ? 'trigger' : 'continuous';
+      runtimeKind = hasTimingSignal(sigText) ? 'trigger' : 'continuous';
     }
     processVal = era === 'old' ? 'ambiguous' : 'n/a';
   } else {
@@ -596,28 +629,38 @@ function decideBucket(a, t, cardType) {
     } else if (hay.includes('サプライズ')) {
       runtimeKind = 'activation';
       processVal = era === 'old' ? 'instant' : 'n/a';
-    } else if (hasTimingSignal(t)) {
+    } else if (hasTimingSignal(sigText)) {
       /* ① 首句明写时机（「〜とき」「〜時、」）→ trigger
          ⚠️ 必须排在「使用」之前：首句的「とき」才是主效果时机，
          后面的「使用することができる」只是从句（审核代理实测 CH-5107B#2）。 */
       runtimeKind = 'trigger';
       processVal = era === 'old' ? 'instant' : 'n/a';
-    } else if (hasUseSignal(t)) {
+    } else if (!hasExplicitUseDecl(sigText) && !hasUsePossible(sigText)
+               && /使用でき/.test(sigText) && hasTimingSignalAnywhere(sigText)) {
+      /* P7i 规则③：没有明确「使用する」宣言、也没有「（…使用可能）」次数标记，
+         只有「〜使用できる」（许可）且全文有 〜とき → 主时机是「〜とき」→ trigger
+         （CH-2229「サポートは…使用できる。…宣言したとき…」）。
+         ⚠️ 必须排除「使用可能」：那是起动型的标准尾巴，其后的「破棄したとき…」只是
+         起动效果的次级从句（实测 368 条 activation 被此分支误翻，CH-0414/CH-3881 等）。
+         ⚠️ 必须排在 hasUseSignal 之前，否则「使用できる」会被当成起动宣言。 */
+      runtimeKind = 'trigger';
+      processVal = era === 'old' ? 'instant' : 'n/a';
+    } else if (hasUseSignal(sigText)) {
       /* ② 首句明写「使用」→ activation */
       runtimeKind = 'activation';
       processVal = era === 'old' ? 'instant' : 'n/a';
-    } else if (hasUseSignalAnywhere(t)) {
+    } else if (hasUseSignalAnywhere(sigText)) {
       /* ③ 全文级使用信号（「自ターン中に使用する。」出现在第 2 句等）→ activation */
       runtimeKind = 'activation';
       processVal = era === 'old' ? 'instant' : 'n/a';
-    } else if (hasTimingSignalAnywhere(t)) {
+    } else if (hasTimingSignalAnywhere(sigText)) {
       /* ④ 全文级时机信号 → trigger */
       runtimeKind = 'trigger';
       processVal = era === 'old' ? 'instant' : 'n/a';
     } else if (hay.includes('エンゲージ')) {
       runtimeKind = 'trigger';
       processVal = era === 'old' ? 'instant' : 'n/a';
-    } else if (hasOneShotOp(t)) {
+    } else if (hasOneShotOp(oneShotText)) {
       /* ⑤ 一次性 op（破棄/移動/取り除く/行動済みにする/配置する…）→ activation
          审核代理指出：兜底桶把「宣言式一次性 op」全判成 continuous。
          持续修正的判据是「能力值修正 / 限制（〜できない）/ 在场即生效」，
@@ -719,17 +762,34 @@ function splitDualText(rawText) {
    只改「纯授予」：授予出现在句首（前面没有一次性动作），且不是
    「この特殊能力は…失われる」的自失型。混合效果（先一次性、后授予）
    与自失型保持原判 —— 它们的语义需要逐条裁决，不能整族放。 */
-const GRANT_EFFECT = /このキャラは[\s\S]*?を得る|キャラ[０-９0-9１-９]*体は[\s\S]*?を得る|次の(?:特殊|基本)能力を得る/;
+const GRANT_EFFECT = /このキャラは[\s\S]*?を得る|キャラ全ては[\s\S]*?を得る|キャラ[０-９0-9１-９]*体は[\s\S]*?を得る|次の(?:特殊|基本)能力を得る/;
 const SELF_LOST_GRANT = /この特殊能力は[^。]*失われる/;
 function isPureGrantEffect(text) {
   const t = String(text || '');
   const m = t.match(GRANT_EFFECT);
   if (!m) return false;
   if (SELF_LOST_GRANT.test(t)) return false;
-  const before = t.slice(0, m.index);
+  const before = stripGrantedBrackets(t.slice(0, m.index));
   // 授予之前已有一次性动作 / 时点条件 → 混合效果或时点授予，保持原判（逐条裁决）。
-  if (/破棄する|移動する|取り除く|行動済み|登場|ドロー|配置する|使用する|装備する/.test(before)) return false;
-  if (/とき|時/.test(before)) return false;
+  if (/破棄する|移動する|取り除く|除外する|行動済み|登場|ドロー|配置する|使用する|装備する/.test(before)) return false;
+  if (/とき|時[、,]/.test(before)) return false;
+  /* P7i 规则①：授予句**之后**（同一句结束之后）的外层句子仍可能带时机信号。
+     「このキャラは[タッチ…]を得る。このアイテムが破棄されたとき、…装備する」（IT-0170）/
+     「…[タックス・トラッシュ…]を得る。…指定したとき、…取り除く」（AR-0008）
+     的 〜とき 属于外层效果，不能被纯授予吞掉 → 交回 decideBucket 判 trigger。
+     ⚠️ 「次の特殊能力を得る」形的授予（IT-0153B/IT-0022）后面整段都是**被授予能力正文**，
+     其中的 〜とき 不算外层时机，故跳过这段检查。 */
+  // ⚠️ 用全文判断「次の特殊能力を得る」：IT-0081 先有一句 [ボーナス] 授予、
+  // 之后才是「次の特殊能力を得る」+ 被授予能力正文，若只看 m[0] 会把授予正文的
+  // 「〜とき」误当外层时机 → 整条从 continuous 翻成 activation。
+  if (!GRANT_MARKER.test(t)) {
+    const tail = t.slice(m.index + m[0].length);
+    const cut = tail.search(/[。\n]/);
+    if (cut >= 0) {
+      const outer = stripGrantedBrackets(tail.slice(cut + 1));
+      if (/とき|時[、,]/.test(outer)) return false;
+    }
+  }
   return true;
 }
 
