@@ -7182,7 +7182,9 @@ echo json_encode([
     // 战斗日志里 battleStat 的四个派生值；用 matchAll 取两对 (AP,DP)，顺序固定为攻方→守方
     const statLine = (st) => (st.log || []).map(l => l.m || '').filter(m => /^战斗开始：/.test(m)).pop() || '';
     const parseStats = (line) => {
-      const hits = [...line.matchAll(/AP(\d+)\/DP(\d+)/g)];
+      // -?\d+：Master 2026-12-14 裁决「允许负值」后，battleStat 不下夹，
+      // 战斗日志会出现 AP-1/DP-2 这类负数（RK-08 依赖这个解析）。
+      const hits = [...line.matchAll(/AP(-?\d+)\/DP(-?\d+)/g)];
       return hits.length >= 2 ? { aAp: +hits[0][1], aDp: +hits[0][2], dAp: +hits[1][1], dDp: +hits[1][2] } : null;
     };
     // noshuffle:1 + open=0 + draw N → 手牌内容完全确定（AGENTS §3）。
@@ -7190,12 +7192,12 @@ echo json_encode([
     const DECK_AT = ['CH-4426B', 'IT-0120', 'EV-0711', 'EV-0711', 'EV-0711', 'EV-0711', 'CH-0009', 'CH-0006', 'CH-2041', 'CH-0736'];
     const DECK_DF = ['CH-2611', 'AR-0012', 'CH-0009', 'EV-0711', 'EV-0711', 'CH-0006', 'CH-2041', 'CH-0736'];
 
-    const mkRK = async (name) => {
+    const mkRK = async (name, deckAt = DECK_AT, deckDf = DECK_DF) => {
       const rm = await mkRoom(name, '');
       const jn = await srvPost('join', { player: 'P2rk', room: rm.room, pass: '' });
       const t2 = jn.json.token;
-      await op(rm.room, rm.token, '', [{ op: 'init', open: 0, cards: DECK_AT, noshuffle: 1 }, { op: 'draw', n: 6 }]);
-      await op(rm.room, t2, '', [{ op: 'init', open: 0, cards: DECK_DF, noshuffle: 1 }, { op: 'draw', n: 4 }]);
+      await op(rm.room, rm.token, '', [{ op: 'init', open: 0, cards: deckAt, noshuffle: 1 }, { op: 'draw', n: 6 }]);
+      await op(rm.room, t2, '', [{ op: 'init', open: 0, cards: deckDf, noshuffle: 1 }, { op: 'draw', n: 4 }]);
       await op(rm.room, rm.token, '', [{ op: 'janken', choice: 1 }]);   // 1 vs 2 → P1 先攻
       await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]);
       const s = await state(rm.room, rm.token, '', 0);
@@ -7209,11 +7211,12 @@ echo json_encode([
       return { room: rm.room, atTok: rm.token, dfTok: t2, tp: s.turn.tp };
     };
 
-    // 公开 declare 链把 IT-0120 装到 G 的宿主；每一步实例 id 都从当前 state 取
-    const equipIT = async (c) => {
+    // 公开 declare 链把 IT 装到 G 的宿主；每一步实例 id 都从当前 state 取。
+    // itCid 默认 IT-0120；RK-07 传新白名单的负值卡 IT-0138。
+    const equipIT = async (c, itCid = 'IT-0120') => {
       let st = await state(c.room, c.atTok, '', 0);
       const host = pick(st, '1', 'field', 'CH-4426B');
-      const it = pick(st, '1', 'hand', 'IT-0120');
+      const it = pick(st, '1', 'hand', itCid);
       if (!host || !it) return null;
       let d = await op(c.room, c.atTok, '', [{ op: 'declare', ids: [it.i], host: host.i }]);
       const item = (((d.chain || {}).items || [])[0]) || {};
@@ -7223,7 +7226,7 @@ echo json_encode([
       await op(c.room, c.dfTok, '', [{ op: 'pass' }]);
       const fin = await op(c.room, c.atTok, '', [{ op: 'resolve' }]);
       st = await state(c.room, c.atTok, '', 0);
-      return { hostId: host.i, itId: it.i, warn: (((fin.secret || {}).warn || []).map(x => x.msg)), st };
+      return { hostId: host.i, itId: it.i, itCid, warn: (((fin.secret || {}).warn || []).map(x => x.msg)), st };
     };
 
     // 一场 G↔J 战斗拆成 start / finish，中间可以插入 pay 等测试动作
@@ -7373,6 +7376,66 @@ echo json_encode([
         && !!arBack && arBack.slot === 'J' && Number(baseDp) === 5,
         'recomputeContinuous 是纯函数、无 once / 无事件队列：每次按当前 slot 重算，'
         + '移动只改变派生目标，不会「再触发一次」把 DP 叠到 7');
+    }
+
+    // ── RK-07：新白名单负值条目写入 + 派生（IT-0138 罠 AP-3 DP-3）──
+    {
+      // 只把卡组里的 IT-0120 换成 IT-0138，其余与 mkRK 完全一致（零费 EV-0711 付 Sun 1 点）
+      const deckNeg = ['CH-4426B', 'IT-0138', 'EV-0711', 'EV-0711', 'EV-0711', 'EV-0711', 'CH-0009', 'CH-0006', 'CH-2041', 'CH-0736'];
+      const c = await mkRK('rk-it-neg', deckNeg);
+      const eq = await equipIT(c, 'IT-0138');
+      let st = await state(c.room, c.atTok, '', 0);
+      const itCard = eq && pick(st, '1', 'field', 'IT-0138');
+      const cont = contOf(itCard);
+      chk('RK-07', '新白名单负值条目写入：IT-0138（AP-3 DP-3）经 declare 落 field 带两条负 cont',
+        'cont 恰为 [{k:"ap",n:-3},{k:"dp",n:-3}]（to=host），宿主 CH-4426B 原始 AP4/DP4 派生为 AP1/DP1',
+        `eq=${JSON.stringify(eq && { hostId: eq.hostId, itId: eq.itId, warn: eq.warn })}；`
+        + `IT cont=${JSON.stringify(cont)}；host=${itCard && itCard.host}`,
+        c.tp === '1' && !!eq && eq.warn.length === 0 && !!cont && cont.length === 2
+        && cont.some(x => x.k === 'ap' && Number(x.n) === -3 && x.to === 'host')
+        && cont.some(x => x.k === 'dp' && Number(x.n) === -3 && x.to === 'host'),
+        'Master 2026-12-14 逐张过目 22 张后收录；负值不设下限夹。'
+        + '回读 cont 里的负数直接证明写入侧没有在 continuousDecl 之外被夹掉');
+
+      const f1 = await driveFight(c);
+      chk('RK-07b', '负值 cont 参与 battleStat 派生（AP4-3=1，不是退回原始 4、也不是夹成 0）',
+        '战斗日志攻方 AP=1 / DP=1（CH-4426B 原始 AP4 DP4 各减 3）',
+        `派生=${JSON.stringify(f1.stats)}；日志=${JSON.stringify(f1.line)}；cont=${JSON.stringify(cont)}`,
+        !!f1.stats && f1.stats.aAp === 1 && f1.stats.aDp === 1,
+        'recomputeContinuous 把 n=-3 累加进 battleStat 的 base；'
+        + '若有人加了「能力值不得低于 0」的下限夹，这里会得到 0 而不是 1');
+    }
+
+    // ── RK-08：负值战斗判定（Master 口径 DP−AP<0 → down）──
+    // 关键反证：攻方 AP=-2、守方 DP=-3。
+    //   Master 口径：-3 - (-2) = -1 < 0 → 守方ダウン。
+    //   代码 `aAp > dDp`：-2 > -3 → true → 守方ダウン。
+    //   若有人把负值夹成 0：0 > 0 → false → 守方不 down → 本条必红。
+    {
+      const c = await mkRK('rk-neg-battle');
+      let st = await state(c.room, c.atTok, '', 0);
+      const at = pick(st, '1', 'field', 'CH-4426B');
+      if (at) await op(c.room, c.atTok, '', [{ op: 'modify', ids: [at.i], ap: -6 }]);   // AP4 → -2
+      st = await state(c.room, c.dfTok, '', 0);
+      const df = pick(st, '2', 'field', 'CH-2611');
+      if (df) await op(c.room, c.dfTok, '', [{ op: 'modify', ids: [df.i], dp: -8 }]);   // DP5 → -3
+      st = await state(c.room, c.atTok, '', 0);
+      const atAfter = pick(st, '1', 'field', 'CH-4426B');
+      st = await state(c.room, c.dfTok, '', 0);
+      const dfAfter = pick(st, '2', 'field', 'CH-2611');
+      const f = await driveFight(c);
+      const defenderGone = !pick(f.fin, '2', 'field', 'CH-2611');
+      chk('RK-08', '负值战斗判定：AP-2 > DP-3 → ダウン（等价于 Master 口径 DP−AP=-1<0）',
+        '战斗日志攻方 AP=-2 / 守方 DP=-3，守方被击破（进墓地）；若负值被夹成 0 则守方不 down',
+        `modify 后攻方 md=${JSON.stringify(atAfter && atAfter.md)} 守方 md=${JSON.stringify(dfAfter && dfAfter.md)}；`
+        + `派生=${JSON.stringify(f.stats)}；守方离场=${defenderGone}；`
+        + `日志=${JSON.stringify(f.line)}`,
+        !!atAfter && Number((atAfter.md || {}).ap) === -6
+        && !!dfAfter && Number((dfAfter.md || {}).dp) === -8
+        && !!f.stats && f.stats.aAp === -2 && f.stats.dDp === -3
+        && defenderGone,
+        'Master 2026-12-14 裁决：伤害结算后 DP−AP 仍为负且无「ダウンしない」等能力则ダウン→战斗破坏。'
+        + '本条同时守住 battleStat 不下夹、battleResolve 用 AP>DP 比较（负值原样参与）两处');
     }
   }
 
