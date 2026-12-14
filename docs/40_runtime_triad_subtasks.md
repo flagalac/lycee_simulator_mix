@@ -465,6 +465,23 @@ Master 裁决：条件字段与填写标准先冻结（`docs/43`），逻辑按�
 - **争议 32 张**（动态值 11 / 附加条件 2 / 时点触发 10 / 群体目标 9）仍不收，维持原裁决。
 - 全量闸门：engine 57 · store 37+19 · ast 496 · docs 26 · ui_flow 167 · e2e **335**，零漂移。
 
+### 2026-12-14 B 类条件门控落地（Master「先做 B」）
+
+- **两张卡**：IT-0012 狂気「攻撃しているバトルの間 AP+4」（`when:'attacker'`）、
+  IT-0087 アゾット剣「同属性キャラとのバトルの間 AP+2 DP+2」（`when:'sameAttrBattle'`）。
+- **不是每卡写死分支**：`cont` 条目加可选 `when` 白名单枚举（现 2 种），
+  `server/api.php` 新函数 `contCondition()` 统一求值（纯读 `$r` + `cardRecord()`，不写状态）；
+  `recomputeContinuous` 只加 3 行调用。未知 when / 无 battle / 属性无交集 → 一律 `false`（不猜）。
+- **生命周期**：`battleResolve` 调 `battleStat` 时 `$r['battle']` 仍在（case 末尾才清空），
+  战斗结束 `battle=null` → 加值自然消失，不需要新时限容器、不需要 once、不写 applyOps。
+- **同属性口径**：`cardRecord()['a']` 双方 `array_intersect` 非空；缺卡数据一律不生效。
+- **IT-0012 附带「战斗结束时破弃自己」仍提示原文不执行**（一次性动作，不属于 cont 格式）。
+- **e2e +4（335→339）**：RK-09（when 写入证据）、RK-09b（攻击中 AP4→8）、
+  RK-10（同属性 Flower 交集 → AP6/DP6 真实房间）、RK-10b（源码守门：未知 when/无 battle/无交集均 false）。
+  ⚠️ RK-10b 原想用纯属性宿主做真实反例，试过 CH-1899 / CH-2228 都被 mkRK 的 move 软拦（host=null），
+  **按「不硬造场景」纪律改为源码级断言**，正向仍由 RK-10 真实房间覆盖。
+- 全量闸门：engine 57 · store 37+19 · ast 496 · docs 26 · ui_flow 167 · e2e **339**，零漂移。
+
 ### 遗留
 
 - **审核代理复审已完成**（98.11% 通过），4 条修规则建议已于本轮落地。

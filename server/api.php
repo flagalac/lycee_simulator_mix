@@ -16,6 +16,8 @@ if (!is_dir($ROOMS)) { mkdir($ROOMS, 0777, true); }
 require_once __DIR__ . '/rooms_gc.php';
 // docs/14 Phase 1：用户 / 卡组 / 会话的持久存储。房间状态**不**进这一层（临时态，6h 就被 GC）。
 require_once __DIR__ . '/store.php';
+// 卡库读取的唯一入口：四处规则文件共用一次 json_decode，但各自保留派生缓存。
+require_once __DIR__ . '/rules/cards_repo.php';
 // v4.0 自动结算（docs/28 §3.3）：效果 AST v0 —— parseEffect() 解析白名单、applyEffect() 执行。
 // 放在独立文件里而不是塞进本文件：它只依赖 zones/log，不依赖房间锁与 auth，是唯一能被单测的一块。
 require_once __DIR__ . '/rules/effects.php';
@@ -81,16 +83,7 @@ function cardCostCount(string $cid): int {
 // 卡库全表（唯一入口）。做成独立函数是为了让「同名判定」能一次遍历全表，
 // 而不是在 cardRecord 里再加一个静态变量 —— 两份缓存迟早有一份忘了刷新。
 function cardRecords(): array {
-    static $cards = null;
-    if ($cards === null) {
-        $cards = [];
-        $file  = dirname(__DIR__) . '/web/cards.json';
-        if (is_file($file)) {
-            $j = json_decode((string)file_get_contents($file), true);
-            if (is_array($j) && isset($j['cards']) && is_array($j['cards'])) $cards = $j['cards'];
-        }
-    }
-    return $cards;
+    return lycee_cards_all();
 }
 // 卡号 → 整条卡数据（唯一入口：所有需要读 cards.json 字段的函数都走这里，共用同一份 static 缓存）。
 // 为什么统一：cardCostCount / cardCostInfo / cardDmg / cardAbility 各读一遍文件的话，
@@ -936,8 +929,13 @@ function supportApply(array &$r, string $seat, int $mainI, int $targetI, callabl
    兜底桶，文本里的「AP+1」多数是一次性 activation，解析器必然误判。
    卡号取自卡实例的 `c` 字段（web/cards.json 的键），命中时整数组写入实例 `cont`；
    白名单未命中的卡一律不写 `cont`，行为与现状逐字一致。
-   单条格式：['k'=>'ap'|'dp'|'sp', 'n'=>int, 'to'=>'self'|'host'|'slot', 'a'=>int(能力序号)]。
-   to='host' = 装到场上的宿主角色（IT）；to='slot' = 配置所在格上的角色（AR）。 */
+   单条格式：['k'=>'ap'|'dp'|'sp', 'n'=>int, 'to'=>'self'|'host'|'slot', 'a'=>int(能力序号),
+              'when'=>string?(条件门控，见下)]。
+   to='host' = 装到场上的宿主角色（IT）；to='slot' = 配置所在格上的角色（AR）。
+   when 可选；缺省 = 无条件常时。白名单枚举（不在表内一律不生效 = 不猜）：
+     'attacker'       —— 目标角色正作为攻方参加本场战斗（battle.a === 目标实例）
+     'sameAttrBattle' —— 目标角色参加本场战斗，且与对战角色有共同属性（cards.json a[] 交集）
+   求值在 recomputeContinuous 的 contCondition() 内，纯读当前 $r，不写任何状态。 */
 function continuousDecl(string $cid): array {
     static $map = [
         // IT-0120 長剣：「このキャラにＡＰ＋１する」— 装备期间持续，宿主=get host
@@ -976,6 +974,17 @@ function continuousDecl(string $cid): array {
         'IT-0236' => [['k' => 'dp', 'n' => -1, 'to' => 'host', 'a' => 0]], // 鏡像
         'IT-0275' => [['k' => 'ap', 'n' => 1, 'to' => 'host', 'a' => 0], ['k' => 'dp', 'n' => 1, 'to' => 'host', 'a' => 0]], // なでなで
         'IT-0277' => [['k' => 'dp', 'n' => 1, 'to' => 'host', 'a' => 0], ['k' => 'sp', 'n' => 1, 'to' => 'host', 'a' => 0]], // モッフモフ
+
+        /* ── B 类：条件门控静态修正（Master 2026-12-14 裁决「先做 B」）──
+           两张卡都只在「参加中的这场战斗」期间修正，战斗结束自然消失（纯派生随 battle 重算），
+           不需要新的时限容器。附带的「战斗结束破弃自己」仍是独立一次性动作 → 提示原文不执行。 */
+        // IT-0012 狂気：「このキャラが攻撃しているバトルの間、このキャラにＡＰ＋４する」
+        'IT-0012' => [['k' => 'ap', 'n' => 4, 'to' => 'host', 'a' => 0, 'when' => 'attacker']],
+        // IT-0087 アゾット剣：「同じ属性のキャラとのバトルの間、ＡＰ＋２・ＤＰ＋２する」
+        'IT-0087' => [
+            ['k' => 'ap', 'n' => 2, 'to' => 'host', 'a' => 0, 'when' => 'sameAttrBattle'],
+            ['k' => 'dp', 'n' => 2, 'to' => 'host', 'a' => 0, 'when' => 'sameAttrBattle'],
+        ],
     ];
     return $map[$cid] ?? [];
 }
@@ -996,6 +1005,46 @@ function continuousDecl(string $cid): array {
      ② 离场即消失：来源卡不在 field 区 → 不产出；IT 的 host 不在同座位 field → 不产出；
      ③ 已行动仍生效：完全不读 r 标记，r=1 与 r=0 一视同仁（docs/07:7608）；
      ④ AR 移动不重触发：纯函数按当前 slot 重算，移动只改变派生结果、不产生「再触发一次」。 */
+/** cont 条件门控求值（B 类条件修正，docs/40）。
+ *  纯读当前 $r + cards.json，不写状态。返回 true=生效 / false=不生效。
+ *  ⚠️ 白名单枚举：未知 when 一律返回 false（不猜 —— 绝不因为拼错字就让卡白拿数值）。
+ *  $seat/$target/$src 都是**当前 field 上已验证存在**的实例（调用方已过滤）。 */
+function contCondition(string $when, array $r, string $seat, int $target, int $src): bool {
+    if ($when === '') return true;                       // 无条件常时（现 24 张全走这里）
+    $b = battleOf($r);
+    if ($b === null) return false;                       // 没有战斗 → 两个条件都不成立
+    if (sstr($b['ph'] ?? '') === 'damage') return false;   // 战斗伤害表态阶段已过判定，不再给值
+    $a = (int)($b['a'] ?? 0);
+    $d = (int)($b['d'] ?? 0);
+    $foeSeat = chainSeat($seat);
+
+    if ($when === 'attacker') {
+        // IT-0012 狂気：「このキャラが攻撃しているバトルの間」→ 目标必须是攻方本人
+        return $a === $target && sstr($b['seat'] ?? '') === $seat;
+    }
+    if ($when === 'sameAttrBattle') {
+        // IT-0087 アゾット剣：「このキャラが参加している、元の属性が、このキャラと同じ属性のキャラとのバトルの間」
+        // 目标必须是本场战斗参加者，守方已指定（d=0 = 未指定，无对战角色 → 不生效，不猜）
+        if ($d <= 0 || ($a !== $target && $d !== $target)) return false;
+        $foeId = ($a === $target) ? $d : $a;
+        // 对战角色可能在任一座位；按 id 在双方 field 反查，实例 id 是本房间唯一序号
+        $foeCard = null;
+        foreach ([$seat, $foeSeat] as $s) foreach (($r['zones'][$s]['field'] ?? []) as $c) {
+            if ((int)($c['i'] ?? 0) === $foeId) { $foeCard = $c; break 2; }
+        }
+        if ($foeCard === null) return false;
+        // 「同じ属性」= cards.json a[] 有任一交集（与 docs/39 属性口径一致）；缺数据不猜
+        $targetRec = null;
+        foreach (($r['zones'][$seat]['field'] ?? []) as $c) if ((int)($c['i'] ?? 0) === $target) { $targetRec = $c; break; }
+        if ($targetRec === null) return false;
+        $ta = cardRecord(sstr($targetRec['c'] ?? ''));
+        $fa = cardRecord(sstr($foeCard['c'] ?? ''));
+        if ($ta === null || $fa === null) return false;
+        return (bool)array_intersect((array)($ta['a'] ?? []), (array)($fa['a'] ?? []));
+    }
+    return false;
+}
+
 function recomputeContinuous(array $r): array {
     $out = [];
     foreach (['1', '2'] as $seat) {
@@ -1038,6 +1087,10 @@ function recomputeContinuous(array $r): array {
                 } else {
                     continue;                                              // 不支持的目标模式不猜
                 }
+                // ⓪ 条件门控（B 类）：when 未满足则不产出，且不占用去重键。
+                //    纯读当前 $r —— 战斗结束 battle=null 时自然失效，不需要 once / 时限容器。
+                $when = sstr($g['when'] ?? '');
+                if ($when !== '' && !contCondition($when, $r, $seat, $target, $i)) continue;
                 // ① 同源不叠加：同一来源 + 能力序号 + 目标 + 属性只计一次。
                 $dk = $seat . ':' . $i . ':' . $ability . ':' . $to . ':' . $target . ':' . $key;
                 if (isset($seen[$dk])) continue;
@@ -1054,7 +1107,7 @@ function recomputeContinuous(array $r): array {
 // 取一张卡在本场战斗中的**修正后**数值（原始值 + battle.sp 里累积的修正）。
 // ⚠️ 这是战斗判定的唯一取数入口：直接用 cardStat() 会漏掉サポート 加的数值。
 //    「元のＡＰ」（伤害用）**不走这里** —— 它按定义不受任何修正（AGENTS 的 DMG 口径）。
-function battleStat(array $r, string $seat, int $cidI, array $card, string $key): ?int {
+function battleStat(array $r, string $seat, int $cidI, array $card, string $key, ?array $contCache = null): ?int {
     $base = cardStat(sstr($card['c'] ?? ''), $key);
     if ($base === null) return null;
     /* ① 卡上自己的能力值修正（`modify` op 写入的 md）。
@@ -1065,7 +1118,9 @@ function battleStat(array $r, string $seat, int $cidI, array $card, string $key)
     /* ② 常時型（continuous）派生重算增量：从当前场面纯推导，不回写 $r、不碰原始值。
        同源不叠加 / 离场消失（含 IT host 离场）/ 已行动仍生效 / AR 移动不重触发
        全部在 recomputeContinuous() 内实现；这里只叠加结果。 */
-    $cont = recomputeContinuous($r);
+    // 批量场景（battleResolve 的四次取数）可由调用方传一次算好的派生表，避免重复扫全场。
+    // ⚠️ 只在这一个函数里替换取数来源：缓存的内容仍是同一份 recomputeContinuous() 结果。
+    $cont = $contCache ?? recomputeContinuous($r);
     if (isset($cont[$seat][$cidI][$key]) && is_numeric($cont[$seat][$cidI][$key]))
         $base += (int)$cont[$seat][$cidI][$key];
     /* ③ サポート 修正（战斗中临时加值，战斗结束随 battle 消失） */
@@ -1331,9 +1386,8 @@ function battleDamageCheck(array $r, string $seat, array $op): string {
  *   5/9.  攻撃判定：curAP > 对方 curDP → 给对方「ダウン情報」 1883-1885
  *   7/11. ダウンの解決：把ダウン兑现成破弃                     1903-1907
  *
- * ⚠️ 按 1864-1897 的「優先/通常」分流：本期数据集里没有任何卡能给出「優先」信息
- *    （效果文本无该结构化字段），所以**只走通常链**（9→10→11）。
- *    这是「没有 優先 信息时的正常路径」，不是省略。
+ * 按 1864-1902 的「優先/通常」两段式判定：有優先情報时走 5→6→7，
+ * 否则退化成与旧实现逐字等价的通常链 9→10→11（见下方 battleHasPriority 分支）。
  *
  * ⚠️ 攻击会让攻击者转为已行动（499-506「攻撃」是一个行动），无论命中与否。
  *    守方防御者在被指定时**不**转已行动（规则只要求它「未行動状態」作为条件）。
@@ -1351,6 +1405,8 @@ function battleResolve(array &$r, array $b, callable $log): array {
 
     // 攻击是一个行动 → 攻击者转为已行动（无论结果）
     $r['zones'][$seat]['field'][$ak]['r'] = 1;
+    // 常時型派生表只依赖「当前场面 + 本场战斗」，下面四次 battleStat 共用同一份即可。
+    $contCache = recomputeContinuous($r);
 
     // 守方不指定防御者（b.d === 0）→ 只打牌库（手顺 1 → 2 → 3 → 4）
     $di = (int)($b['d'] ?? 0);
@@ -1404,10 +1460,10 @@ function battleResolve(array &$r, array $b, callable $log): array {
        功能看起来有（UI 能宣言、日志会写「AP+N」），实际结算完全无视 —— 属于最难发现的一类错。
        语义（docs/36 p15 / Master 裁决 D4）：支援把「主要素的 SP」加到目标的 AF→AP / DF→DP，
        战斗结束随 battle 一起消失，所以叠加必须发生在结算这一刻。 */
-    $aAp = battleStat($r, $seat, $ai, $atk, 'ap');
-    $dAp = battleStat($r, $foe, $di, $df, 'ap');
-    $dDp = battleStat($r, $foe, $di, $df, 'dp');
-    $aDp = battleStat($r, $seat, $ai, $atk, 'dp');
+    $aAp = battleStat($r, $seat, $ai, $atk, 'ap', $contCache);
+    $dAp = battleStat($r, $foe, $di, $df, 'ap', $contCache);
+    $dDp = battleStat($r, $foe, $di, $df, 'dp', $contCache);
+    $aDp = battleStat($r, $seat, $ai, $atk, 'dp', $contCache);
 
     // 2-3. 先算牌库伤害（无防御者时也已处理；有防御者时**同样要打** —— 手顺 2/3 在 5 之前，
     //      1860 只是说「有防御者就跳到 5」，即**跳过** 2-4，所以有防御者时**不掉牌库**）。
@@ -1754,6 +1810,10 @@ function triggerCondKind(string $when): ?string {
     if (strpos($w, 'そのうち男性キャラが含まれている場合') === 0) return 'male_in_last';
     if (preg_match('/このターン中、.*デッキがダメージを受けていない場合/u', $w)) return 'no_deck_dmg';
     if (preg_match('/^対象が「(.+)」の場合$/u', $w, $m)) return 'target:' . $m[1];
+    // 卡池高频局面条件（docs/43 §5）：只在句式完整命中时接，模糊写法仍整条 manual。
+    if (preg_match('/^相手キャラが[０-９0-9]+体以上(登場している)?の?場合$/u', $w)) return 'opp_chars';
+    if (preg_match('/^自分の手札が[０-９0-9]+枚以下の?場合$/u', $w)) return 'self_hand_le';
+    if (preg_match('/^自分のゴミ箱のカードが[０-９0-9]+枚以上(ある)?場合$/u', $w)) return 'self_trash_ge';
     return null;
 }
 
@@ -1807,18 +1867,31 @@ function triggerCondEval(string $when, array &$r, string $seat, array $trig, arr
         if ($rec === null) return null;
         return sstr($rec['n'] ?? '') === $m[1];
     }
+    if (preg_match('/^相手キャラが([０-９0-9]+)体以上(登場している)?の?場合$/u', $w, $m)) {
+        return triggerFieldCharCount($r, chainSeat($seat)) >= triggerParseDigits($m[1]);
+    }
+    if (preg_match('/^自分の手札が([０-９0-9]+)枚以下の?場合$/u', $w, $m)) {
+        return count($r['zones'][$seat]['hand'] ?? []) <= triggerParseDigits($m[1]);
+    }
+    if (preg_match('/^自分のゴミ箱のカードが([０-９0-9]+)枚以上(ある)?場合$/u', $w, $m)) {
+        return count($r['zones'][$seat]['trash'] ?? []) >= triggerParseDigits($m[1]);
+    }
     return null;
 }
 
 // 回合开始/结束：为场上角色登记任意名「〜ターン開始/終了時」能力。
 function triggerOnTurnTiming(array &$r, string $seat, string $timing, array $phrases): int {
     $count = 0;
-    foreach (($r['zones'][$seat]['field'] ?? []) as $c) {
-        if (!is_array($c) || empty($c['f'])) continue;
-        $lay = sstr($c['layer'] ?? '');
-        if (!in_array($lay, ['char', 'area', 'item', 'other'], true)) $lay = cardLayer(sstr($c['c'] ?? ''));
-        if ($lay !== 'char') continue;
-        $count += triggerRegisterArbitrary($r, $timing, $seat, $c, $phrases, 'immediate');
+    // 横置区（zones.tapped）里的卡只是被卡效横放暂存，不是「已行动」；
+    // 上面的卡面能力仍然应该在回合开始/结束时诱发，所以与 field 一起扫。
+    foreach (['field', 'tapped'] as $zone) {
+        foreach (($r['zones'][$seat][$zone] ?? []) as $c) {
+            if (!is_array($c) || empty($c['f'])) continue;   // f=true = 正面；盖伏卡不诱发（不猜）
+            $lay = sstr($c['layer'] ?? '');
+            if (!in_array($lay, ['char', 'area', 'item', 'other'], true)) $lay = cardLayer(sstr($c['c'] ?? ''));
+            if ($lay !== 'char') continue;
+            $count += triggerRegisterArbitrary($r, $timing, $seat, $c, $phrases, 'immediate');
+        }
     }
     return $count;
 }
@@ -3413,6 +3486,37 @@ function chainCommitAtomicCost(array &$r, string $seat, array $op, int $seq): in
     }
     return $trashed;
 }
+// 一条宣言需要的属性代偿 = 卡面 cost + 能力条目里的非 [T] 符号。
+// 能力宣言没有 srcCard（传 ''），旧实现只看卡面 ⇒ 带 [日][日] 这类属性代偿的能力恒被当成免费。
+function chainNeedCost(string $srcCard, array $abilCost): array {
+    $need = ($srcCard !== '') ? cardCostInfo($srcCard) : null;
+    $out = ($need !== null && !empty($need['cost'])) ? array_values($need['cost']) : [];
+    foreach ($abilCost as $sym) {
+        $sym = (string)$sym;
+        if ($sym !== '' && $sym !== 'T') $out[] = $sym;
+    }
+    return $out;
+}
+// costIds 的属性多重集能否满足 needCost。返回 '' = 满足；非空 = 给玩家的拒绝原因。
+// ⚠️ 判据只有 costMatchError 一份：**不要求「张数 == 点数」**（规则允许余剰支付，一张双属性卡也能顶 2 点）。
+// 卡号查不到 → 与预检同口径放行（软辅助纪律），绝不把缺数据变成死键。
+function chainCostIdsError(array $r, string $seat, array $op, array $needCost): string {
+    if (!$needCost) return '';
+    $ids = $op['costIds'] ?? null;
+    if (!is_array($ids) || !$ids) return '没有提交费用卡';
+    $aList = []; $dataOk = true;
+    foreach ($ids as $one) {
+        $hc = chainInHand($r, $seat, (int)$one);
+        if ($hc === null) return '卡 ' . (int)$one . ' 不在自己的手牌，不能作为费用支付';
+        $ci = cardCostInfo(sstr($hc['c'] ?? ''));
+        if ($ci === null) { $dataOk = false; continue; }
+        $aList[] = $ci['a'];
+    }
+    return $dataOk ? costMatchError($needCost, $aList) : '';
+}
+function chainCostIdsSatisfy(array $r, string $seat, array $op, array $needCost): bool {
+    return chainCostIdsError($r, $seat, $op, $needCost) === '';
+}
 // 一次 declare/respond 的原子代偿校验。返回 '' = 通过。$srcCard = 宣言本体的卡号（能力宣言传 ''）。
 // $abilCost = 能力条目的 cost（含 'T' 时要求 tapIds）。返回值给玩家看，**不含规则行号**。
 function chainAtomicCostError(array $r, string $seat, array $op, string $srcCard, int $declId, array $abilCost = []): string {
@@ -3447,29 +3551,17 @@ function chainAtomicCostError(array $r, string $seat, array $op, string $srcCard
         return '这条能力的使用代偿要支付 [T]：请指定 1 个未行动的自己场上角色';
     if (!$needTap && count($tapIds) > 0 && $abilCost) return '这条能力不需要支付 [T]';
 
-    // 费用属性匹配（规则 1216-1276）：数量必须正好，属性按多重集包含。
-    $need = ($srcCard !== '') ? cardCostInfo($srcCard) : null;
-    $needCost = ($need !== null && !empty($need['cost'])) ? $need['cost'] : [];
+    // 费用属性匹配（规则 1216-1276）：只按属性多重集包含判定，允许余剰支付；
+    // 余剰不得挪给他条，所以只在**本条**内判定，绝不做跨 declare 的费用池化。
+    $needCost = chainNeedCost($srcCard, $abilCost);
     if ($needCost) {
         if (!$costIds) {
             // 没给费用卡：auto 模式必须当场付清（链条目入链时就得 paid=true）；
             // manual 模式保留旧两步路径（先 declare、再 payCost）—— 老客户端/老房间不受影响。
-            return roomIsAuto($r) ? '宣言这张卡必须同一次提交费用卡（' . count($needCost) . ' 张）' : '';
+            return roomIsAuto($r) ? '宣言这张能力或卡必须同一次提交费用卡（' . count($needCost) . ' 点属性代偿）' : '';
         }
-        if (count($costIds) !== count($needCost))
-            return '这张卡需要 ' . count($needCost) . ' 张费用卡，实际给了 ' . count($costIds) . ' 张';
-        $aList = []; $dataOk = true;
-        foreach ($costIds as $one) {
-            $hc = chainInHand($r, $seat, (int)$one);
-            if ($hc === null) return '卡 ' . (int)$one . ' 不在自己的手牌，不能作为费用支付';
-            $ci = cardCostInfo(sstr($hc['c'] ?? ''));
-            if ($ci === null) { $dataOk = false; continue; }   // 卡号不在库：数据缺失 → 放行（软辅助纪律）
-            $aList[] = $ci['a'];
-        }
-        if ($dataOk) {
-            $err = costMatchError($needCost, $aList);
-            if ($err !== '') return $err;
-        }
+        $err = chainCostIdsError($r, $seat, $op, $needCost);
+        if ($err !== '' && $err !== '没有提交费用卡') return $err;
     } elseif (count($costIds) > 0) {
         return '这张卡不需要费用卡';
     }
@@ -3692,7 +3784,9 @@ function chainPrecheck(array $r, string $seat, array $op): string {
             if ($ch === null) return '没有进行中的连锁，无法对应';
             if ($ch['window'] !== 'response') return '现在不是对应窗口';
             if ($ch['priority'] !== $seat) return '现在不是自己的对应时机（优先权在 P' . $ch['priority'] . '）';
-            if (chainOwnUnpaid($ch, $seat)) return '自己还有没付清费用的宣言，先支付费用再继续';
+            // 与 declare / pass 同口径：只有 auto 模式禁止「欠费继续」；
+            // manual 是纯手动桌面，旧两步路径（先 declare 再 payCost）仍允许对应。
+            if (roomIsAuto($r) && chainOwnUnpaid($ch, $seat)) return '自己还有没付清费用的宣言，先支付费用再继续';
             // 对应只能针对**对手**的宣言 —— 判据是**最近一条**（items 末尾），不是 items[0]：
             // 对应逆序结算（1092-1099）本身就允许 A→B→A 嵌套，拿第一条当判据的话，
             // 只要链主的宣言在开头，链主就永远对不上「对手的对应」（那条错误判据已被 Master 驳回）。
@@ -3807,6 +3901,19 @@ function applyOps(array &$r, string $seat, array $ops): array {
         // → 抽牌只有一条路径：玩家点按钮 → 前端发 {op:'warmup'}。
         // phaseNext 已在 end 阶段 / turnPass 非 TP 发起 → 都是被拒操作，必须**在压快照之前**分流
         // （理由同 rotate / wakeup / pay：多一帧空快照 = 玩家按 undo 画面不动）。
+        /* auto 模式的阶段守门（manual = 纯手动桌面，保持旧行为）：
+           连锁没结清、或战斗停在 defend/battle/damage/result，都允许强行换阶段/交棒 ——
+           那会让待对应的条目与新回合的状态同时并存，undo 一次只回滚其中一半。 */
+        if (($t === 'phaseNext' || $t === 'turnPass') && roomIsAuto($r)) {
+            if (!empty($r['chain'])) {
+                $secret['warn'][] = ['op' => $t, 'ids' => [], 'msg' => '连锁尚未结算完毕，不能推进或结束回合'];
+                continue;
+            }
+            if (battleOf($r) !== null) {
+                $secret['warn'][] = ['op' => $t, 'ids' => [], 'msg' => '战斗尚未结束，不能推进或结束回合'];
+                continue;
+            }
+        }
         if ($t === 'phaseNext') {
             $phN = sstr($r['turn']['phase'] ?? 'start');
             $tpN = sstr($r['turn']['tp'] ?? '1');
@@ -4603,11 +4710,18 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     $secret['warn'][] = ['op' => 'battleDamage', 'ids' => [],
                                          'msg' => $useShield ? '盾区没有卡，无法用盾代受' : '牌库已空，无法再承受伤害'];
                 }
-                $r['battle']['pendingDmg'] = $left;
-                if ($left <= 0) {
+                // 牌库与盾区**都**空时，剩下的点数已无任何合法处理方式；若继续停在 ph='damage'，
+                // 之后每次 battleDamage 都会重复被拒 → 战斗状态机永久卡死。
+                // 只判「牌库空」不够：还有盾时玩家可以改选「用盾代受」，不能替他提前收口。
+                $noShield = shieldCount($r, $seat) <= 0;
+                $noDeck = count($r['zones'][$seat]['deck'] ?? []) <= 0;
+                if ($left <= 0 || ($noShield && $noDeck)) {
+                    if ($left > 0) addLog($r, $seat, '牌库与盾区都已空，剩余 ' . $left . ' 点伤害无法继续处理，战斗按现状结束');
                     $r['battle'] = null;
                     addLog($r, $seat, '战斗伤害处理完毕，战斗结束');
                     triggerResolveAll($r, $seat, 'all');
+                } else {
+                    $r['battle']['pendingDmg'] = $left;
                 }
                 break;
             }
@@ -5452,18 +5566,15 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 // 费用由**卡库的 cost 数组**决定（docs/31 §2.4）：这里绝不读前端传的 paid ——
                 // 那等于让玩家自己声明「我这张免费」。
                 // 规则 1197：费用卡在**宣言处理时**进墓地 ⇒ 本请求带了 costIds 就当场扣（不再停在 decl 等结算）。
-                $costNeed = 0;
-                $needInfo = ($cardId !== '') ? cardCostInfo($cardId) : null;
-                if ($needInfo !== null && !empty($needInfo['cost'])) $costNeed = count($needInfo['cost']);
-                $needsCost = ($cardId !== '') ? (cardCostCount($cardId) > 0) : false;
-                $costPaid = 0;
-                if (array_key_exists('costIds', $op) || array_key_exists('tapIds', $op))
-                    $costPaid = chainCommitAtomicCost($r, $seat, $op, $seqNext);
+                $needCostD = chainNeedCost($cardId, []);
+                $needsCost = (bool)$needCostD;
+                // 付清判据 = 属性多重集被满足（余剰允许），不是「付了几张 == 需要几点」。
+                // ⚠️ 必须在扣牌**之前**算：扣完卡已进墓地，chainInHand 再也查不到。
                 $paidNow = !$needsCost;
-                if ($needsCost) {
-                    if (array_key_exists('costIds', $op)) $paidNow = ($costPaid === $costNeed);
-                    else $paidNow = false;                   // 旧两步路径：留给 payCost
-                }
+                if ($needsCost)
+                    $paidNow = array_key_exists('costIds', $op) && chainCostIdsSatisfy($r, $seat, $op, $needCostD);
+                if (array_key_exists('costIds', $op) || array_key_exists('tapIds', $op))
+                    chainCommitAtomicCost($r, $seat, $op, $seqNext);
                 $items[] = ['seq' => $seqNext, 'seat' => $seat,
                             'i' => $cards0 ? (int)$cards0[0]['i'] : 0,
                             'cards' => $cards0,
@@ -5592,17 +5703,13 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 // 与 declare 完全相同的一条路（同一条 dq、cards[] 恒为一张）
                 $cards0 = chainPullDecl($r, $seat, $got, $seqNext);
                 if (!$cards0) break;
-                $needInfoR = cardCostInfo($cardId);
-                $costNeedR = ($needInfoR !== null && !empty($needInfoR['cost'])) ? count($needInfoR['cost']) : 0;
-                $needsCost = cardCostCount($cardId) > 0;
-                $costPaidR = 0;
-                if (array_key_exists('costIds', $op) || array_key_exists('tapIds', $op))
-                    $costPaidR = chainCommitAtomicCost($r, $seat, $op, $seqNext);
+                $needCostR = chainNeedCost($cardId, []);
+                $needsCost = (bool)$needCostR;
                 $paidNowR = !$needsCost;
-                if ($needsCost) {
-                    if (array_key_exists('costIds', $op)) $paidNowR = ($costPaidR === $costNeedR);
-                    else $paidNowR = false;
-                }
+                if ($needsCost)
+                    $paidNowR = array_key_exists('costIds', $op) && chainCostIdsSatisfy($r, $seat, $op, $needCostR);
+                if (array_key_exists('costIds', $op) || array_key_exists('tapIds', $op))
+                    chainCommitAtomicCost($r, $seat, $op, $seqNext);
                 // 追加到**末尾**：seq 续接，结算逆序时它会**先**结算（规则 1092-1099：最后宣言的先结算）
                 $r['chain']['items'][] = ['seq' => $seqNext, 'seat' => $seat,
                                           'i' => (int)$cards0[0]['i'],

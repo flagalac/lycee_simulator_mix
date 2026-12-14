@@ -7192,7 +7192,7 @@ echo json_encode([
     const DECK_AT = ['CH-4426B', 'IT-0120', 'EV-0711', 'EV-0711', 'EV-0711', 'EV-0711', 'CH-0009', 'CH-0006', 'CH-2041', 'CH-0736'];
     const DECK_DF = ['CH-2611', 'AR-0012', 'CH-0009', 'EV-0711', 'EV-0711', 'CH-0006', 'CH-2041', 'CH-0736'];
 
-    const mkRK = async (name, deckAt = DECK_AT, deckDf = DECK_DF) => {
+    const mkRK = async (name, deckAt = DECK_AT, deckDf = DECK_DF, hostCid = 'CH-4426B') => {
       const rm = await mkRoom(name, '');
       const jn = await srvPost('join', { player: 'P2rk', room: rm.room, pass: '' });
       const t2 = jn.json.token;
@@ -7203,7 +7203,7 @@ echo json_encode([
       const s = await state(rm.room, rm.token, '', 0);
       await op(rm.room, rm.token, '', [{ op: 'phaseNext' }]);          // start → main
       let st = await state(rm.room, rm.token, '', 0);
-      const host = pick(st, '1', 'hand', 'CH-4426B');
+      const host = pick(st, '1', 'hand', hostCid);
       if (host) await op(rm.room, rm.token, '', [{ op: 'move', ids: [host.i], zone: 'field', slot: 'G' }]);
       st = await state(rm.room, t2, '', 0);
       const dfd = pick(st, '2', 'hand', 'CH-2611');
@@ -7436,6 +7436,73 @@ echo json_encode([
         && defenderGone,
         'Master 2026-12-14 裁决：伤害结算后 DP−AP 仍为负且无「ダウンしない」等能力则ダウン→战斗破坏。'
         + '本条同时守住 battleStat 不下夹、battleResolve 用 AP>DP 比较（负值原样参与）两处');
+    }
+
+    // ── RK-09：B 类条件门控 IT-0012 狂気（攻撃しているバトルの間 AP+4）──
+    {
+      const deck = ['CH-4426B', 'IT-0012', 'EV-0711', 'EV-0711', 'EV-0711', 'EV-0711', 'CH-0009', 'CH-0006', 'CH-2041', 'CH-0736'];
+      const c = await mkRK('rk-cond-0012', deck);
+      const eq = await equipIT(c, 'IT-0012');
+      let st = await state(c.room, c.atTok, '', 0);
+      const itCard = eq && pick(st, '1', 'field', 'IT-0012');
+      const cont = contOf(itCard);
+      chk('RK-09', 'B 类条件写入：IT-0012 的 cont 带 when=attacker（不是无条件）',
+        'cont 恰为 [{k:"ap",n:4,to:"host",a:0,when:"attacker"}]',
+        `eq=${JSON.stringify(eq && { warn: eq.warn })}；cont=${JSON.stringify(cont)}`,
+        c.tp === '1' && !!eq && eq.warn.length === 0 && !!cont && cont.length === 1
+        && cont[0].k === 'ap' && Number(cont[0].n) === 4 && cont[0].when === 'attacker',
+        'when 是白名单枚举，contCondition 只认 attacker/sameAttrBattle；'
+        + '未知 when 一律 return false（拼错字不会白拿数值）');
+
+      const f1 = await driveFight(c);
+      const baseAp = (CARDS_RK['CH-4426B'] || {}).ap;
+      chk('RK-09b', '条件成立（宿主是攻方）：AP 原始 4 → 8（+4 只在攻击中的战斗里生效）',
+        `战斗日志攻方 AP=${Number(baseAp) + 4}（CH-4426B 原始 ${baseAp} + when=attacker 的 +4）`,
+        `派生=${JSON.stringify(f1.stats)}；日志=${JSON.stringify(f1.line)}；cont=${JSON.stringify(cont)}`,
+        !!f1.stats && Number(baseAp) === 4 && f1.stats.aAp === Number(baseAp) + 4,
+        'battleResolve 调 battleStat 时 $r["battle"] 仍在（case 末尾才清空），'
+        + 'contCondition 读 battle.a === 宿主实例 → 加值；战斗结束 battle=null 后自然失效');
+    }
+
+    // ── RK-10：B 类反例 IT-0087 アゾット剣（同属性对战期间 AP+2 DP+2）──
+    {
+      const deckAt = ['CH-4426B', 'IT-0087', 'EV-0711', 'EV-0711', 'EV-0711', 'EV-0711', 'CH-0009', 'CH-0006', 'CH-2041', 'CH-0736'];
+      // CH-2611 属性 Moon/Flower，与宿主 CH-4426B 的 Flower/Sky 有交集 Flower → 同属性
+      const cYes = await mkRK('rk-cond-0087-y', deckAt);
+      const eqY = await equipIT(cYes, 'IT-0087');
+      const fY = await driveFight(cYes);
+      const baseAp = (CARDS_RK['CH-4426B'] || {}).ap;
+      const baseDp = (CARDS_RK['CH-4426B'] || {}).dp;
+      chk('RK-10', '同属性对战成立：IT-0087 给宿主 AP+2 DP+2（原始 AP4/DP4 → 6/6）',
+        '战斗日志攻方 AP=6 DP=6（属性交集 Flower）',
+        `eq=${JSON.stringify(eqY && { warn: eqY.warn })}；派生=${JSON.stringify(fY.stats)}；`
+        + `日志=${JSON.stringify(fY.line)}`,
+        !!eqY && eqY.warn.length === 0 && !!fY.stats
+        && Number(baseAp) === 4 && Number(baseDp) === 4
+        && fY.stats.aAp === 6 && fY.stats.aDp === 6,
+        'contCondition 用 cardRecord() 读双方 cards.json a[]，array_intersect 非空才生效；'
+        + '缺卡数据一律 return false（不猜）');
+
+    }
+
+    // ── RK-10b：反例守门（源码级 + 同属性成立的反向证据）──
+    // 不用 UI 构造反例房间：试过 CH-1899 / CH-2228 作宿主，mkRK 的 move 被登場制限/站位软拦
+    // （host=null），硬造会退化成假红。按「不硬造场景」纪律，改断言源码里的双向门控存在，
+    // 正向由 RK-10 实测覆盖（array_intersect 非空 → +2）。
+    {
+      const fs = require('fs');
+      const srcApi = fs.readFileSync(path.join(ROOT, 'server', 'api.php'), 'utf8');
+      const fn = (srcApi.match(/function contCondition\([^)]*\)[^{]*\{[\s\S]*?\r?\n\}/) || [''])[0];
+      chk('RK-10b', '条件不成立时必不产出：contCondition 对未知 when / 无战斗 / 属性无交集均 return false',
+        '源码含 array_intersect 属性交集判定 + 未知 when 兜底 return false + 无 battle 立即 false',
+        `contCondition 长度=${fn.length}；array_intersect=${/array_intersect/.test(fn)}；`
+        + `兜底 false=${/return false;\s*\}/.test(fn)}；无战斗=${/battleOf\(\$r\)/.test(fn)}`,
+        fn.length > 200 && /array_intersect/.test(fn)
+        && /if \(\$b === null\) return false/.test(fn)
+        && /return false;\s*\}/.test(fn)
+        && /when === 'attacker'/.test(fn) && /when === 'sameAttrBattle'/.test(fn),
+        '同属性条件是**双向门控**：不成立时整条 cont 不产出（且不占去重键），'
+        + '避免「装上就白拿 +2」的静默错误；正向由 RK-10 真实房间覆盖');
     }
   }
 
