@@ -93,7 +93,7 @@ node tools/docs_claims_check.js # 26 条（卡池数字 + 契约结构），纯�
                                 #   决策的根据就失效，而文档不会自己变红 —— 所以要锁进代码。已挂进 collab verify
                                 #   另有 12 条**契约结构**检查（docs/28 的 chain.window 取值 / 条目 card+cards 并存 /
                                 #   单张宣言（多张同批已废止）是否还在），专门防「文档字段名与实现漂移」这类会写出死分支的错
-node tools/ast_check.js         # 491 条，纯 Node + php CLI，零服务器（AST v1 定档与守门断言，docs/29；含 AST v2 结构切分/trigger/数量句式；**已进 collab verify**）
+node tools/ast_check.js         # 496 条，纯 Node + php CLI，零服务器（AST v1 定档与守门断言，docs/29；含 AST v2 结构切分/trigger/数量句式 + continuous 桶守门 + 分类器「自我使用限制句」守门；**已进 collab verify**）
 ```
 
 - 语法基线：`node --check` 全 **24** 个 js

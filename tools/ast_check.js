@@ -370,6 +370,50 @@ if (c0292 && c0292.ast) {
 }
 
 
+// ── 6-e. 分类器「自我使用限制句」守门（docs/40 P7l）──────────────────────
+// 「バトル中に使用できない」「相手の宣言に対応して使用できない」禁止的是**这个能力自身的
+// 使用时机** → 说明它本来就有「宣言使用」→ 起动型(activation)。
+// P7l 之前这类卡被后续「〜したとき」次级从句抢走 → 误判 trigger（8 条），
+// 或动作动词不在 ONE_SHOT_VERBS 里 → 误落 continuous（12 条）。两族共 20 条。
+// ⚠️ 按卡名限制他人的句子（「自分の「話題の美人広報」は使用できない」）不是自身类型 → 必须排除。
+// 这里用**真实卡文**现场跑分类器，而不是断言源码字符串 —— 正则改了没删函数也能被抓到。
+{
+  const srcAnno = require('fs').readFileSync(path.join(__dirname, 'annotate_effects.js'), 'utf8');
+  ok('annotate_effects.js 必须保留 hasSelfUseRestriction（自我使用限制句判据）',
+    /function\s+hasSelfUseRestriction\s*\(/.test(srcAnno), false);
+  ok('decideBucket 必须调用 hasSelfUseRestriction（否则判据成为死代码）',
+    /hasSelfUseRestriction\(sigText\)/.test(srcAnno), false);
+  ok('hasSelfUseRestriction 必须排除按卡名限制他人的句子（」は使用できない）',
+    /」は使用できない/.test(srcAnno), false);
+
+  let anno = null;
+  try { anno = require(path.join(__dirname, 'annotate_effects.js')); } catch (e) { anno = null; }
+  let pool = [];
+  try { pool = anno ? anno.extractAbilitiesFromPhp() : []; } catch (e) { pool = []; }
+  if (!pool.length) die('读不到 server/abilities.php 的能力池，无法断言分类器桶');
+
+  const kindOf = (cid, idx) => {
+    const item = pool.find(x => x.cid === cid && x.ability_index === idx);
+    if (!item) return 'MISSING';
+    const recs = anno.classifyAbilityRecords(item, item.cid);
+    return recs.map(r => r.runtime_kind).join('+');
+  };
+  // ① 自我使用限制句族 → 必须全部 activation
+  const USE_RESTRICTED = [
+    ['CH-1914', 1], ['CH-2496', 1], ['CH-2491', 0], ['CH-2384', 1],
+    ['CH-2384A', 1], ['CH-5525', 2], ['CH-1106', 0], ['CH-4748', 2],
+    ['CH-0934', 0], ['CH-1622', 1], ['CH-4299', 1], ['CH-4843', 0]
+  ];
+  eq('自我使用限制句族必须判 activation（不得被次级从句抢成 trigger，也不得兜底成 continuous）',
+    USE_RESTRICTED.map(([c, i]) => `${c}#${i}=${kindOf(c, i)}`),
+    USE_RESTRICTED.map(([c, i]) => `${c}#${i}=activation`));
+  // ② 反例：按卡名限制他人 → 不得被判成自身起动型（保持 continuous 的授予型效果）
+  const NAMED_RESTRICTED = [['CH-5006', 2], ['CH-5006B', 2], ['CH-5006K', 2]];
+  eq('按卡名限制他人的句子不得把授予型效果翻成 activation（CH-5006 系）',
+    NAMED_RESTRICTED.map(([c, i]) => `${c}#${i}=${kindOf(c, i)}`),
+    NAMED_RESTRICTED.map(([c, i]) => `${c}#${i}=continuous`));
+}
+
 // ── 7. CLI 其它模式必须与 selftest 一致（否则「接口」和「自测」是两套东西） ──
 const tplClause1 = res.cases.find(c => c.id === 'rule_clause_1');
 if (tplClause1) {

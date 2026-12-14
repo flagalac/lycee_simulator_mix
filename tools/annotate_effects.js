@@ -363,6 +363,21 @@ function hasUseSignal(rawText) {
 function hasUsePossible(rawText) {
   return /使用可能/.test(String(rawText || ''));
 }
+/** 自我使用限制句：「バトル中に使用できない」「相手の宣言に対応して使用できない」
+ *  —— 禁止的是**这个能力自身**的使用时机，说明该能力本来就有「宣言使用」这件事 → 起动型。
+ *  ⚠️ 必须排除**按卡名限制别人**的句子：「ターン終了時まで自分の「話題の美人広報」は使用できない」
+ *     是被授予效果的内容，不是自身类型（CH-5006 / CH-5006B / CH-5006K）。
+ *  ⚠️ 与 hasUseSignal 相反：那里「使用できない」是否定（不是使用宣言），这里它反而是
+ *     起动型的**正面证据** —— 两者不矛盾，一个是「有没有宣言动作」，一个是「有没有使用这件事」。 */
+function hasSelfUseRestriction(rawText) {
+  const t = stripGrantedBrackets(String(rawText || '')).replace(/[｜|]/g, '\n');
+  for (const s of t.split(/[。\n]/)) {
+    if (!/使用できない/.test(s)) continue;
+    if (/」は使用できない/.test(s)) continue;      // 按卡名限制他人 → 效果内容
+    return true;
+  }
+  return false;
+}
 /** 时机/誘発信号：条件满足时触发 → trigger（首行级）
  *  只看首行 → 避免「效果句的次级从句」里的「とき」把起动型误判成誘発型。 */
 function hasTimingSignal(rawText) {
@@ -629,6 +644,20 @@ function decideBucket(a, t, cardType) {
     } else if (hay.includes('サプライズ')) {
       runtimeKind = 'activation';
       processVal = era === 'old' ? 'instant' : 'n/a';
+    } else if (hasSelfUseRestriction(sigText)) {
+      /* ①-b 自我使用限制句 → activation（起动型）
+         「バトル中に使用できない」「相手の宣言に対応して使用できない」禁止的是自身的使用时机，
+         说明该能力本来就要宣言使用 → 起动型。这类卡的后续「〜したとき」多是**刚做完的一次性
+         动作的次级从句**（「行動済み状態にする。行動済み状態にしたとき、…」），不是主时机。
+         P7l 实测（2026-12-14）：正则③改成 `/使用できる/` 后仍有 8 条落 trigger
+         （CH-1914#1 / CH-2496#1 / CH-2491#0 / CH-2384#1 / CH-2384A#1 / CH-5525#2 /
+          CH-1106#0 / CH-4748#2）—— 它们根本没走正则③，而是被**全文级时机分支**吃掉。
+         另修 12 条同类：动作动词不在 ONE_SHOT_VERBS 里（与える/入れ替える/変更する/
+         登場する/ＤＰ－１する）→ 原本落 continuous（CH-0934#0 / CH-1622#1 / CH-4299#1 等）。
+         ⚠️ 必须排在全文级时机分支之前：否则次级从句的「とき」会抢走主判定。
+         ⚠️ 必须排除按卡名限制他人的句子 → 见 hasSelfUseRestriction 注释（3 条 CH-5006 系）。 */
+      runtimeKind = 'activation';
+      processVal = era === 'old' ? 'instant' : 'n/a';
     } else if (hasTimingSignal(sigText)) {
       /* ① 首句明写时机（「〜とき」「〜時、」）→ trigger
          ⚠️ 必须排在「使用」之前：首句的「とき」才是主效果时机，
@@ -636,12 +665,17 @@ function decideBucket(a, t, cardType) {
       runtimeKind = 'trigger';
       processVal = era === 'old' ? 'instant' : 'n/a';
     } else if (!hasExplicitUseDecl(sigText) && !hasUsePossible(sigText)
-               && /使用でき/.test(sigText) && hasTimingSignalAnywhere(sigText)) {
+               && /使用できる/.test(sigText) && hasTimingSignalAnywhere(sigText)) {
       /* P7i 规则③：没有明确「使用する」宣言、也没有「（…使用可能）」次数标记，
          只有「〜使用できる」（许可）且全文有 〜とき → 主时机是「〜とき」→ trigger
          （CH-2229「サポートは…使用できる。…宣言したとき…」）。
          ⚠️ 必须排除「使用可能」：那是起动型的标准尾巴，其后的「破棄したとき…」只是
          起动效果的次级从句（实测 368 条 activation 被此分支误翻，CH-0414/CH-3881 等）。
+         ⚠️ 必须用 `/使用できる/` 而**不是** `/使用でき/`：后者会吃掉否定形「使用できない」
+         （340 条里绝大多数是禁止条件「バトル中に使用できない」），把起动型能力误判成 trigger。
+         实测（2026-12-14）8 条误判：CH-1914#1 / CH-2496#1 / CH-2491#0 / CH-2384#1 / CH-2384A#1 /
+         CH-5525#2 / CH-1106#0 / CH-4748#2 —— 它们的「使用できない」是禁止而非许可，应为 activation。
+         卡池「使用でき」只有两种形态：`使用できない`(340) / `使用できる。`(32)，无省略形，故 `/使用できる/` 完备。
          ⚠️ 必须排在 hasUseSignal 之前，否则「使用できる」会被当成起动宣言。 */
       runtimeKind = 'trigger';
       processVal = era === 'old' ? 'instant' : 'n/a';
