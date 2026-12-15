@@ -7504,6 +7504,115 @@ echo json_encode([
         '同属性条件是**双向门控**：不成立时整条 cont 不产出（且不占去重键），'
         + '避免「装上就白拿 +2」的静默错误；正向由 RK-10 真实房间覆盖');
     }
+
+    // ── RK-11~15：D 类群体 selector + SP 通道（PHP CLI 直测 api.php 纯函数，不硬造 UI 房间）──
+    // selector 是多目标/跨座位纯派生逻辑；真房间构造多角色会撞登場制限/站位软拦（RK-10b 的教训），
+    // 故沿用 TR-05 的 apiPrefix 范式直接调 recomputeContinuous / supportApply，断言确定数值。
+    {
+      const apiPath = path.join(ROOT, 'server', 'api.php');
+      const apiPrefix = fs.readFileSync(apiPath, 'utf8')
+        .split('/* ---------- actions ---------- */')[0]
+        .replace(/__DIR__/g, JSON.stringify(path.dirname(apiPath)));
+      const phpCode = apiPrefix + `
+$r=['zones'=>['1'=>['field'=>[
+  ['i'=>1,'c'=>'CH-1899','f'=>1,'r'=>0,'slot'=>'G','layer'=>'char'],
+  ['i'=>2,'c'=>'CH-1400','f'=>1,'r'=>0,'slot'=>'H','layer'=>'char'],
+  ['i'=>3,'c'=>'IT-0032','f'=>1,'r'=>0,'slot'=>'G','layer'=>'item','host'=>1,'cont'=>continuousDecl('IT-0032')]
+]],'2'=>['field'=>[['i'=>4,'c'=>'CH-1899','f'=>1,'r'=>0,'slot'=>'I','layer'=>'char']]]]];
+$dOut = recomputeContinuous($r);   // IT-0032：己方 Sun(1899)+1，己方 Moon(1400) 与敌方 Sun 都不吃
+
+$r2=['zones'=>['1'=>['field'=>[
+  ['i'=>1,'c'=>'CH-1899','f'=>1,'r'=>0,'slot'=>'G','layer'=>'char'],
+  ['i'=>2,'c'=>'CH-1400','f'=>1,'r'=>0,'slot'=>'H','layer'=>'char'],
+  ['i'=>3,'c'=>'CH-5065','f'=>1,'r'=>0,'slot'=>'J','layer'=>'char'],
+  ['i'=>4,'c'=>'IT-0038','f'=>1,'r'=>0,'slot'=>'G','layer'=>'item','host'=>1,'cont'=>continuousDecl('IT-0038')]
+]],'2'=>['field'=>[
+  ['i'=>5,'c'=>'CH-1899','f'=>1,'r'=>0,'slot'=>'I','layer'=>'char'],
+  ['i'=>6,'c'=>'CH-1400','f'=>1,'r'=>0,'slot'=>'L','layer'=>'char']
+]]]];
+$dOut2 = recomputeContinuous($r2);  // IT-0038：宿主G + 己方H/J + 敌方I 都 SP+1；敌方L（非邻接）不吃
+$nbG = fieldNeighbors('1','G');
+
+$r3=['zones'=>['1'=>['field'=>[
+  ['i'=>1,'c'=>'CH-1899','f'=>1,'r'=>0,'slot'=>'G','layer'=>'char'],
+  ['i'=>2,'c'=>'CH-1400','f'=>1,'r'=>0,'slot'=>'H','layer'=>'char'],
+  ['i'=>3,'c'=>'IT-0289','f'=>1,'r'=>0,'slot'=>'G','layer'=>'item','host'=>1,'cont'=>continuousDecl('IT-0289')]
+]],'2'=>['field'=>[['i'=>4,'c'=>'CH-1899','f'=>1,'r'=>0,'slot'=>'I','layer'=>'char']]]]];
+$dOut3 = recomputeContinuous($r3);  // IT-0289：己方全场 AP+1 DP+1，敌方不吃
+
+// 部分离场一致性：IT-0038 的邻接目标 i=2(H) 移走 → 不再产出；其余仍在
+unset($r2['zones']['1']['field'][1]);
+$dOut2b = recomputeContinuous($r2);
+
+// SP 通道：主要素 CH-0170 原值 SP=2 + cont sp+2 → supportApply 应读到 4（旧 cardStat 只读到 2）
+$r4=['turn'=>['tp'=>'1'],'battle'=>['a'=>2,'d'=>4,'seat'=>'1','ph'=>'main','sp'=>[]],'zones'=>[
+ '1'=>['field'=>[
+   ['i'=>1,'c'=>'CH-0170','f'=>1,'r'=>0,'slot'=>'H','layer'=>'char','cont'=>[['k'=>'sp','n'=>2,'to'=>'self','a'=>0]]],
+   ['i'=>2,'c'=>'CH-1899','f'=>1,'r'=>0,'slot'=>'G','layer'=>'char'],
+   ['i'=>3,'c'=>'CH-1400','f'=>1,'r'=>0,'slot'=>'K','layer'=>'char']
+ ]],
+ '2'=>['field'=>[['i'=>4,'c'=>'CH-1899','f'=>1,'r'=>0,'slot'=>'I','layer'=>'char']]]]];
+$logs4=[]; $res4=supportApply($r4,'1',1,3,function($m)use(&$logs4){$logs4[]=$m;});
+$main0=$r4['zones']['1']['field'][0];
+$spBase=cardStat('CH-0170','sp'); $spBattle=battleStat($r4,'1',1,$main0,'sp');
+
+// 非法 selector spec：未知 side → 整条不产出（不猜）
+$r5=['zones'=>['1'=>['field'=>[
+  ['i'=>1,'c'=>'CH-1899','f'=>1,'r'=>0,'slot'=>'G','layer'=>'char'],
+  ['i'=>2,'c'=>'IT-0032','f'=>1,'r'=>0,'slot'=>'G','layer'=>'item','host'=>1,
+   'cont'=>[['k'=>'ap','n'=>9,'to'=>['side'=>'bogus','geo'=>'any'],'a'=>0]]]
+]],'2'=>['field'=>[]]]];
+$dOut5 = recomputeContinuous($r5);
+echo json_encode([
+ 'dOut'=>$dOut,'dOut2'=>$dOut2,'nbG'=>$nbG,'dOut3'=>$dOut3,'dOut2b'=>$dOut2b,
+ 'spBase'=>$spBase,'spBattle'=>$spBattle,'supportRes'=>$res4,'battleSp'=>$r4['battle']['sp'],
+ 'dOut5'=>$dOut5
+],JSON_UNESCAPED_UNICODE);
+`;
+      const cli = spawnSync('php', [], { input: phpCode, encoding: 'utf8' });
+      let j = null; try { j = JSON.parse(cli.stdout || '{}'); } catch (e) { }
+
+      chk('RK-11', 'IT-0032 群体 selector：己方全场 [日] 属性 AP+1，非 Sun / 敌方不吃',
+        '己方 CH-1899(Sun) AP=1；己方 CH-1400(Moon) 与敌方 CH-1899(Sun) 均无 ap 增量',
+        `dOut=${JSON.stringify(j && j.dOut)}`,
+        cli.status === 0 && !!j && JSON.stringify(j.dOut) === JSON.stringify({ 1: { 1: { ap: 1 } } }),
+        'side=own + where.attr 双重过滤；敌方 Sun 也在场是 side=own 的反向证据');
+
+      chk('RK-12', 'IT-0038 跨座位邻接：宿主 + 己方邻格 + 敌方邻格 SP+1，非邻格不吃',
+        '己方 i=1(G宿主 self)/2(H)/3(J) 与敌方 i=5(I) 各 sp=1；敌方 i=6(L 非邻接) 无增量',
+        `nbG=${JSON.stringify(j && j.nbG)}；dOut2=${JSON.stringify(j && j.dOut2)}`,
+        cli.status === 0 && !!j
+        && JSON.stringify(j.nbG) === JSON.stringify([{ seat: '2', slot: 'I' }, { seat: '1', slot: 'J' }, { seat: '1', slot: 'H' }])
+        && JSON.stringify(j.dOut2) === JSON.stringify({ 1: { 1: { sp: 1 }, 2: { sp: 1 }, 3: { sp: 1 } }, 2: { 5: { sp: 1 } } }),
+        '卡文「隣接したキャラ全て」无「味方」限定 → 含敌方；几何与 web/engine/geom.js 同源（me=1 固定系）');
+
+      chk('RK-13', 'IT-0289 己方全场 AP+1 DP+1（第一句 support 改写不属 continuous，不自动）',
+        '己方 i=1/i=2 各 ap=1 dp=1；敌方 i=4 无增量',
+        `dOut3=${JSON.stringify(j && j.dOut3)}`,
+        cli.status === 0 && !!j
+        && JSON.stringify(j.dOut3) === JSON.stringify({ 1: { 1: { ap: 1, dp: 1 }, 2: { ap: 1, dp: 1 } } }),
+        'selector 天然多目标；support 目标集改写超出派生语义，按不猜纪律提示原文不执行');
+
+      chk('RK-14', 'selector 部分离场一致性：邻格角色移走即不再产出，其余目标不受影响',
+        '移除己方 H 的 i=2 后：dOut2b 只剩 i=1/i=3(己方) + i=5(敌方)，i=2 消失',
+        `dOut2b=${JSON.stringify(j && j.dOut2b)}`,
+        cli.status === 0 && !!j
+        && JSON.stringify(j.dOut2b) === JSON.stringify({ 1: { 1: { sp: 1 }, 3: { sp: 1 } }, 2: { 5: { sp: 1 } } }),
+        '纯派生每回合从当前场面重算：集合成员离场自动消失，不需要事件队列 / once 标记');
+
+      chk('RK-15', 'SP 死通道已修：supportApply 读主要素「当前 SP」（含 cont 派生），不再只读卡面原值',
+        '主要素 CH-0170 原值 SP=2 + cont sp+2 → battleStat=4；supportApply 成功，battle.sp 写入 AP+4（旧代码只会是 2）',
+        `spBase=${j && j.spBase}；spBattle=${j && j.spBattle}；supportRes=${JSON.stringify(j && j.supportRes)}；battleSp=${JSON.stringify(j && j.battleSp)}`,
+        cli.status === 0 && !!j && j.spBase === 2 && j.spBattle === 4
+        && j.supportRes === '' && JSON.stringify(j.battleSp) === JSON.stringify([{ i: 3, seat: '1', k: 'ap', n: 4 }]),
+        '过往所有 SP+ 增量进了 battleStat 却进不了支援数值（死通道）；本条把「读当前值」钉成回归闸门');
+
+      chk('RK-16', 'selector 未知字段整条不产出（不猜）：非法 side 不给出任何派生值',
+        'side=bogus 的 cont 条目 n=9 → recomputeContinuous 返回空表',
+        `dOut5=${JSON.stringify(j && j.dOut5)}`,
+        cli.status === 0 && !!j && Array.isArray(j.dOut5) && j.dOut5.length === 0,
+        'contSelectTargets 对未知 side/geo/where 键返回 null → 整条跳过，绝不猜一个目标出来（PHP json_encode 空数组为 []）');
+    }
   }
 
   /* ---------- 汇总 ---------- */

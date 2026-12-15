@@ -466,7 +466,8 @@ function hideCard(array $card, bool $mine, bool $revealed = false, string $zone 
     //    数值走 cards.json 按 c 回查；但只要有一天有人把数值缓存进卡实例（战斗系统很可能这么做），
     //    这里不写就会把盖伏角色的攻防与 DMG 白送给对手 —— 而卡号已经被置 null 了，玩家根本不知道自己漏了。
     //    这是「防将来」的一行，不是当前有 bug。
-    unset($o['m'], $o['stack'], $o['ap'], $o['dp'], $o['sp'], $o['dmg']);
+    unset($o['m'], $o['stack'], $o['ap'], $o['dp'], $o['sp'], $o['dmg'], $o['cont']);
+    // cont 声明含 host / slot / selector 目标模式：盖伏时一并剥掉，避免泄露宿主格位与能力结构。
     return $o;
 }
 /* ---------- 卡数值读取约定 ----------
@@ -895,7 +896,11 @@ function supportApply(array &$r, string $seat, int $mainI, int $targetI, callabl
     if ($tgt === null) return 'サポート 的对象必须场上的角色';
 
     // ① 费用：主要素转已行动
-    $mainSp = cardStat(sstr($main['c'] ?? ''), 'sp');
+    // ⚠️ 支援数值取**主要素当前 SP**（含 continuous 派生 + md），不是卡面原值：
+    //    过去用 cardStat() 只读原值 → 所有 SP+ 常时修正进了 battleStat 却进不了支援数值（死通道）。
+    //    battleStat() 的 battle.sp 部分此刻通常为空（主要素自己是发动者、不是被支援对象），
+    //    即便同场已被别人支援过，按规则「主要素的 SP」也应取修正后当前值，故不额外排除。
+    $mainSp = battleStat($r, $seat, $mainI, $main, 'sp');
     if ($mainSp === null) return '主要素的 SP 数据缺失，无法计算サポート 数值';
     $r['zones'][$seat]['field'][$mk]['r'] = 1;
 
@@ -985,6 +990,22 @@ function continuousDecl(string $cid): array {
             ['k' => 'ap', 'n' => 2, 'to' => 'host', 'a' => 0, 'when' => 'sameAttrBattle'],
             ['k' => 'dp', 'n' => 2, 'to' => 'host', 'a' => 0, 'when' => 'sameAttrBattle'],
         ],
+
+        /* ── D 类：群体/目标 selector（Master 2026-12-15 裁决「先修 D」）──
+           to 为数组时走 contSelectTargets()：可多目标、可跨座位。三张都是「常時」无时点，
+           纯派生重算天然满足「后来登场者也吃到 / 离场即消失」，不写一次性 op。
+           ⚠️ IT-0289 第一句「サポート対象を味方全てにする」是改写 support 目标集，
+              超出 continuous 语义 → 提示原文不执行；这里只收第二句静态数值。 */
+        // IT-0032 ポテト：「[日]属性の味方キャラ全てにＡＰ＋１する」
+        'IT-0032' => [['k' => 'ap', 'n' => 1, 'to' => ['side' => 'own', 'geo' => 'any', 'where' => ['attr' => 'Sun']], 'a' => 0]],
+        // IT-0289 スーパー幼なじみ：「味方キャラ全てにＡＰ＋１・ＤＰ＋１する」（第一句 support 改写不执行）
+        'IT-0289' => [
+            ['k' => 'ap', 'n' => 1, 'to' => ['side' => 'own', 'geo' => 'any'], 'a' => 0],
+            ['k' => 'dp', 'n' => 1, 'to' => ['side' => 'own', 'geo' => 'any'], 'a' => 1],
+        ],
+        // IT-0038 カネシタ温泉：「このキャラと、このキャラに隣接したキャラ全てにＳＰ＋１する」
+        //   ⚠️ 卡文没有「味方」限定 → 含敌方邻接格（FAQ 6232 / geom.js 跨座位镜像）；self=true 含宿主自己。
+        'IT-0038' => [['k' => 'sp', 'n' => 1, 'to' => ['side' => 'both', 'geo' => 'adjacent', 'self' => true], 'a' => 0]],
     ];
     return $map[$cid] ?? [];
 }
@@ -1045,6 +1066,93 @@ function contCondition(string $when, array $r, string $seat, int $target, int $s
     return false;
 }
 
+/**
+ * 全场邻接格位（含跨座位）——规则 684-687「前後左右１マス」曼哈顿距离 1，不含对角。
+ * 与 web/engine/geom.js 的 scrOf/neighbors/fromRR 同源（docs/19 §2.2）：固定 me='1' 的
+ * 物理坐标 (x,y)，四方向各走一格再反查回 (座位,格位)。server 之前只有 supportAdjacentSlots
+ * 的**同座位** 6 格表，无法表达「敌我相邻」（FAQ 6232 / IT-0038「隣接したキャラ全て」）。
+ * 返回 [['seat'=>'1'|'2','slot'=>'G'..'L'], ...]；非法输入返回空数组，绝不猜。
+ */
+function fieldNeighbors(string $seat, string $slot): array {
+    static $pos = ['G' => [0, 0], 'H' => [1, 0], 'I' => [2, 0], 'J' => [0, 1], 'K' => [1, 1], 'L' => [2, 1]];
+    if (!isset($pos[$slot]) || !in_array($seat, ['1', '2'], true)) return [];
+    [$col, $row] = $pos[$slot];
+    // 固定 me='1' 的物理坐标：seat1 → x=col,y=2+row；seat2 → x=2-col,y=1-row
+    $x = ($seat === '1') ? $col : (2 - $col);
+    $y = ($seat === '1') ? (2 + $row) : (1 - $row);
+    $out = [];
+    foreach ([[$y - 1, $x], [$y + 1, $x], [$y, $x - 1], [$y, $x + 1]] as [$ny, $nx]) {
+        if ($ny < 0 || $ny > 3 || $nx < 0 || $nx > 2) continue;
+        $mine  = ($ny >= 2);                       // y>=2 = 座位1 半场
+        $tSeat = $mine ? '1' : '2';
+        $tRow  = $mine ? ($ny - 2) : (1 - $ny);    // 对方要翻回它自己的 row
+        $tCol  = $mine ? $nx : (2 - $nx);          // 对方要翻回它自己的 col
+        foreach ($pos as $s => [$c, $r]) {
+            if ($c === $tCol && $r === $tRow) { $out[] = ['seat' => $tSeat, 'slot' => $s]; break; }
+        }
+    }
+    return $out;
+}
+
+/**
+ * 群体 continuous 的目标选择器：把 cont 条目的 to（数组）求值成 [[座位, 实例id], ...]。
+ * 严格白名单——未知 side/geo/where 字段一律返回 null（整条不产出 = 不猜）。
+ * 只数「场上正面角色实例 + 卡属性/orig 等静态字段」，不读 battleStat 派生值（防自引用/不动点）。
+ * @return array<int,array{0:string,1:int}>|null
+ */
+function contSelectTargets(array $spec, array $r, string $srcSeat, array $src): ?array {
+    $side = sstr($spec['side'] ?? '');
+    if (!in_array($side, ['own', 'both'], true)) return null;
+    $geo = sstr($spec['geo'] ?? '');
+    if (!in_array($geo, ['any', 'adjacent'], true)) return null;
+    $where = $spec['where'] ?? [];
+    if ($where !== [] && !is_array($where)) return null;
+    foreach (array_keys(is_array($where) ? $where : []) as $wk) {
+        if (!in_array($wk, ['attr', 'origContains', 'r'], true)) return null;   // 未知过滤键不猜
+    }
+    $limit = $spec['n'] ?? null;
+    if ($limit !== null && (!is_numeric($limit) || (int)$limit < 0)) return null;
+
+    // 邻接中心：来源实例的 slot（IT 落场时 slot = 宿主 slot，见 placeCard）。
+    $nb = [];
+    if ($geo === 'adjacent') {
+        $center = sstr($src['slot'] ?? '');
+        if ($center === '') return null;
+        foreach (fieldNeighbors($srcSeat, $center) as $p) $nb[$p['seat'] . ':' . $p['slot']] = true;
+    }
+
+    $picked = [];
+    foreach (($side === 'both') ? ['1', '2'] : [$srcSeat] as $s) {
+        foreach (($r['zones'][$s]['field'] ?? []) as $c) {
+            if (!is_array($c)) continue;
+            $i = (int)($c['i'] ?? 0);
+            if ($i <= 0) continue;
+            $lay = sstr($c['layer'] ?? '');
+            if ($lay === '') $lay = cardLayer(sstr($c['c'] ?? ''));
+            if ($lay !== 'char') continue;                 // 「キャラ」只给角色，不给 IT/AR/other
+            if (empty($c['f'])) continue;                  // 盖伏卡不产出（不猜它的存在）
+            $slot = sstr($c['slot'] ?? '');
+            if ($geo === 'adjacent') {
+                $isSelf = ($s === $srcSeat && $slot === ($src['slot'] ?? ''));
+                if (!($isSelf && !empty($spec['self'])) && !isset($nb[$s . ':' . $slot])) continue;
+            }
+            $rec = cardRecord(sstr($c['c'] ?? ''));
+            if ($rec === null) continue;                   // 卡数据缺失不猜
+            if (is_array($where)) {
+                if (isset($where['attr'])) {
+                    $attrs = array_map('sstr', (array)($rec['a'] ?? []));
+                    if (!in_array(sstr($where['attr']), $attrs, true)) continue;
+                }
+                if (isset($where['origContains']) && strpos(sstr($rec['orig'] ?? ''), sstr($where['origContains'])) === false) continue;
+                if (isset($where['r']) && (int)($c['r'] ?? 0) !== (int)$where['r']) continue;
+            }
+            $picked[] = [$s, $i];
+        }
+    }
+    if ($limit !== null) $picked = array_slice($picked, 0, (int)$limit);
+    return $picked;   // 空数组 = 无人满足，整条不产出（不是错误）
+}
+
 function recomputeContinuous(array $r): array {
     $out = [];
     foreach (['1', '2'] as $seat) {
@@ -1062,41 +1170,58 @@ function recomputeContinuous(array $r): array {
             $cont = $src['cont'] ?? null;
             if (!is_array($cont)) continue;
             // ③ r=1 的来源照样进入重算：常時型不随「已行动」消失，这里刻意不检查 r。
-            foreach ($cont as $g) {
+            foreach ($cont as $gIdx => $g) {
                 if (!is_array($g)) continue;
                 $key = sstr($g['k'] ?? '');
                 if (!in_array($key, ['ap', 'dp', 'sp'], true)) continue;   // 未知属性不猜
                 if (!is_numeric($g['n'] ?? null)) continue;                 // 数值缺失不猜
                 $n = (int)$g['n'];
                 if ($n === 0) continue;
-                $to = sstr($g['to'] ?? 'self');
+                $toRaw = $g['to'] ?? 'self';
                 $ability = (int)($g['a'] ?? 0);
-                // 目标实例：self=来源自身；host=IT 绑定宿主；slot=AR 当前同格角色。
-                // ② 宿主 / 同格角色必须现在还在 field，否则该 continuous 不产出（离场即消失）。
-                if ($to === 'host') {
-                    $hid = (int)($src['host'] ?? 0);
-                    if ($hid <= 0 || !isset($onField[$hid])) continue;
-                    $target = $hid;
-                } elseif ($to === 'slot') {
-                    $t = battleCharAt($r, $seat, sstr($src['slot'] ?? ''));
-                    if ($t === null) continue;
-                    $target = (int)($t['i'] ?? 0);
-                    if ($target <= 0) continue;
-                } elseif ($to === 'self') {
-                    $target = $i;
+                // 目标列表 [[座位, 实例id], ...]。旧路径 to='self|host|slot' 单目标；
+                // 新路径 to=数组（selector）可多目标、可跨座位。两条路径互不改变对方行为。
+                $targets = [];
+                if (is_array($toRaw)) {
+                    $sel = contSelectTargets($toRaw, $r, $seat, $src);
+                    if ($sel === null) continue;                           // 非法 spec 整条不产出
+                    $targets = $sel;
+                    $toTag = 'sel:' . md5((string)json_encode($toRaw));     // 规范化 token 进去重键
                 } else {
-                    continue;                                              // 不支持的目标模式不猜
+                    $to = sstr($toRaw);
+                    // 目标实例：self=来源自身；host=IT 绑定宿主；slot=AR 当前同格角色。
+                    // ② 宿主 / 同格角色必须现在还在 field，否则该 continuous 不产出（离场即消失）。
+                    if ($to === 'host') {
+                        $hid = (int)($src['host'] ?? 0);
+                        if ($hid <= 0 || !isset($onField[$hid])) continue;
+                        $target = $hid;
+                    } elseif ($to === 'slot') {
+                        $t = battleCharAt($r, $seat, sstr($src['slot'] ?? ''));
+                        if ($t === null) continue;
+                        $target = (int)($t['i'] ?? 0);
+                        if ($target <= 0) continue;
+                    } elseif ($to === 'self') {
+                        $target = $i;
+                    } else {
+                        continue;                                          // 不支持的目标模式不猜
+                    }
+                    $targets = [[$seat, $target]];
+                    $toTag = $to;
                 }
-                // ⓪ 条件门控（B 类）：when 未满足则不产出，且不占用去重键。
-                //    纯读当前 $r —— 战斗结束 battle=null 时自然失效，不需要 once / 时限容器。
                 $when = sstr($g['when'] ?? '');
-                if ($when !== '' && !contCondition($when, $r, $seat, $target, $i)) continue;
-                // ① 同源不叠加：同一来源 + 能力序号 + 目标 + 属性只计一次。
-                $dk = $seat . ':' . $i . ':' . $ability . ':' . $to . ':' . $target . ':' . $key;
-                if (isset($seen[$dk])) continue;
-                $seen[$dk] = true;
-                if (!isset($out[$seat][$target]) || !is_array($out[$seat][$target])) $out[$seat][$target] = [];
-                $out[$seat][$target][$key] = ($out[$seat][$target][$key] ?? 0) + $n;
+                foreach ($targets as [$tSeat, $target]) {
+                    if ($target <= 0) continue;
+                    // ⓪ 条件门控（B 类）：when 未满足则不产出，且不占用去重键。
+                    if ($when !== '' && !contCondition($when, $r, $tSeat, $target, $i)) continue;
+                    // ① 同源不叠加：来源 + **条目下标**（替旧的 a，避免同源两条同 k 互吞）
+                    //    + 目标座位 + 目标 + 属性 + 目标模式 只计一次。
+                    $dk = $seat . ':' . $i . ':' . $gIdx . ':' . $toTag . ':' . $tSeat . ':' . $target . ':' . $key;
+                    if (isset($seen[$dk])) continue;
+                    $seen[$dk] = true;
+                    // 🚨 外键用**目标座位** $tSeat（跨座位 selector 必须）；旧路径 $tSeat===$seat 逐字等价。
+                    if (!isset($out[$tSeat][$target]) || !is_array($out[$tSeat][$target])) $out[$tSeat][$target] = [];
+                    $out[$tSeat][$target][$key] = ($out[$tSeat][$target][$key] ?? 0) + $n;
+                }
             }
         }
     }
