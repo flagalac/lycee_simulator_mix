@@ -3487,7 +3487,9 @@ function tapOps(w) {
     }
 
     /* ── TC-01 能力 cost 含 [T]：auto 下必须弹角色选择并于同一请求带 tapIds ──
-       用 CH-1899 的 Repeat（cost=T+4 Sun）+ アグレッシブ 的 CH-0079 当付款人（登场即不受 jt 限制）。
+       用 CH-0004 的 創作（cost 仅 T）+ アグレッシブ 的 CH-0079 当付款人（登场即不受 jt 限制）。
+       ⚠️ 不能用"cost=T+属性"的能力（如 CH-1899 Repeat）：属性代偿也必须同请求带 costIds，
+       本用例只测 [T] 选人入口，改用纯 T 能力才不会把"没付属性费用"误判成 UI 缺口。
        先 manual 摆好两张（auto 下 move→field 会被要求走宣言），再 setMode auto 造链。 */
     {
       const rmT = await (await fetch(API + '?act=create', {
@@ -3508,14 +3510,14 @@ function tapOps(w) {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ room: rmT.room, pass: '', token: jnT.token, ops }),
       }).then(r => r.json());
-      await wT.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-1899', 'CH-0079', 'CH-0001', 'CH-0002', 'CH-0003'] });
+      await wT.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0004', 'CH-0079', 'CH-0001', 'CH-0002', 'CH-0003'] });
       await wT.LyceeApp.op({ op: 'draw', n: 5 });
       await opP2T([{ op: 'init', open: 0, cards: ['EV-9101', 'CH-0001'] }, { op: 'draw', n: 2 }]);
       await sleep(300);
       const stT0 = wT.LyceeApp.getState().zones['1'];
-      const mainT = (stT0.hand.find(c => c.c === 'CH-1899') || {}).i;
+      const mainT = (stT0.hand.find(c => c.c === 'CH-0004') || {}).i;
       const payT = (stT0.hand.find(c => c.c === 'CH-0079') || {}).i;
-      await wT.LyceeApp.op({ op: 'move', ids: [mainT], zone: 'field', slot: 'H' });
+      await wT.LyceeApp.op({ op: 'move', ids: [mainT], zone: 'field', slot: 'G' });   // CH-0004 白点格在 H，只能放 G/I
       await wT.LyceeApp.op({ op: 'move', ids: [payT], zone: 'field', slot: 'J' });
       await wT.LyceeApp.op({ op: 'setMode', mode: 'auto' });
       await sleep(260);
@@ -3531,13 +3533,13 @@ function tapOps(w) {
       if (btnAbT) {
         btnAbT.dispatchEvent(new wT.MouseEvent('click', { bubbles: true, cancelable: true, view: wT }));
         await sleep(320);
-        const rep = Array.from(wT.document.querySelectorAll('#modalBox .mitem')).find(b => /Repeat/.test(String(b.textContent || '')));
+        const rep = Array.from(wT.document.querySelectorAll('#modalBox .mitem')).find(b => /創作/.test(String(b.textContent || '')));
         if (rep) rep.dispatchEvent(new wT.MouseEvent('click', { bubbles: true, cancelable: true, view: wT }));
         await sleep(260);
         const picksT = Array.from(wT.document.querySelectorAll('#modalBox .peekcard'));
         pickCount = picksT.length;
         // ⚠️ 不能假设「只有 1 个候选」：ui_flow 的 move 注入 testNoTurnLimit 会连 jt 一起清掉，
-        // 所以 CH-1899 自己也会出现在候选里。选**付款人 CH-0079**，并断言 wire 带的是它的实例 id。
+        // 所以 CH-0004 自己也会出现在候选里。选**付款人 CH-0079**，并断言 wire 带的是它的实例 id。
         const pickPayT = picksT.find(p => p.dataset && p.dataset.cid === 'CH-0079') || null;
         if (pickPayT) pickPayT.dispatchEvent(new wT.MouseEvent('click', { bubbles: true, cancelable: true, view: wT }));
         const goT = wT.document.querySelector('#tapCostGo');
@@ -3549,7 +3551,7 @@ function tapOps(w) {
         payR = (((stT3.zones || {})['1'] || {}).field || []).find(c => c.c === 'CH-0079') || {};
       }
       chk('TC-01', '能力 cost 含 [T]：auto 下点能力对应 → 弹「支付 [T]」选人 → wire 同一请求带 tapIds；服务端当场把付款角色转为已行动',
-        'CH-1899（Repeat，cost 含 T）在 H、CH-0079（アグレッシブ，未行动）在 J；P2 宣言 EV 开链后点「用能力对应」→ Repeat → '
+        'CH-0004（創作，cost 仅 T）在 G、CH-0079（アグレッシブ，未行动）在 J；P2 宣言 EV 开链后点「用能力对应」→ 創作 → '
         + '弹窗列出可支付 [T] 的角色（含 CH-0079）→ 选中 CH-0079 确认后 wire 出现 '
         + '{op:"respond", ability, tapIds:[CH-0079 实例]}；随后 chain.items 长度 2 且 CH-0079.r===1',
         `#btnUseAbility=${!!btnAbT}；候选数=${pickCount}；wire=${JSON.stringify(tapWire && { tapIds: tapWire.tapIds, ability: tapWire.ability })}；`

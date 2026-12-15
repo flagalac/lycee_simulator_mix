@@ -28,6 +28,8 @@ declare(strict_types=1);
 
 // 解析器（只读依赖）：它自己负责 data/ast_rules.json 与卡库，本文件不碰规则表。
 require_once __DIR__ . '/ast.php';
+// 卡库 JSON 只读一次；本文件仍需自己的 CARD_EFF_OVERRIDE 房间级覆盖（那是取数口径，不是缓存）。
+require_once __DIR__ . '/cards_repo.php';
 
 // 单次抽/弃的硬上限：AST 里的 n 来自精确解析，理论上 1~3；这里只做脏数据兜底，
 // 不让一个畸形 ast 把整副卡组搬空（那种 bug 在日志里看起来完全正常）。
@@ -54,17 +56,7 @@ function lycee_card_eff(string $cid): string
     // 已经有一份时，不再读 5.4MB 的 cards.json；CLI/单测没有这个全局时照旧走文件。
     $ov = $GLOBALS['CARD_EFF_OVERRIDE'] ?? null;
     if (is_array($ov) && array_key_exists($cid, $ov)) return (string)$ov[$cid];
-    static $cards = null;
-    if ($cards === null) {
-        $cards = [];
-        // server/rules/effects.php → 仓库根/web/cards.json
-        $file = dirname(__DIR__, 2) . '/web/cards.json';
-        if (is_file($file)) {
-            $j = json_decode((string)file_get_contents($file), true);
-            if (is_array($j) && isset($j['cards']) && is_array($j['cards'])) $cards = $j['cards'];
-        }
-    }
-    $c = $cards[$cid] ?? null;
+    $c = lycee_cards_all()[$cid] ?? null;
     if (!is_array($c)) return '';
     return is_scalar($c['eff'] ?? null) ? (string)$c['eff'] : '';
 }

@@ -34,6 +34,9 @@ function ast_root(): string
     return dirname(__DIR__, 2);
 }
 
+// 卡库 JSON 只读一次（规则表仍由本文件独占管理，不混进共享缓存）。
+require_once __DIR__ . '/cards_repo.php';
+
 /**
  * 规则表（进程内静态缓存）。表缺失/损坏时退化成「空表」—— 结果是全部 unknown，
  * 也就是「什么都不做」，这是唯一可接受的失败模式（绝不是猜一条规则出来）。
@@ -67,16 +70,7 @@ function ast_rules(): array
 /** 卡库（只读，进程内静态缓存）。服务端刻意不加载卡库，这里按需读一次。 */
 function ast_cards(): array
 {
-    static $cards = null;
-    if ($cards !== null) return $cards;
-
-    $cards = [];
-    $file  = ast_root() . '/web/cards.json';
-    if (is_file($file)) {
-        $j = json_decode((string)file_get_contents($file), true);
-        if (is_array($j) && isset($j['cards']) && is_array($j['cards'])) $cards = $j['cards'];
-    }
-    return $cards;
+    return lycee_cards_all();
 }
 
 /** 取一张卡的效果原文；卡号不在库 / 无 eff → 空串（绝不猜） */

@@ -51,6 +51,9 @@ function ability_root(): string
     return dirname(__DIR__, 2);
 }
 
+// 卡库 JSON 只读一次；能力条目的派生缓存仍由本文件独占。
+require_once __DIR__ . '/cards_repo.php';
+
 /**
  * 代偿符号表：卡面字形 → cards.json 的属性名。
  * '0' 映射为空串 = 「使用型标记，但不产生属性代偿」（规则 0712）。
@@ -75,16 +78,7 @@ function ability_glyphs(): array
 /** 卡库（只读，进程内静态缓存）。读不到 → 空库，结果是全部返回 []（唯一可接受的失败模式）。 */
 function ability_cards(): array
 {
-    static $cards = null;
-    if ($cards !== null) return $cards;
-
-    $cards = [];
-    $file  = ability_root() . '/web/cards.json';
-    if (is_file($file)) {
-        $j = json_decode((string)file_get_contents($file), true);
-        if (is_array($j) && isset($j['cards']) && is_array($j['cards'])) $cards = $j['cards'];
-    }
-    return $cards;
+    return lycee_cards_all();
 }
 
 /** 取一张卡的效果原文；卡号不在库 / 无 eff → 空串（绝不猜） */

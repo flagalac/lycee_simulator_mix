@@ -76,8 +76,12 @@ $hasMale = ($sex === 'male');
 | `そのうち男性キャラが含まれている場合` | `ctx.lastDiscard` 任一 `sex==='male'` | **sex 数据（T7-D1）** |
 | `このターン中、…デッキがダメージを受けていない場合` | `turn.deckDmg[seat]===0` | 状态（T7-D2） |
 | `対象が「Ｘ」の場合` | `meta.supportTarget` 卡名 == X | 上下文（T7-D3） |
+| `相手キャラがＮ体以上（登場している）場合` | `triggerFieldCharCount(opp) >= N` | 无 |
+| `自分の手札がＮ枚以下の場合` | `count(zones[seat].hand) <= N` | 无 |
+| `自分のゴミ箱のカードがＮ枚以上（ある）場合` | `count(zones[seat].trash) >= N` | 无 |
 
 **不支持的句式一律返回 `null`**，注册阶段就整条拒绝（不进入执行）。
+回合开始/结束的任意名诱发扫描范围 = `['field', 'tapped']`，只取正面（`f=true`）的角色卡。
 
 ---
 
