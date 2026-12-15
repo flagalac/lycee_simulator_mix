@@ -7563,10 +7563,74 @@ $r5=['zones'=>['1'=>['field'=>[
    'cont'=>[['k'=>'ap','n'=>9,'to'=>['side'=>'bogus','geo'=>'any'],'a'=>0]]]
 ]],'2'=>['field'=>[]]]];
 $dOut5 = recomputeContinuous($r5);
+
+// ── A 类：动态计数常時（contCount）──
+// 三玉系：座位1 两个角色各装一枚 IT-0067；敌方 I 也装一枚 → ally=2 / both=3
+$rA=['zones'=>['1'=>['field'=>[
+  ['i'=>1,'c'=>'CH-1899','f'=>1,'r'=>0,'slot'=>'G','layer'=>'char'],
+  ['i'=>2,'c'=>'CH-1400','f'=>1,'r'=>0,'slot'=>'H','layer'=>'char'],
+  ['i'=>3,'c'=>'IT-0067','f'=>1,'r'=>0,'slot'=>'G','layer'=>'item','host'=>1,'cont'=>continuousDecl('IT-0067')],
+  ['i'=>4,'c'=>'IT-0067','f'=>1,'r'=>0,'slot'=>'H','layer'=>'item','host'=>2]
+]],'2'=>['field'=>[
+  ['i'=>5,'c'=>'CH-1899','f'=>1,'r'=>0,'slot'=>'I','layer'=>'char'],
+  ['i'=>6,'c'=>'IT-0067','f'=>1,'r'=>0,'slot'=>'I','layer'=>'item','host'=>5]
+]]]];
+$srcA=$rA['zones']['1']['field'][2];
+$cntAlly=contCount(['what'=>'equip','cid'=>'IT-0067','side'=>'ally'],$rA,'1',$srcA);
+$cntBoth=contCount(['what'=>'equip','cid'=>'IT-0067','side'=>'both'],$rA,'1',$srcA);
+$cntBad=contCount(['what'=>'bogus','cid'=>'IT-0067','side'=>'ally'],$rA,'1',$srcA);
+$dOutA=recomputeContinuous($rA);  // 宿主 i=1：三句 DP+2(己方两枚0067)/SP+0/AP+0
+
+// IT-0008 魔法の腕輪：宿主 G，己方 H + 敌方 I 各装一枚 → 邻接计数=2 → AP+2 DP+2
+$rB=['zones'=>['1'=>['field'=>[
+  ['i'=>1,'c'=>'CH-1899','f'=>1,'r'=>0,'slot'=>'G','layer'=>'char'],
+  ['i'=>2,'c'=>'CH-1400','f'=>1,'r'=>0,'slot'=>'H','layer'=>'char'],
+  ['i'=>3,'c'=>'IT-0008','f'=>1,'r'=>0,'slot'=>'G','layer'=>'item','host'=>1,'cont'=>continuousDecl('IT-0008')],
+  ['i'=>4,'c'=>'IT-0008','f'=>1,'r'=>0,'slot'=>'H','layer'=>'item','host'=>2]
+]],'2'=>['field'=>[
+  ['i'=>5,'c'=>'CH-1899','f'=>1,'r'=>0,'slot'=>'I','layer'=>'char'],
+  ['i'=>6,'c'=>'IT-0008','f'=>1,'r'=>0,'slot'=>'I','layer'=>'item','host'=>5]
+]]]];
+$srcB=$rB['zones']['1']['field'][2];
+$cntAdj=contCount(['what'=>'equip','cid'=>'IT-0008','side'=>'adjacent'],$rB,'1',$srcB);
+$dOutB=recomputeContinuous($rB);
+
+// ── C 类：对局级计数器（per-player + declare/effect/stack 三语义分开）──
+$g1=abilityGameLimit('（１ゲームに１回まで使用可能）');
+$g4=abilityGameLimit('（１ゲームに４回まで使用可能）');
+$gTurn=abilityGameLimit('（１ターンに１回まで使用可能）');   // 回合级不混入
+$rG=['gameUse'=>['declare'=>[],'effect'=>[],'stack'=>[]]];
+gameUseBump($rG,'declare','1',10,0); gameUseBump($rG,'declare','1',10,0);
+gameUseBump($rG,'declare','2',10,0);   // 玩家2 独立
+$p1=gameUseCount($rG,'declare','1',10,0); $p2=gameUseCount($rG,'declare','2',10,0);
+$d0=gameEffectDone($rG,'s1|EV-0136|0');
+gameEffectMark($rG,'s1|EV-0136|0');
+$d1=gameEffectDone($rG,'s1|EV-0136|0');
+$dOther=gameEffectDone($rG,'s1|EV-0136|1');   // 另一选项独立
+
+// IT-0278 stack：两回合累加 → 宿主 ap+2 dp+2；battleStat 原值 3+2=5；宿主离场不产出
+$rS=['turn'=>['no'=>1,'tp'=>'1'],'gameUse'=>['declare'=>[],'effect'=>[],'stack'=>[]],'log'=>[],
+ 'zones'=>['1'=>['field'=>[
+   ['i'=>1,'c'=>'CH-1899','f'=>1,'r'=>0,'slot'=>'G','layer'=>'char'],
+   ['i'=>2,'c'=>'IT-0278','f'=>1,'r'=>0,'slot'=>'G','layer'=>'item','host'=>1]
+ ]],'2'=>['field'=>[]]]];
+$n1=turnStartGameStack($rS,'1'); $n2=turnStartGameStack($rS,'1');
+$nOther=turnStartGameStack($rS,'2');
+$stackTimes=gameUseCount($rS,'stack','1',2,0);
+$outS=recomputeStack($rS);
+$statApS=battleStat($rS,'1',1,$rS['zones']['1']['field'][0],'ap');
+$rS2=$rS; $rS2['zones']['1']['field']=[$rS['zones']['1']['field'][1]];  // 宿主离场
+$outS2=recomputeStack($rS2);
+
 echo json_encode([
  'dOut'=>$dOut,'dOut2'=>$dOut2,'nbG'=>$nbG,'dOut3'=>$dOut3,'dOut2b'=>$dOut2b,
  'spBase'=>$spBase,'spBattle'=>$spBattle,'supportRes'=>$res4,'battleSp'=>$r4['battle']['sp'],
- 'dOut5'=>$dOut5
+ 'dOut5'=>$dOut5,
+ 'cntAlly'=>$cntAlly,'cntBoth'=>$cntBoth,'cntBad'=>$cntBad,'dOutA'=>$dOutA,
+ 'cntAdj'=>$cntAdj,'dOutB'=>$dOutB,
+ 'g1'=>$g1,'g4'=>$g4,'gTurn'=>$gTurn,'p1'=>$p1,'p2'=>$p2,
+ 'd0'=>$d0,'d1'=>$d1,'dOther'=>$dOther,
+ 'n1'=>$n1,'n2'=>$n2,'nOther'=>$nOther,'stackTimes'=>$stackTimes,'outS'=>$outS,'statApS'=>$statApS,'outS2'=>$outS2
 ],JSON_UNESCAPED_UNICODE);
 `;
       const cli = spawnSync('php', [], { input: phpCode, encoding: 'utf8' });
@@ -7612,6 +7676,69 @@ echo json_encode([
         `dOut5=${JSON.stringify(j && j.dOut5)}`,
         cli.status === 0 && !!j && Array.isArray(j.dOut5) && j.dOut5.length === 0,
         'contSelectTargets 对未知 side/geo/where 键返回 null → 整条跳过，绝不猜一个目标出来（PHP json_encode 空数组为 []）');
+
+      chk('RK-17', 'A 类三玉系动态计数：己方装备同名玉数だけ DP+1（含宿主自己那枚），敌方不计',
+        'ally=2（己方 G/H 各一枚）/ both=3（含敌方 I 一枚）；派生宿主 i=1 DP+2（两枚 0067），SP/AP 因 0 枚不产出',
+        `cntAlly=${j && j.cntAlly}；cntBoth=${j && j.cntBoth}；dOutA=${JSON.stringify(j && j.dOutA)}`,
+        cli.status === 0 && !!j && j.cntAlly === 2 && j.cntBoth === 3
+        && JSON.stringify(j.dOutA) === JSON.stringify({ 1: { 1: { dp: 2 } } }),
+        '三玉每张卡文三句：蟹玉→DP / 猿玉→SP / 鷲玉→AP；只数己方（味方），敌方那枚不进 ally；'
+        + 'n 乘 contCount 静态场面数，不读派生值、无 once');
+
+      chk('RK-18', 'A 类非法 what 整条不产出（不猜）：cnt.what 非 equip → contCount 返回 null',
+        'what=bogus 的 cnt spec → null；宿主无派生值',
+        `cntBad=${j && j.cntBad}`,
+        cli.status === 0 && !!j && j.cntBad === null,
+        'cnt 是白名单枚举（what/cid/side），未知字段返回 null → 整条跳过，和 selector / when 同一纪律');
+
+      chk('RK-19', 'A 类 IT-0008 邻接计数不问敌我（FAQ 6232）：己方 H + 敌方 I 各一枚 → AP+2 DP+2',
+        'adjacent=2（己方 H 与跨座位敌方 I，宿主 G 自己不算邻接）；派生宿主 i=1 ap=2 dp=2',
+        `cntAdj=${j && j.cntAdj}；dOutB=${JSON.stringify(j && j.dOutB)}`,
+        cli.status === 0 && !!j && j.cntAdj === 2
+        && JSON.stringify(j.dOutB) === JSON.stringify({ 1: { 1: { ap: 2, dp: 2 } } }),
+        '「装備しているキャラが隣接している間、隣接１体ごとに」用 fieldNeighbors 跨座位镜像；'
+        + '宿主自己不装腕轮于自身邻接格内，不重复计数');
+
+      chk('RK-20', '对局级 declare 次数：只认「１ゲームにN回まで」，回合级不混入、按玩家分开',
+        'g1=1 / g4=4 / gTurn=0；玩家1 加 2 次=2、玩家2 加 1 次=1（互不干扰）',
+        `g1=${j && j.g1}；g4=${j && j.g4}；gTurn=${j && j.gTurn}；p1=${j && j.p1}；p2=${j && j.p2}`,
+        cli.status === 0 && !!j && j.g1 === 1 && j.g4 === 4 && j.gTurn === 0
+        && j.p1 === 2 && j.p2 === 1,
+        'Master 裁决：游戏一次按玩家分开算；「１ターンに」是回合级（abilityUse，换回合归零），'
+        + '绝不能混进 gameUse.declare（整局不归零）');
+
+      chk('RK-21', '对局级 effect 去重：「同じ効果はgame中2回以上選べない」按选项独立标记',
+        '选项0 处理前 false / 处理后 true / 选项1 仍 false（同一卡的另一效果不受牵连）',
+        `d0=${j && j.d0}；d1=${j && j.d1}；dOther=${j && j.dOther}`,
+        cli.status === 0 && !!j && j.d0 === false && j.d1 === true && j.dOther === false,
+        'effect 子表与 declare 子表语义分开（Master 明确要求）：前者限制同一效果选项整局一次，'
+        + '后者限制宣言次数；effectKey 由卡实例+选项序号构成，不同选项互不干扰');
+
+      chk('RK-22', 'IT-0278 集中力累加：每回合+1 整局累计，回合结束不消失，宿主离场即消失',
+        '两回合各累加1次 → stack=2；派生宿主 ap+2 dp+2；battleStat 原值3+2=5；宿主离场 → 无产出',
+        `n1=${j && j.n1}；n2=${j && j.n2}；nOther=${j && j.nOther}；stackTimes=${j && j.stackTimes}；`
+        + `outS=${JSON.stringify(j && j.outS)}；statApS=${j && j.statApS}；outS2=${JSON.stringify(j && j.outS2)}`,
+        cli.status === 0 && !!j && j.n1 === 1 && j.n2 === 1 && j.nOther === 0
+        && j.stackTimes === 2 && JSON.stringify(j.outS) === JSON.stringify({ 1: { 1: { ap: 2, dp: 2 } } })
+        && j.statApS === 5 && Array.isArray(j.outS2) && j.outS2.length === 0,
+        'Master 裁决「按每回合叠加」：stack 按 (座位,IT实例,能力序号) 整局累加，battleStat 派生给宿主；'
+        + '对方座位误调不累加，IT 随宿主离场消失，符合 continuous 纯派生纪律');
+
+      chk('RK-23', '对局级计数进 undo 快照：gameUse 字段 gu 已纳入 hist（撤销后回滚，不会白用）',
+        'api.php 源码含 gu 快照写入 + undo 恢复 + ensureGameUse 兜底',
+        (() => {
+          const s = fs.readFileSync(path.join(ROOT, 'server', 'api.php'), 'utf8');
+          return `gu写入=${/'gu'\s*=>\s*\$r\['gameUse'\]/.test(s)}；`
+            + `undo恢复=${/array_key_exists\('gu',\s*\$snap\)/.test(s)}；`
+            + `ensure兜底=${/ensureGameUse\(\$r\)/.test(s)}`;
+        })(),
+        (() => {
+          const s = fs.readFileSync(path.join(ROOT, 'server', 'api.php'), 'utf8');
+          return /'gu'\s*=>\s*\$r\['gameUse'\]/.test(s)
+            && /array_key_exists\('gu',\s*\$snap\)/.test(s)
+            && /ensureGameUse\(\$r\)/.test(s);
+        })(),
+        '与回合级 abilityUse 同一个死键问题：撤销一次宣言后若计数不回滚，玩家就白丢一次「game 1 回」机会');
     }
   }
 

@@ -314,6 +314,7 @@ function loadRoom(string $id): ?array {
     ensureWakeup($r);   // 含老房间 'warmup' → 'wakeup' 的兼容读取
     ensureChain($r);    // v4.0：老房间没有 'chain' 键 → 补 null（读的时候照样一律 ?? null）
     ensureTriggers($r); // v4.0：老房间没有 'triggers' / 'triggerState' 键 → 补空结构
+    ensureGameUse($r);  // 对局级计数：老房间缺 gameUse 键 → 补三张空子表（declare/effect/stack）
     // 房间级卡缓存装填（2026-12-11）：把本房间已经缓存过的卡记录设成**本请求**的 override，
     // 之后 cardRecord()/效果解析全部命中缓存，不再读 5.4MB 全库。
     // 老房间没有 cardData → override 为空，仍走全库；下一次需要卡数据的 op 会补建一次。
@@ -442,6 +443,8 @@ function newRoom(string $name, string $pass): array {
         // 内部状态：sanitize() 剥离，不回传给前端；进 hist 快照，随 undo 回滚。
         'triggers' => [],
         'triggerState' => ['once' => [], 'recovery' => []],
+        // 对局级使用计数（整局不归零，按玩家分开；三张子表语义互不混用，见 ensureGameUse 注释）
+        'gameUse' => ['declare' => [], 'effect' => [], 'stack' => []],
     ];
 }
 function newZones(): array {
@@ -1006,6 +1009,34 @@ function continuousDecl(string $cid): array {
         // IT-0038 カネシタ温泉：「このキャラと、このキャラに隣接したキャラ全てにＳＰ＋１する」
         //   ⚠️ 卡文没有「味方」限定 → 含敌方邻接格（FAQ 6232 / geom.js 跨座位镜像）；self=true 含宿主自己。
         'IT-0038' => [['k' => 'sp', 'n' => 1, 'to' => ['side' => 'both', 'geo' => 'adjacent', 'self' => true], 'a' => 0]],
+
+        /* ── A 类：动态计数常時（Master 2026-12-16 裁决：IT-0057 数双方 + 跨座位几何已补）──
+           cnt:{what:'equip', cid, side:'ally'|'both'|'adjacent'} → contCount() 返回装备该 cid 的角色数，
+           n 乘这个数。只数静态场面事实（卡身份+宿主+格位），不读派生值、无 once、离场即消失。
+           ⚠️ 三玉系每张卡文都是三句（蟹玉→DP / 猿玉→SP / 鷲玉→AP），宿主自己装的那枚也计入。 */
+        // IT-0008 魔法の腕輪：邻接的「装備魔法の腕輪のキャラ」１体ごとに AP+1 DP+1（FAQ 6232 不问敌我）
+        'IT-0008' => [
+            ['k' => 'ap', 'n' => 1, 'to' => 'host', 'a' => 0, 'cnt' => ['what' => 'equip', 'cid' => 'IT-0008', 'side' => 'adjacent']],
+            ['k' => 'dp', 'n' => 1, 'to' => 'host', 'a' => 0, 'cnt' => ['what' => 'equip', 'cid' => 'IT-0008', 'side' => 'adjacent']],
+        ],
+        // 三玉系（IT-0067 蟹玉 / 0068 猿玉 / 0069 鷲玉）：味方装备同名玉数だけ，DP/SP/AP+1（三句都在每张卡上）
+        'IT-0067' => [
+            ['k' => 'dp', 'n' => 1, 'to' => 'host', 'a' => 0, 'cnt' => ['what' => 'equip', 'cid' => 'IT-0067', 'side' => 'ally']],
+            ['k' => 'sp', 'n' => 1, 'to' => 'host', 'a' => 1, 'cnt' => ['what' => 'equip', 'cid' => 'IT-0068', 'side' => 'ally']],
+            ['k' => 'ap', 'n' => 1, 'to' => 'host', 'a' => 2, 'cnt' => ['what' => 'equip', 'cid' => 'IT-0069', 'side' => 'ally']],
+        ],
+        'IT-0068' => [
+            ['k' => 'dp', 'n' => 1, 'to' => 'host', 'a' => 0, 'cnt' => ['what' => 'equip', 'cid' => 'IT-0067', 'side' => 'ally']],
+            ['k' => 'sp', 'n' => 1, 'to' => 'host', 'a' => 1, 'cnt' => ['what' => 'equip', 'cid' => 'IT-0068', 'side' => 'ally']],
+            ['k' => 'ap', 'n' => 1, 'to' => 'host', 'a' => 2, 'cnt' => ['what' => 'equip', 'cid' => 'IT-0069', 'side' => 'ally']],
+        ],
+        'IT-0069' => [
+            ['k' => 'dp', 'n' => 1, 'to' => 'host', 'a' => 0, 'cnt' => ['what' => 'equip', 'cid' => 'IT-0067', 'side' => 'ally']],
+            ['k' => 'sp', 'n' => 1, 'to' => 'host', 'a' => 1, 'cnt' => ['what' => 'equip', 'cid' => 'IT-0068', 'side' => 'ally']],
+            ['k' => 'ap', 'n' => 1, 'to' => 'host', 'a' => 2, 'cnt' => ['what' => 'equip', 'cid' => 'IT-0069', 'side' => 'ally']],
+        ],
+        // IT-0057 ぬいぐるみ：「ぬいぐるみを装備しているキャラの数だけ SP+1」（无「味方」限定 → 数双方）
+        'IT-0057' => [['k' => 'sp', 'n' => 1, 'to' => 'host', 'a' => 0, 'cnt' => ['what' => 'equip', 'cid' => 'IT-0057', 'side' => 'both']]],
     ];
     return $map[$cid] ?? [];
 }
@@ -1153,6 +1184,57 @@ function contSelectTargets(array $spec, array $r, string $srcSeat, array $src): 
     return $picked;   // 空数组 = 无人满足，整条不产出（不是错误）
 }
 
+/** A 类动态计数求值（docs/40）：只数「卡身份 + 宿主 + 格位」的静态场面事实，
+ *  绝不读 battleStat / cont 派生值（防自引用 / 不动点），无 once、无事件队列。
+ *  spec: ['what'=>'equip', 'cid'=>'IT-XXXX', 'side'=>'ally'|'both'|'adjacent']
+ *  返回「装备该 cid 的角色数」（int）；非法 spec → null → 整条不产出（不猜）。
+ *  ITEM_LIMIT=1 → 每个角色最多一件道具，按宿主实例去重即可；宿主必须现在还在场且正面。 */
+function contCount(array $spec, array $r, string $srcSeat, array $src): ?int {
+    $what = sstr($spec['what'] ?? '');
+    $cid  = sstr($spec['cid'] ?? '');
+    $side = sstr($spec['side'] ?? '');
+    if ($what !== 'equip' || $cid === '' || !in_array($side, ['ally', 'both', 'adjacent'], true)) return null;
+    if (cardLayer($cid) !== 'item') return null;                 // 只数道具装备者，别数角色同名卡
+    // adjacent 先建邻格集合（fieldNeighbors 跨座位镜像，D 类已补；FAQ 6232 不问敌我）
+    $nb = [];
+    if ($side === 'adjacent') {
+        $center = sstr($src['slot'] ?? '');
+        if ($center === '') return null;
+        foreach (fieldNeighbors($srcSeat, $center) as $p) $nb[$p['seat'] . ':' . $p['slot']] = true;
+    }
+    $seats = ($side === 'ally') ? [$srcSeat] : ['1', '2'];
+    $hosts = [];
+    foreach ($seats as $s) {
+        $field = $r['zones'][$s]['field'] ?? [];
+        if (!is_array($field)) continue;
+        // 宿主角色索引：必须在同座位 field 且正面（盖伏不猜）
+        $roles = [];
+        foreach ($field as $c) {
+            if (!is_array($c)) continue;
+            $i = (int)($c['i'] ?? 0);
+            if ($i <= 0 || empty($c['f'])) continue;
+            $lay = sstr($c['layer'] ?? '');
+            if ($lay === '') $lay = cardLayer(sstr($c['c'] ?? ''));
+            if ($lay !== 'char') continue;
+            $roles[$i] = $c;
+        }
+        foreach ($field as $c) {
+            if (!is_array($c) || sstr($c['c'] ?? '') !== $cid) continue;
+            $lay = sstr($c['layer'] ?? '');
+            if ($lay === '') $lay = cardLayer($cid);
+            if ($lay !== 'item') continue;
+            $hid = (int)($c['host'] ?? 0);
+            if ($hid <= 0 || !isset($roles[$hid])) continue;      // 宿主离场 / 盖伏 → 不计
+            if ($side === 'adjacent') {
+                $hKey = $s . ':' . sstr($roles[$hid]['slot'] ?? '');
+                if (!isset($nb[$hKey])) continue;
+            }
+            $hosts[$s . ':' . $hid] = true;                       // 按宿主去重
+        }
+    }
+    return count($hosts);
+}
+
 function recomputeContinuous(array $r): array {
     $out = [];
     foreach (['1', '2'] as $seat) {
@@ -1177,6 +1259,13 @@ function recomputeContinuous(array $r): array {
                 if (!is_numeric($g['n'] ?? null)) continue;                 // 数值缺失不猜
                 $n = (int)$g['n'];
                 if ($n === 0) continue;
+                // A 类动态计数：n 乘场面计数。cnt 非法 → null → 整条不产出（不猜）；
+                // 数到 0 人 → 不产出。只数静态场面事实，绝不读 battleStat 派生值（防自引用）。
+                if (isset($g['cnt']) && is_array($g['cnt'])) {
+                    $cnt = contCount($g['cnt'], $r, $seat, $src);
+                    if ($cnt === null || $cnt <= 0) continue;
+                    $n *= $cnt;
+                }
                 $toRaw = $g['to'] ?? 'self';
                 $ability = (int)($g['a'] ?? 0);
                 // 目标列表 [[座位, 实例id], ...]。旧路径 to='self|host|slot' 单目标；
@@ -1248,6 +1337,11 @@ function battleStat(array $r, string $seat, int $cidI, array $card, string $key,
     $cont = $contCache ?? recomputeContinuous($r);
     if (isset($cont[$seat][$cidI][$key]) && is_numeric($cont[$seat][$cidI][$key]))
         $base += (int)$cont[$seat][$cidI][$key];
+    /* ②b 对局级 stack 累加（IT-0278 集中力）：整局每回合+1，回合结束不消失。
+       与 cont 同为纯派生（读 gameUse.stack，不写 $r），宿主离场即消失。 */
+    $stack = recomputeStack($r);
+    if (isset($stack[$seat][$cidI][$key]) && is_numeric($stack[$seat][$cidI][$key]))
+        $base += (int)$stack[$seat][$cidI][$key];
     /* ③ サポート 修正（战斗中临时加值，战斗结束随 battle 消失） */
     $b = battleOf($r);
     if ($b === null) {
@@ -3309,6 +3403,142 @@ function abilityUsedCount(array $r, string $seat, int $i, int $n): int
     return (int)(($r['abilityUse'][$k] ?? 0));
 }
 
+/* ───────────────────────────────────────────────────────────────────────────
+   对局级使用计数（Master 2026-12-16 裁决：「游戏一次」按玩家分开算，且要区分两类语义）
+   ───────────────────────────────────────────────────────────────────────────
+   与回合级 `abilityUse`（key 含 turn.no，换回合归零）不同，这里**整局不归零**，且
+   三张子表语义互不混用 —— Master 点名的两种「game 一次」不是一回事：
+     · declare（宣言次数）：「１ゲームに N 回まで使用可能」——限制**玩家宣言这张卡的这条能力**
+       的次数；超限拒宣言。key 按 (座位, 卡实例, 能力序号)；同一实例被移走再装回仍算同一张。
+     · effect（效果已处理）：「ゲーム中、同じ効果は２回以上選ぶことができない」——限制**同一
+       效果选项**整局只处理一次；与宣言次数无关（可能一卡多选项如令呪）。key 由调用方给稳定
+       effectKey（卡实例 + 选项序号），已处理则整条跳过（不猜、静默跳过不报错）。
+     · stack（累加）：IT-0278「自ターン開始時 AP+1 DP+1，回合结束不消失」——每回合加一次，
+       次数整局累加；battleStat 按 stack 次数派生数值。key 按 (座位, 卡实例, 能力序号)。
+   容器 $r['gameUse'] 形状：
+     ['declare'=>["<seat>|<i>|<n>"=>count], 'effect'=>["<effectKey>"=>true],
+      'stack'=>["<seat>|<i>|<n>"=>count]]
+   🚨 不进 PRIVATE_ZONES 也要 sanitize 剥掉吗？——不：它只存计数/标记，无卡面信息，
+      但为最小暴露面仍放进 hist 快照（undo 回滚），不单独下发。 */
+function ensureGameUse(array &$r): void {
+    if (!isset($r['gameUse']) || !is_array($r['gameUse'])) $r['gameUse'] = [];
+    foreach (['declare', 'effect', 'stack'] as $k)
+        if (!isset($r['gameUse'][$k]) || !is_array($r['gameUse'][$k])) $r['gameUse'][$k] = [];
+}
+
+// 「１ゲームに N 回まで使用可能」→ N；没有该措辞返回 0（= 不限次）。
+// 与 abilityTurnLimit 同风格：只认这一种措辞，其他写法宁可当不限次（少报不误拦）。
+function abilityGameLimit(string $text): int
+{
+    if (preg_match('/１ゲームに([０-９0-9]+)回まで使用可能/u', $text, $m)) {
+        $n = str_replace(
+            ['０', '１', '２', '３', '４', '５', '６', '７', '８', '９'],
+            ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'],
+            $m[1]
+        );
+        return ctype_digit($n) ? (int)$n : 0;
+    }
+    return 0;
+}
+
+function gameUseKey(string $kind, string $seat, int $i, int $n): string {
+    return $kind . '|' . $seat . '|' . $i . '|' . $n;
+}
+
+// 读取某 (座位, 卡实例, 能力序号) 在指定子表的计数。
+function gameUseCount(array $r, string $kind, string $seat, int $i, int $n): int
+{
+    if (!in_array($kind, ['declare', 'stack'], true)) return 0;
+    return (int)(($r['gameUse'][$kind][gameUseKey($kind, $seat, $i, $n)] ?? 0));
+}
+
+// 加算一次（只在预检通过 / 效果实际处理后调用，被拒的操作绝不计数）。
+function gameUseBump(array &$r, string $kind, string $seat, int $i, int $n): void
+{
+    if (!in_array($kind, ['declare', 'stack'], true)) return;
+    ensureGameUse($r);
+    $k = gameUseKey($kind, $seat, $i, $n);
+    $r['gameUse'][$kind][$k] = (int)($r['gameUse'][$kind][$k] ?? 0) + 1;
+}
+
+// effect 子表：「同じ効果はgame中2回以上選べない」——返回 true=已处理过（应跳过）。
+function gameEffectDone(array $r, string $effectKey): bool
+{
+    return !empty($r['gameUse']['effect'][$effectKey]);
+}
+function gameEffectMark(array &$r, string $effectKey): void
+{
+    ensureGameUse($r);
+    $r['gameUse']['effect'][$effectKey] = true;
+}
+
+/* --- stack（累加）白名单：回合开始时按玩家累加、整局不归零的能力值修正 ---
+   与 continuousDecl 同风格的手工白名单：只收「自ターン開始時に Ap/Dp+N，且回合结束不消失」的
+   少数卡。⚠️ 必须是「不消失」——会消失的回合修正（AR-0003 等没有该声明）走时限容器，不进这里。 */
+function gameStackDecl(string $cid): array
+{
+    static $map = [
+        // IT-0278 集中力：「自ターン開始時、このキャラにＡＰ＋１・ＤＰ＋１する。この能力値修正はターン終了時に失われない」
+        'IT-0278' => ['ap' => 1, 'dp' => 1],
+    ];
+    return $map[$cid] ?? [];
+}
+
+/** 回合开始时累加 stack：扫自己座位 field 上装着的白名单 IT（item 层，host 指向角色），
+ *  对每个实例 stack+1（按 IT 实例 id 计，不按宿主——同一宿主换道具实例是不同来源）。
+ *  只对「自ターン」的座位（TP）调用；整局累加不归零。返回累加条数。 */
+function turnStartGameStack(array &$r, string $seat): int
+{
+    $n = 0;
+    foreach (($r['zones'][$seat]['field'] ?? []) as $c) {
+        if (!is_array($c)) continue;
+        $lay = sstr($c['layer'] ?? '');
+        if ($lay === '') $lay = cardLayer(sstr($c['c'] ?? ''));
+        if ($lay !== 'item') continue;
+        if (empty($c['f'])) continue;                      // 盖伏不累加（不猜）
+        if ((int)($c['host'] ?? 0) <= 0) continue;          // 没装到角色上：不累加
+        if (gameStackDecl(sstr($c['c'] ?? '')) === []) continue;
+        gameUseBump($r, 'stack', $seat, (int)$c['i'], 0);
+        $n++;
+    }
+    if ($n > 0) addLog($r, $seat, '集中力等累加 ' . $n . ' 条（整局累计，回合结束不消失）', 'trigger');
+    return $n;
+}
+
+/** stack 派生重算：把 gameUse.stack 的累加次数 × 白名单增量，加到 IT 的宿主角色上。
+ *  纯读当前 $r（不写、不回写），宿主/IT 不在场即不产出（离场即消失），与 recomputeContinuous 同构。
+ *  输出形状 $out[$seat][$hostI][$key] = 增量，供 battleStat 叠加。 */
+function recomputeStack(array $r): array
+{
+    $out = [];
+    foreach (['1', '2'] as $seat) {
+        foreach (($r['zones'][$seat]['field'] ?? []) as $it) {
+            if (!is_array($it)) continue;
+            $lay = sstr($it['layer'] ?? '');
+            if ($lay === '') $lay = cardLayer(sstr($it['c'] ?? ''));
+            if ($lay !== 'item') continue;
+            $hid = (int)($it['host'] ?? 0);
+            if ($hid <= 0) continue;
+            // 宿主必须现在还在自己 field 上（离场即消失）
+            $hostAlive = false;
+            foreach (($r['zones'][$seat]['field'] ?? []) as $h) {
+                if (is_array($h) && (int)($h['i'] ?? 0) === $hid) { $hostAlive = true; break; }
+            }
+            if (!$hostAlive) continue;
+            $decl = gameStackDecl(sstr($it['c'] ?? ''));
+            if ($decl === []) continue;
+            $times = gameUseCount($r, 'stack', $seat, (int)($it['i'] ?? 0), 0);
+            if ($times <= 0) continue;
+            foreach ($decl as $key => $per) {
+                if (!in_array($key, ['ap', 'dp', 'sp'], true)) continue;
+                if (!isset($out[$seat][$hid]) || !is_array($out[$seat][$hid])) $out[$seat][$hid] = [];
+                $out[$seat][$hid][$key] = ($out[$seat][$hid][$key] ?? 0) + (int)$per * $times;
+            }
+        }
+    }
+    return $out;
+}
+
 // 记一次使用（只在**预检通过之后**调用，被拒的操作绝不能加算）。
 function abilityMarkUsed(array &$r, string $seat, int $i, int $n): void
 {
@@ -3316,6 +3546,17 @@ function abilityMarkUsed(array &$r, string $seat, int $i, int $n): void
     $k  = $no . '|' . $seat . '|' . $i . '|' . $n;
     if (!isset($r['abilityUse']) || !is_array($r['abilityUse'])) $r['abilityUse'] = [];
     $r['abilityUse'][$k] = (int)($r['abilityUse'][$k] ?? 0) + 1;
+}
+
+// 能力宣言成功后同时记回合级 + 对局级次数。只有卡面写「１ゲームに N 回まで」才加 declare 子表；
+// 与回合级 abilityMarkUsed 成对调用，避免只加一处导致两个上限口径不一致。
+function abilityMarkBoth(array &$r, string $seat, array $hit): void
+{
+    $i = (int)($hit['i'] ?? 0);
+    $n = (int)($hit['n'] ?? 0);
+    abilityMarkUsed($r, $seat, $i, $n);
+    if (abilityGameLimit(sstr($hit['text'] ?? '')) > 0)
+        gameUseBump($r, 'declare', $seat, $i, $n);
 }
 
 // 解析请求里的 ability 字段。返回 null = 这个 op 没带能力字段（老路径，一字不动）。
@@ -3366,6 +3607,18 @@ function chainAbilityEntry(array $r, string $seat, int $i, int $n): array {
         $used = abilityUsedCount($r, $seat, $i, $n);
         if ($used >= $limit)
             return ['ok' => false, 'msg' => '这条能力本回合已经用过 ' . $used . ' 次（上限 ' . $limit . ' 次）'];
+    }
+
+    // ⑦ 对局级宣言次数（Master 2026-12-16）：「１ゲームに N 回まで使用可能」——
+    //    按 (座位, 卡实例, 能力序号) 整局计数，与回合级 ⑥ 互不干扰（一张能力可同时有两种限制）。
+    //    ⚠️ 这是「宣言次数」语义（declare 子表）；「同じ効果はgame中2回以上選べない」是另一套
+    //       effect 子表，由效果解决层处理，不能在预检这里混判（Master 明确要求分开）。
+    $etext = sstr($e['text'] ?? '');
+    $gLimit = abilityGameLimit($etext);
+    if ($gLimit > 0) {
+        $gUsed = gameUseCount($r, 'declare', $seat, $i, $n);
+        if ($gUsed >= $gLimit)
+            return ['ok' => false, 'msg' => '这条能力本局已经用过 ' . $gUsed . ' 次（上限 ' . $gLimit . ' 次）'];
     }
 
     return ['ok' => true, 'i' => $i, 'n' => $n, 'cid' => $cid,
@@ -4255,6 +4508,9 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 // v4.0 P2：能力使用次数也要进快照。undo 若只回滚 chain 不回滚次数，
                 // 玩家撤销一次能力宣言后，那条「1 回合 1 次」的能力仍然算用过了 —— 等于撤销了却用不了。
                 'au' => $r['abilityUse'] ?? [],
+                // 对局级计数也要进快照：undo 掉一次宣言 / 一次回合累加后，计数必须跟着回滚，
+                // 否则玩家撤销后那条「１ゲーム１回」能力仍算用过（与 au 同一个死键问题）。
+                'gu' => $r['gameUse'] ?? null,
                 // 胜负判定也要进快照：undo 掉的可能是「把牌库抽到 0」那一步，
                 // 不回滚 over 就会留下一个「牌库已恢复却已判负」的死局。
                 'ov' => $r['over'] ?? null,
@@ -5264,6 +5520,9 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 // 能力使用次数同理：v4.0 P2 之前压的快照没有 'au'，那时**不动**当前计数
                 // （退回空表会把玩家本回合已用的次数凭空清零 → 可以无限用「1 回合 1 次」的能力）。
                 if (array_key_exists('au', $snap)) $r['abilityUse'] = is_array($snap['au']) ? $snap['au'] : [];
+                // 对局级计数同理：老快照没有 'gu' 时**不动**当前值（退回空会把整局已用次数凭空清零）。
+                if (array_key_exists('gu', $snap) && is_array($snap['gu'])) $r['gameUse'] = $snap['gu'];
+                ensureGameUse($r);
                 // 胜负判定同理：老快照没有 'ov' 时**不动**当前值（退回 null 会把已结束的对局凭空盘活）。
                 if (array_key_exists('ov', $snap)) $r['over'] = $snap['ov'];
                 // マリガン已用标记同理：老快照没有 'mg' 时**不动**（否则撤销会凭空给回换牌机会）
@@ -5337,6 +5596,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     $nTurnStart = triggerOnTurnTiming($r, $tpNow, 'turn_start',
                         ['ターン開始時', '自ターン開始時']);
                     if ($nTurnStart > 0) triggerResolveAll($r, $tpNow, 'immediate');
+                    turnStartGameStack($r, $tpNow);   // IT-0278 集中力等：整局累加，回合结束不消失
                     break;
                 }
                 /* main 阶段（规则 0522 手顺 3-7）：
@@ -5404,6 +5664,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $nTurnStart = triggerOnTurnTiming($r, sstr($r['turn']['tp']), 'turn_start',
                     ['ターン開始時', '自ターン開始時']);
                 if ($nTurnStart > 0) triggerResolveAll($r, sstr($r['turn']['tp']), 'immediate');
+                turnStartGameStack($r, sstr($r['turn']['tp']));  // 新 TP 的 IT-0278 累加
                 break;
             }
             case 'warmup': {
@@ -5664,7 +5925,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     if (isset($abil['err'])) break;
                     $hit = chainAbilityEntry($r, $seat, (int)$abil['i'], (int)$abil['n']);
                     if (($hit['ok'] ?? false) !== true) break;
-                    abilityMarkUsed($r, $seat, (int)$abil['i'], (int)$abil['n']);
+                    abilityMarkBoth($r, $seat, $hit);
                     chainCommitAtomicCost($r, $seat, $op, $seqNext);
                     $items[] = chainAbilityItem($seat, $seqNext, $hit);
                     $r['chain'] = ['items' => array_values($items), 'priority' => chainSeat($seat),
@@ -5802,7 +6063,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     if (($hit['ok'] ?? false) !== true) break;
                     // 次数加算必须落在**预检通过之后**（规则 1143-1144：在主要素指定时加算）。
                     // 被拒的操作绝不能加算 —— 否则玩家点两次被拒的能力，第三次真用就成了「已超限」。
-                    abilityMarkUsed($r, $seat, (int)$abil['i'], (int)$abil['n']);
+                    abilityMarkBoth($r, $seat, $hit);
                     // 使用代偿里的 [T] 与属性费用在**对应成立的这一刻**支付（规则 0603/1164/1197）。
                     // 与 declare 的能力支路同一口径；漏掉这一行，tapIds 会「预检通过、执行不扣」——
                     // 前端看到「已支付」，场上角色却仍是未行动，等于白嫖一次 [T]。
