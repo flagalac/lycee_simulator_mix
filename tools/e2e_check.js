@@ -7751,12 +7751,20 @@ echo json_encode([
   console.log(`\n详情已写入 tools/e2e_last_report.json，耗时 ${Math.round((Date.now() - t0) / 1000)}s`);
 
   // 清理测试房间
-  let cleaned = 0;
+  // ⚠️ 单文件删除也可能被环境级守卫拦（node-safe-delete-shim 的批量确认阈值 /
+  //   回收站失败）。这里必须 try/catch 逐个吞掉 —— 否则**断言全绿也会因为删测试房
+  //   失败**而以 FATAL 退出码 3 收场，让 collab verify 报假红（实测 2026-12-16）。
+  //   残留文件在 server/rooms/ 且已被 .gitignore 忽略，不影响任何断言。
+  let cleaned = 0, keep = 0;
   for (const rid of createdRooms) {
     const f = path.join(ROOT, 'server', 'rooms', rid + '.json');
-    if (fs.existsSync(f)) { fs.unlinkSync(f); cleaned++; }
+    if (fs.existsSync(f)) {
+      try { fs.unlinkSync(f); cleaned++; }
+      catch (e) { keep++; }
+    }
   }
-  console.log(`清理本轮测试房间 ${cleaned}/${createdRooms.length} 个：${createdRooms.join(',')}`);
+  console.log(`清理本轮测试房间 ${cleaned}/${createdRooms.length} 个：${createdRooms.join(',')}`
+    + (keep ? `（${keep} 个被环境删除守卫拦下，残留文件已 gitignore，不影响结果）` : ''));
   try { dom.window.close(); } catch (e) { }
   process.exit(fail.length ? 1 : 0);
 })().catch(e => { console.error('FATAL', e); process.exit(3); });

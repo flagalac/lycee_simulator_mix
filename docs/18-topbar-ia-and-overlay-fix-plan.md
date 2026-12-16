@@ -102,8 +102,12 @@ Master 要求做 docs/15 §9.4 遗留的 5 项。实测发现**两条与旧记�
 在 `#btnToken` 的 `modal()` 回调里，给 `#modal` 挂一个 **capture 阶段** 的 `pointerdown` 监听：
 
 ```js
-$('#btnToken').onclick = () => {
-  const txt = prompt('标记内容'); if (!txt) return;
+// ⚠️ 2026-12-16（P2-4.3）已把原生 prompt() 换成统一弹窗 modalPrompt()：
+//    ① 顺序不能反 —— modalPrompt 内部走 modal()，会复位 tokenDown；
+//       必须先 await 拿到文本，再开「落点提示」这个 modal 挂 capture 监听，
+//       否则监听会被后一次 modal() 清掉，落标记永远不生效（ui_flow L-U49）。
+$('#btnToken').onclick = async () => {
+  const txt = await modalPrompt('标记内容', ''); if (!txt) return;
   const t = txt.trim(); if (!t) return;
   modal(`<h3>点击桌面任意位置放置「${esc(t)}」</h3>
          <div class="hint">点提示框本身或按 Esc 取消</div>`, () => {
@@ -133,9 +137,11 @@ $('#btnToken').onclick = () => {
 
 ### 3.3 验收
 
-- 点 `#btnToken` → `prompt` 输入 → 弹提示 → 点桌面中心 → `state.tokens` 增加 1 条，`x/y` 与点击位置误差 ≤ 4 逻辑 px
+- 点 `#btnToken` → 弹窗输入 → 弹落点提示 → 点桌面中心 → `state.tokens` 增加 1 条，`x/y` 与点击位置误差 ≤ 4 逻辑 px
 - 点内容盒 / 按 Esc → 不落标记，modal 关闭
-- 取消 `prompt` → 不弹 modal
+- 取消输入弹窗 → 不弹落点提示
+- ⚠️ 2026-12-16（P2-4.3）：原生 `prompt()` 已换成统一弹窗（`modalPrompt`），本节验收项随之改写；
+  断言在 `tools/ui_flow_check.js`（L-U49 落标记、I-02 掷骰、F 段卡组新建/删除）
 
 ## 4. 手牌旋转衰减契约
 
@@ -281,9 +287,55 @@ v2.4 把它并入 `renderPile` 后该节点复活，但没人回头改这张表�
 1. **`#tbMoreMenu` 的 z-index 被父级层叠上下文限制**：`#topbar{z-index:52}` 建立上下文，`#tbMoreMenu` 写的 58
    只在顶栏内部比较；面对 `#peekPanel`(55) 与窄屏 `#logPanel`(56) 时整个顶栏仍在下层。
    修它要抬 `#topbar`，会连带改变日志/看牌浮窗的既有层叠 —— 属「信息架构之外的全局层叠决策」，本轮不动。
-2. **`#btnToken` 仍用 `prompt()`** 收集标记内容：阻塞式对话框，期间 `#tbMoreMenu` 保持展开、观感略怪；
-   且部分宿主环境（跨域 iframe / jsdom）没有 `prompt`。改成 modal 内输入框是本该做的一步，但它会连带
-   改动「落点提示」这个 modal 的生命周期，未在本轮范围。
+2. ~~**`#btnToken` 仍用 `prompt()`** 收集标记内容~~ → **已修（2026-12-16，P2-4.3）**：
+   换成统一弹窗 `modalPrompt()`（`#modalPromptInput` / `#modalPromptOk`），落点提示 modal 的生命周期
+   改成「先 await 输入、再开落点提示」两步，详见 §3.2 与 §10.2。
 3. **`#ruleBar` 的 `margin-left:8px` 与 `#tbMain` 的 `gap:8px` 叠加成 16px** 左间距（`rules.css` 不在本轮文件域）。
 4. **手牌 `n > 30`**：`step` 兜底 30 后 n=40 总宽 1274 > 970。`maxTilt=0` 已把旋转溢出解决，
    但纯数量溢出仍在 —— 实际牌局不会到 40 张，未钳制。
+
+---
+
+## §10 界面打磨收官（2026-12-16，另一条 UI 工作线交付）
+
+> 三项都落在前端域（`web/app.js`、`web/style.css`、`web/gallery.js`）+ 测试域（`tools/ui_flow_check.js`），
+> 不触碰服务端契约。任务号沿用该工作线的内部编号（P0-2.1 / P1-3.2 / P2-4.3）。
+
+### 10.1 P0-2.1 战斗 / 连锁主操作条迁出宣言区
+
+- **问题**：`paintBattleBar` / `paintChainBar` 把操作条塞进宣言区标题行（`position:absolute; top:1px; height:16px`），
+  16px 窄条挤在区域名旁边，既压字又抢卡牌的落位空间。
+- **修法**：新增独立宿主 `#hudActionHost`（`app.js` 的 `renderTable()` 内**动态建**，因为每次 `renderTable()`
+  都会清空 `#table`；不能放 `index.html` 静态节点）。宿主必须建在 `#table`（1600×900 逻辑坐标）内，
+  由 `fit()` 的 `transform:scale` 一起缩放；放 `#tableWrap`（屏幕像素坐标）会错位。
+- **样式**从内联 `cssText` 迁到 `style.css` 的 `.hud-action-bar`（z-index 45：高于卡角标 30~32 / 牌堆 40，
+  低于日志 50~56 / 看牌 55 / 顶栏 57）。宿主 `pointer-events:none`、bar 自身 `auto` —— 不吞桌面卡牌拖拽与右键。
+- **兼容**：`.decl-chain-bar` class 与全部按钮 `id` / `dataset` 全部保留（测试断言依赖），
+  只额外加 `.hud-action-bar` 语义 class；`#hudActionHost` 取不到时降级回 `dz.appendChild`，桌面不会整体不渲染。
+
+### 10.2 P2-4.3 原生 `confirm` / `prompt` 换成统一弹窗
+
+- 新增 `modalConfirm(msg)` / `modalPrompt(title, default)`（`app.js`），基于既有 `modal()` / `closeModal()`。
+- **必须 settle**：遮罩点掉 / Esc 关 = 取消，Promise 都要 resolve —— 靠 `modalCancelHook` 兜底，
+  悬挂的 Promise 会让「离开房间 / 重开对局」等流程静默卡死。
+- 落点标记（`#btnToken`）改成**两步**：先 `await modalPrompt` 拿文本，再开落点提示 modal 挂 capture 监听。
+  顺序反了会被后一次 `modal()` 复位 `tokenDown`，落标记永远不生效（L-U49）。
+- 其余替换点：卡组新建 / 删除、离开房间、清空重开、掷骰面数。
+- `gallery.js` 顺带删掉自建的 `#gToast`，统一走 `LyceeApp.toast` —— 两套提示的样式与时序此前不一致。
+
+### 10.3 P1-3.2 场地卡菜单分组
+
+- `fieldCardMenu` 的 `mk()` 扩到 5 参（标题 / 说明 / 快捷组），高频动作用两列网格承载，
+  低频搬运类收进可折叠组（默认展开）；`#modalBox` 限高 65vh + 滚动。
+
+### 10.4 测试改动与坑
+
+- `tools/ui_flow_check.js` 的 `boot()` 原先靠 stub `w.confirm` / `w.prompt` 预设返回值 —— 换成弹窗后 stub 失效，
+  改为新增 `solveModalDialog(ctx, kind, value)`：只认 `#modalConfirmYes` / `#modalPromptInput` / `#modalPromptOk`
+  这几个专用 id（不碰业务弹窗），点击后等 60ms 让 `resolve().then(handler)` 跑完。
+- 操作条断言的查询路径同步改成 `#hudActionHost .decl-chain-bar`（两处：B 段与 W 段）。
+
+### 10.5 验收
+
+- `tools/ui_flow_check.js` **167/167**（条数未变，只是断言写法换了）。
+- `node tools/collab.js verify --full` 全绿：engine 57 · store 37+19 · ast 496 · docs 26 · ui_flow 167 · e2e 352。
