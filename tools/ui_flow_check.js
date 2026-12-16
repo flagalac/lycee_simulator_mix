@@ -158,6 +158,30 @@ async function boot(o) {
   } catch (e) { }
   return { dom, w, errors, dialogs };
 }
+
+/* P2-4.3：app.js 已把原生 confirm/prompt 换成自定义 modal（#modalConfirmYes/#modalPromptInput）。
+ * 测试原先靠 stub w.confirm/w.prompt 预设返回值；现在改为点击后调用本助手驱动新弹窗。
+ * 只认这些专用 id，不碰业务弹窗（二选一 / 菜单），且等待 req 个宏任务让 Promise.then 跑完。 */
+async function solveModalDialog(ctx, kind, value) {
+  const d = ctx.w.document, modal = d.querySelector('#modal');
+  if (!modal || modal.hasAttribute('hidden')) return false;
+  if (kind === 'confirm') {
+    const yes = d.querySelector('#modalConfirmYes');
+    if (!yes) return false;
+    yes.dispatchEvent(new ctx.w.MouseEvent('click', { bubbles: true, cancelable: true, view: ctx.w }));
+  } else {
+    const inp = d.querySelector('#modalPromptInput'), ok = d.querySelector('#modalPromptOk');
+    if (!inp || !ok) return false;
+    if (value !== undefined) {
+      const setter = Object.getOwnPropertyDescriptor(ctx.w.HTMLInputElement.prototype, 'value').set;
+      setter.call(inp, String(value));
+      inp.dispatchEvent(new ctx.w.Event('input', { bubbles: true }));
+    }
+    ok.dispatchEvent(new ctx.w.MouseEvent('click', { bubbles: true, cancelable: true, view: ctx.w }));
+  }
+  await sleep(60);   // 让 resolve().then(handler) 跑完
+  return true;
+}
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /* ────────── 真实事件工具 ────────── */
@@ -367,6 +391,7 @@ function tapOps(w) {
   section('F · 新建与删除卡组');
   const f = await boot({ decks: { '旧卡组': { name: '旧卡组', cards: ['CH-0001'] } }, promptValue: '新卡组A', confirmValue: true });
   click(f.w, '#btnDeckNew');
+  await solveModalDialog(f, 'prompt', '新卡组A');   // P2-4.3：自定义 prompt 弹窗
   await sleep(150);
   chk('F-01', '新建卡组', 'localStorage 含「新卡组A」且为空', JSON.stringify(Object.keys(lsDecks(f.w))), !!lsDecks(f.w)['新卡组A'] && lsDecks(f.w)['新卡组A'].cards.length === 0);
   chk('F-02', '新建后下拉选中新卡组', '#deckSel = 新卡组A', f.w.document.querySelector('#deckSel').value, f.w.document.querySelector('#deckSel').value === '新卡组A');
@@ -375,6 +400,7 @@ function tapOps(w) {
   await sleep(120);
   chk('F-04', '切回旧卡组', '1 张', txt(f.w, '#stats').slice(0, 60), /1/.test(txt(f.w, '#stats')));
   click(f.w, '#btnDeckDel');
+  await solveModalDialog(f, 'confirm', true);      // P2-4.3：自定义 confirm 弹窗
   await sleep(150);
   chk('F-05', '删除当前卡组', '「旧卡组」从 storage 消失', JSON.stringify(Object.keys(lsDecks(f.w))), !lsDecks(f.w)['旧卡组']);
 
@@ -483,8 +509,8 @@ function tapOps(w) {
   const topBtns = [...h1.w.document.querySelectorAll('#topbar button')].map(b => b.textContent.trim());
   chk('I-01', '顶栏含掷骰/硬币/撤销/手牌排列', '4 个动态按钮在', JSON.stringify(topBtns), topBtns.some(t => /掷骰/.test(t)) && topBtns.some(t => /硬币/.test(t)) && topBtns.some(t => /撤销/.test(t)) && topBtns.some(t => /手牌/.test(t)));
   const diceBtn = [...h1.w.document.querySelectorAll('#topbar button')].find(b => /掷骰/.test(b.textContent));
-  h1.w.prompt = () => '6';
   diceBtn && diceBtn.dispatchEvent(new h1.w.MouseEvent('click', { bubbles: true, view: h1.w }));
+  await solveModalDialog(h1, 'prompt', '6');   // P2-4.3：自定义 prompt 弹窗（原 w.prompt stub 已失效）
   await sleep(500);
   const st3 = await stateOf(h1.w.LyceeApp.getMe().token);
   chk('I-02', '点掷骰写入日志', 'log 含骰', ((st3.log || []).slice(-2).map(l => l.m) || []).join(' | '), (st3.log || []).slice(-2).some(l => /骰/.test(l.m || '')));
@@ -562,9 +588,9 @@ function tapOps(w) {
     stubTableRect(h1.w);
     const tokenBtn = dI.querySelector('#btnToken');
     const tokBefore = (((h1.w.LyceeApp.getState() || {}).tokensUi) || []).length;
-    const prevPrompt = h1.w.prompt;
-    h1.w.prompt = () => '测试标记';            // I-02 把 prompt 换成了返回 '6'，这里覆盖
     tokenBtn && tokenBtn.dispatchEvent(new h1.w.MouseEvent('click', { bubbles: true, cancelable: true, view: h1.w }));
+    // P2-4.3：自定义 prompt；resolve 后 btnToken handler 会再开一次 modal 挂落点 capture 监听。
+    await solveModalDialog(h1, 'prompt', '测试标记');
     await sleep(80);
     const modalOpen49 = !dI.querySelector('#modal').hasAttribute('hidden');
     const r49 = dI.querySelector('#table').getBoundingClientRect();
@@ -679,7 +705,7 @@ function tapOps(w) {
       'docs/09 §4.4 与 docs/18 §1：右键空白格菜单曾标未完成，2026-11-01 复核为已实现（docs/09 进度表已更新），v2.5 起由 L-U53 守源码+DOM 双段 —— 谁把 oncontextmenu 改回 #table.onclick'
       + '（和 #btnToken 同一个陷阱）或删掉 slotAt 反查，这条会立刻红');
     h1.w.eval('closeModal()');
-    h1.w.prompt = prevPrompt;                 // 还回 I-02 的 stub，别影响 J 段
+    // P2-4.3：原生 prompt stub 已移除，无需还原
   }
 
   /* ─────── J. 死按钮扫描（场景化：先摆好前置状态再点） ─────── */
@@ -3172,7 +3198,7 @@ function tapOps(w) {
     const chain3 = (dec3 && !dec3.err && dec3.chain) ? dec3.chain : null;
     const seat3 = join3.seat;
     await sleep(1200);                            // 等 700ms 轮询把新 rev 拉回来并重绘
-    const bar3 = w3.document.querySelector('#table .zone.decl-zone[data-seat="1"] .decl-chain-bar');
+    const bar3 = w3.document.querySelector('#hudActionHost .decl-chain-bar');   // P0-2.1：操作条已迁出宣言区
     const barTxt3 = bar3 ? String(bar3.textContent || '') : '';
     const barTitle3 = bar3 ? String(bar3.getAttribute('title') || '') : '';
     const ruleHit3 = /规则\s*[0-9０-９]/.test(barTxt3 + barTitle3);
@@ -3603,7 +3629,7 @@ function tapOps(w) {
     const handImgAt = (w, id) => w.document.querySelector(
       `#table .zone[data-zone="hand"][data-seat="1"] .cardimg[data-cardid="${id}"]`);
     const modalShown = w => (w.document.querySelector('#modal') || {}).hidden === false;
-    const barOf = w => w.document.querySelector('#table .zone.decl-zone[data-seat="1"] .decl-chain-bar');
+    const barOf = w => w.document.querySelector('#hudActionHost .decl-chain-bar');   // P0-2.1：操作条已迁出宣言区
 
     /* ── B-U01 带 slot 的 declare wire ──
        契约（docs/31 §1 #3）：自动结算开着时「手牌 → 自己格位」= declare{ids, slot}，

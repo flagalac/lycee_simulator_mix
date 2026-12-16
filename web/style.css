@@ -372,12 +372,7 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
 .gcard .gcnt{position:absolute;right:3px;bottom:3px;background:#000c;color:#ffd76a;
   font-weight:700;font-size:11px;padding:1px 5px;border-radius:8px;line-height:1.35;pointer-events:none}
 .gempty{grid-column:1/-1;text-align:center;color:var(--tx2);padding:30px 10px;font-size:13px;line-height:1.6}
-/* 加卡后的轻量回执（gallery.js 自有 toast，独立于 app.js 的 #lyceeToast） */
-#gToast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%) translateY(6px);z-index:99998;
-  padding:8px 16px;border-radius:10px;background:rgba(18,24,32,.95);color:var(--tx);font-size:13px;
-  border:1px solid var(--line);box-shadow:0 6px 22px #000a;pointer-events:none;
-  opacity:0;transition:opacity .16s,transform .16s;white-space:nowrap;max-width:70vw}
-#gToast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+/* P2-4.3：gallery 的独立 #gToast 已移除，统一走 app.js 的 #lyceeToast */
 /* 窄屏（对局浮层内左右两栏更挤）时缩小下限列宽，保证仍有 3~4 列 */
 @media (max-width:900px){
   .cardlist.gmv{grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:6px;padding:6px}
@@ -441,6 +436,32 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
   border:1px solid var(--line);border-radius:5px;
   pointer-events:auto;cursor:pointer;user-select:none}
 .pile-btn:hover{color:var(--tx);background:var(--panel2);border-color:var(--acc2)}
+
+/* ══ P0-2.1 战斗 / 连锁 HUD 主操作条 ════════════════════════════════════
+   挂在 #table（1600×900 逻辑坐标）内，由 fit() 一起缩放。宿主 pointer-events:none
+   只作定位框，bar 自身 auto，避免吞掉桌面卡牌的拖拽 / 右键。
+   z-index:45 = 高于卡角标(30~32)/牌堆按钮(40)、低于日志(50/56)/看牌(55)/顶栏(57)。 */
+#hudActionHost{position:absolute;left:50%;bottom:34px;transform:translateX(-50%);
+  z-index:45;display:flex;flex-direction:column;align-items:center;gap:6px;
+  pointer-events:none;max-width:1180px;width:max-content}
+.hud-action-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center;
+  min-height:36px;padding:6px 14px;border-radius:12px;
+  background:rgba(18,22,30,.92);backdrop-filter:blur(6px);
+  border:1px solid rgba(126,203,224,.45);box-shadow:0 6px 20px rgba(0,0,0,.45);
+  font-size:13px;color:#e8eaf0;pointer-events:auto}
+.hud-action-bar.battle-bar{border-color:rgba(232,84,63,.55)}
+.decl-chain-text{font-size:13px;font-weight:600;line-height:1.35}
+.decl-chain-btn{height:28px;padding:0 12px;font-size:12px;font-weight:700;border-radius:7px}
+
+/* ══ P1-3.2 fieldCardMenu 分组 ═══════════════════════════════════════════
+   快捷区两列网格承载高频动作；折叠组默认 open（见 app.js 注释）。总高 ≤65vh。 */
+.menu-quick-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:8px}
+.menu-quick-grid .mitem{margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.menu-quick-grid .mitem-attack{background:var(--acc);border-color:var(--acc);color:#fff}
+.menu-group{margin:6px 0;border-top:1px solid var(--line);padding-top:6px}
+.menu-group summary{cursor:pointer;font-size:12px;color:var(--tx2);padding:2px 0;user-select:none}
+.menu-group[open] summary{margin-bottom:6px}
+#modalBox{max-height:65vh;overflow:auto}
 .pile-btn:active{transform:translateY(1px)}
 /* 空堆（如 0 张墓地的「洗」）给禁用态而非隐藏，保持按钮位置稳定、不跳版 */
 .pile-btn:disabled{opacity:.4;color:var(--tx2);border-color:var(--line);cursor:not-allowed}

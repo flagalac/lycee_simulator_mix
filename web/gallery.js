@@ -16,7 +16,7 @@
     '<text x="63" y="97" font-size="26" text-anchor="middle" fill="#4a5a70">L</text></svg>');
 
   let mode = readMode();
-  let hoverTimer = null, closeTimer = null, ourCid = null, overPanel = false, toastTimer = null;
+  let hoverTimer = null, closeTimer = null, ourCid = null, overPanel = false;
 
   /* ══════════ 基础设施 ══════════ */
   function readMode() {
@@ -45,17 +45,11 @@
     m = /([a-z]+)_(\d+)([A-Z]?)_l\.jpg/i.exec(src); if (m) return m[1].toUpperCase() + '-' + m[2] + m[3];
     return null;
   }
-  // app.js 没有导出 toast，这里自建一个极轻的（独立 id，不与 app 的 #lyceeToast 抢）
+  // P2-4.3：toast 走 app.js 已导出的统一通道（LyceeApp.toast，app.js:3328），
+  // 不再自建 #gToast —— 独立 id 曾导致两套提示样式与时序不一致。
   function toast(msg) {
-    let el = document.getElementById('gToast');
-    if (!el) {
-      el = document.createElement('div'); el.id = 'gToast';
-      document.body.appendChild(el);
-    }
-    el.textContent = msg;
-    el.classList.add('on');
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.remove('on'), 1600);
+    const a = window.LyceeApp;
+    if (a && typeof a.toast === 'function') a.toast(msg);
   }
   // 卡组当前张数：app.js 未导出 deck 数组，从 #deckList 的 tile（.dcnt）反读，两个构筑器共用同一 deck
   function deckCounts() {

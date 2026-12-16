@@ -102,7 +102,7 @@ function paintBattleBar(dz, p) {
   const b = S && S.battle;
   if (!b) return;                             // 没有战斗 ⇒ 静默不画
   const bar = document.createElement('div');
-  bar.className = 'decl-chain-bar battle-bar';   // 复用链条的样式，只加一个语义 class 便于差异
+  bar.className = 'decl-chain-bar hud-action-bar battle-bar';   // 保留 decl-chain-bar（测试断言依赖），hud-action-bar 提供 HUD 样式
   bar.id = 'battleBar';
   bar.dataset.phase = String(b.ph || '');
   bar.dataset.priority = String(b.pri || '');
@@ -188,7 +188,10 @@ function paintBattleBar(dz, p) {
         () => op({ op: 'battleResolve' }));
     }
   }
-  dz.appendChild(bar);
+  // P0-2.1：挂到独立 HUD 宿主，不再挤在宣言区 16px 标题行。
+  // 宿主取不到（旧缓存 / 第三方页面）时优雅降级回 dz，避免「桌面整个不渲染」。
+  const host = document.getElementById('hudActionHost') || dz;
+  host.appendChild(bar);
 }
 
 /* ── シールド区数量角标（规则 0450）───────────────────────────────────────
@@ -1038,7 +1041,7 @@ function applySeatGating() {
  */
 async function leaveRoom() {
   if (!me.room) return backToLobby();
-  if (!confirm('确定离开房间？座位会被释放')) return;
+  if (!await modalConfirm('确定离开房间？座位会被释放')) return;
   const room = me.room, token = me.token;
   let res = null, err = null;
   try {
@@ -1713,7 +1716,7 @@ function paintChainBar(dz, p) {
   if (!ch || !Array.isArray(ch.items) || !ch.items.length) return;   // 空链 / 旧房间 ⇒ 静默不画
   const mine = ch.priority === mySeat();
   const bar = document.createElement('div');
-  bar.className = 'decl-chain-bar';
+  bar.className = 'decl-chain-bar hud-action-bar';   // 保留 decl-chain-bar（测试断言依赖）
   bar.dataset.window = String(ch.window || '');
   bar.dataset.priority = String(ch.priority || '');
   const label = document.createElement('span');
@@ -1770,13 +1773,10 @@ function paintChainBar(dz, p) {
       label.textContent = chainBarLabel(ch) + ' · 还有 ' + unpaid + ' 条没付清费用';
     }
   }
-  // 只用内联样式（style.css 不在本任务域内）：塞进区名那一行（0..17px），槽从 18px 起，不会压住卡
-  bar.style.cssText = 'position:absolute;left:66px;right:26px;top:1px;height:16px;line-height:16px;'
-    + 'display:flex;align-items:center;gap:6px;padding:0 6px;border-radius:8px;font-size:11px;'
-    + 'color:#cbe4ff;background:rgba(90,167,232,.18);border:1px solid rgba(90,167,232,.45);'
-    + 'white-space:nowrap;overflow:hidden;pointer-events:none';
-  for (const b of bar.querySelectorAll('.decl-chain-btn')) b.style.pointerEvents = 'auto';
-  dz.appendChild(bar);
+  // P0-2.1：样式交给 style.css 的 .hud-action-bar（原 16px 内联窄条已废弃）。
+  // 保留 .decl-chain-bar class 与全部按钮 id / dataset —— 测试断言依赖它们。
+  const host = document.getElementById('hudActionHost') || dz;
+  host.appendChild(bar);
 }
 // 公开徽标（👁）由 extras.js 实现（读 state.revealedIds，服务端仅回传给 reveal 操作者本人）；
 // 此处无需重复实现。reveal 功能本身由服务端双视角保证，正常可用。
@@ -1812,6 +1812,12 @@ function renderTable() {
   const fl = $('#firstLabel'); if (fl) fl.textContent = '';
   const t = $('#table'); const keep = drag?.el;
   t.innerHTML = '';
+  // P0-2.1：战斗 / 连锁主操作条的独立宿主。必须建在 #table（1600×900 逻辑坐标）内，
+  // 由 fit() 的 transform:scale 一起缩放；不能放 #tableWrap（那是屏幕像素坐标，缩放后会错位）。
+  // 每次 renderTable() 都清空 #table，所以宿主只能在这里重建，不能只放 index.html 静态节点。
+  const hudHost = document.createElement('div');
+  hudHost.id = 'hudActionHost';
+  t.appendChild(hudHost);
   paintOverBanner(t);
   // zones — 先画对手那半屏、最后画自己那半屏，保证自己的 DOM 在上层
   // （槽位与真实座位号解耦：屏幕上下半屏只取决于「我 / 对手」，见 slotOf）
@@ -2556,6 +2562,40 @@ function modal(html, mount) {
   // 玩家体会是「点好几下偶尔关一次」—— 这才是 docs/15 §3 那条 bug 的根因。
   if (mount) mount(b);
 }
+/* ── P2-4.3 统一确认 / 输入弹窗（替代浏览器原生 confirm / prompt）──────────
+   基于现有 modal() / closeModal()。关键：未确认就关闭（遮罩 / Esc）= 取消，Promise 必须 settle，
+   不能悬挂 —— closeModal() 里的 modalCancelHook 就是为这类「收集输入」流程准备的。 */
+function modalConfirm(msg) {
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = v => { if (settled) return; settled = true; modalCancelHook = null; resolve(v); };
+    modal(`<h3>请确认</h3>
+      <div class="hint" id="modalConfirmText">${esc(String(msg || ''))}</div>
+      <div class="row"><button class="primary" id="modalConfirmYes">确定</button><button id="modalConfirmNo">取消</button></div>`, b => {
+      b.querySelector('#modalConfirmYes').onclick = () => { finish(true); closeModal(); };
+      b.querySelector('#modalConfirmNo').onclick = () => { finish(false); closeModal(); };
+      b.querySelector('#modalConfirmYes').focus?.();
+      modalCancelHook = () => finish(false);
+    });
+  });
+}
+function modalPrompt(title, defaultVal) {
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = v => { if (settled) return; settled = true; modalCancelHook = null; resolve(v); };
+    modal(`<h3>${esc(String(title || ''))}</h3>
+      <div class="row"><input id="modalPromptInput" type="text" value="${esc(String(defaultVal ?? ''))}" style="flex:1"></div>
+      <div class="row"><button class="primary" id="modalPromptOk">确定</button><button id="modalPromptCancel">取消</button></div>`, b => {
+      const inp = b.querySelector('#modalPromptInput');
+      const ok = () => { finish(inp.value); closeModal(); };
+      b.querySelector('#modalPromptOk').onclick = ok;
+      b.querySelector('#modalPromptCancel').onclick = () => { finish(null); closeModal(); };
+      inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); ok(); } });
+      inp.focus?.(); inp.select?.();
+      modalCancelHook = () => finish(null);
+    });
+  });
+}
 function closeModal(){
   // 所有关闭路径（点遮罩 / Esc / 菜单项 / #btnToken 落点后自关）都经过这里，所以
   // 「武装中的落标记监听」必须在这里摘掉。只在 modal() 开头摘是不够的：
@@ -2827,11 +2867,19 @@ function emptySlotMenu(p, slot) {
 }
 function fieldCardMenu(p, c) {
   modal(`<h3>${c.c?esc(cname(c.c)):'??'}（${p==='2'?'2P':'1P'} 场地${c.slot?' · '+esc(c.slot):''}${c.f?'':' · 背面'}）</h3>`, b=>{
-    // 第三参 = 可选 title、第四参 = 可选附加 class：菜单项按钮此前没有 title，[T] 支付那一项必须写清 1289 的
-    // 対象限制，否则玩家会把「点了没反应」（服务端按 1289 拒）当成 bug；附加 class 只给样式代理留钩子，无 CSS 时外观不变
-    const mk=(l,f,tip,cls)=>{const x=document.createElement('button');x.className='mitem'+(cls?' '+cls:'');x.textContent=l;if(tip)x.title=tip;x.onclick=()=>{closeModal();f();};b.appendChild(x);};
+    // 第三参 = 可选 title、第四参 = 可选附加 class、第五参 = 可选分组容器（P1-3.2）。
+    // [T] 支付那一项必须写清 1289 的対象限制，否则玩家会把「点了没反应」当成 bug。
+    // ⚠️ 所有项都仍是 .mitem 且仍在 #modalBox 后代（测试按文案 find .mitem，不按索引）。
+    const mk=(l,f,tip,cls,host)=>{const x=document.createElement('button');x.className='mitem'+(cls?' '+cls:'');x.textContent=l;if(tip)x.title=tip;x.onclick=()=>{closeModal();f();};(host||b).appendChild(x);return x;};
+    // P1-3.2：三层视觉分组。快捷区 2 列网格承载高频规则动作；区域移动 / 微调各入一组。
+    // 折叠组必须 open —— 默认折叠会把「→墓地」等高频项藏起来，且测试会向组内按钮派发 click。
+    const quick=document.createElement('div');quick.className='menu-quick-grid';b.appendChild(quick);
+    const moves=document.createElement('details');moves.className='menu-group';moves.open=true;
+    moves.innerHTML='<summary>移动到其他区域…</summary>';b.appendChild(moves);
+    const fine=document.createElement('details');fine.className='menu-group';fine.open=true;
+    fine.innerHTML='<summary>属性与状态微调…</summary>';b.appendChild(fine);
     if (isMine(p)) {
-      mk(c.f?'翻到背面':'翻到正面', ()=>op({op:'flip', ids:[c.i]}));
+      mk(c.f?'翻到背面':'翻到正面', ()=>op({op:'flip', ids:[c.i]}), '', '', fine);
       // ── [T] 使用代价支付（规则 1282-1296）── 758/9728 张卡带 [T]，这是最高频的一步。
       // v1.6 起支付＝**原地旋转**：卡留在原格、r=1，道具也留在原地，所以这里不再有「搬去某区」的分支。
       // 分流只看 r（＝是否已行动，规则 499-506）：
@@ -2843,7 +2891,8 @@ function fieldCardMenu(p, c) {
           mk('唤醒（取消已行动）',
              ()=>op({op:'wakeup', ids:[c.i]}),
              '把「已行动」恢复为「未行动」：同回合内同一角色只能唤醒一次，'
-             + '超出时服务端会拒绝且不改 rev。这不是 rotate —— rotate 只改摆放方向，不解除「已行动」状态');
+             + '超出时服务端会拒绝且不改 rev。这不是 rotate —— rotate 只改摆放方向，不解除「已行动」状态',
+             '', quick);
         } else if (c.jt) {
           /* 登場ターン制限（规则 1435-1436）：刚登场的角色本回合不能付 [T]。
              这里**先把理由摆出来**而不是让玩家点了再吃一个红字 ——
@@ -2852,19 +2901,19 @@ function fieldCardMenu(p, c) {
           mk('支付 [T]（本回合不可）',
              ()=>{},
              '这个角色刚登场：本回合不能支付 [T]，也**不能靠唤醒解除**（唤醒解除的是「已行动」，'
-             + '不是登场回合限制）。到自己回合开始时自动解除');
+             + '不是登场回合限制）。到自己回合开始时自动解除', '', quick);
         } else {
           mk('支付 [T]（使用代价）',
              ()=>op({op:'pay', ids:[c.i]}),
              '对象必须是「未行动」状态的角色卡：支付后该角色**原地**转为「已行动」（转 90°），'
              + '卡不离开场地格、道具也不搬走。服务端拒绝时 rev 不变',
-             'mitem-pay');   // 样式钩子：交给样式代理 D 做视觉区分，无对应 CSS 时与普通 .mitem 完全一致
+             'mitem-pay', quick);   // 快捷区 + 样式钩子（无对应 CSS 时外观与普通 .mitem 一致）
         }
       }
       // 非角色（道具/场地/事件）的 r=1 只是摆放方向（规则 144-145），保持 rotate 手动取消；
       // 角色的 r=1 是规则状态，服务端会拒绝 rotate（提示走唤醒），所以对角色隐藏这一项。
       if (c.r === 1 && !isCharCard(c)) {
-        mk('取消横置', ()=>op({op:'rotate', ids:[c.i]}), '横置只是摆放方向，转回来不影响任何「已行动」状态');
+        mk('取消横置', ()=>op({op:'rotate', ids:[c.i]}), '横置只是摆放方向，转回来不影响任何「已行动」状态', '', fine);
       }
       // ── 攻击宣言（规则 0850 / 1801-1805）──
       // 只有「自己 AF 上、未行动、自己回合的主要阶段」才显示。
@@ -2874,7 +2923,8 @@ function fieldCardMenu(p, c) {
         mk('⚔ 攻击（宣言）',
           ()=>op({op:'attack', ids:[c.i]}),
           '宣言攻击：由你选中的这个角色发起。对方接下来可以指定同列的防御者，也可以不指定（不指定则直接对你方牌库造成伤害）。'
-          + '攻击后该角色会转为「已行动」，务必确认它还没行动过');
+          + '攻击后该角色会转为「已行动」，务必确认它还没行动过',
+          'mitem-attack', quick);
       }
       // ── サポート（规则 0817 / docs/36 p15）──
       // 入口挂在**被加强的那张卡**上：玩家想的是「我要加强这张」，不是「派谁去支援」。
@@ -2884,37 +2934,38 @@ function fieldCardMenu(p, c) {
         mk('支援（加强这张）',
           ()=>supportForTarget(c.i),
           '用一个与战斗角色相邻、且未行动的角色支援：支付它的行动状态，'
-          + '给这张卡加能力值（在 AF 加 AP，在 DF 加 DP，数值 = 支援者的 SP）。修正到战斗结束时消失');
+          + '给这张卡加能力值（在 AF 加 AP，在 DF 加 DP，数值 = 支援者的 SP）。修正到战斗结束时消失',
+          '', quick);
       }
       // 手动横放：给「卡效要求把卡横出去」这类场景留的口子（任意 layer 都能放，横置区不挑层）。
       // 已行动（r=1）的卡不给这一项：[T] 代償的状态不能靠搬运来「伪装解除」，也不能顺手把它扔进横置区。
       if (c.r !== 1) {
         mk('→ 横置区（手动 · 卡效横放）', ()=>op({op:'move', ids:[c.i], zone:'tapped', dstSeat:p}),
            '把卡横着放进横置区（卡效「横に置く」的暂存区，与「已行动」无关；「已行动」只有付 [T] 才会产生）。'
-           + '支付 [T] 代償请改用「支付 [T]」—— 那个才产出「已行动」状态');
+           + '支付 [T] 代償请改用「支付 [T]」—— 那个才产出「已行动」状态', '', moves);
       }
-      mk('→ 手牌', ()=>op({op:'move', ids:[c.i], zone:'hand'}));
-      mk('→ 我方卡组顶', ()=>op({op:'move', ids:[c.i], zone:'deck', where:'top'}));
-      mk('→ 墓地', ()=>op({op:'move', ids:[c.i], zone:'trash'}));
-      mk('→ 除外', ()=>op({op:'move', ids:[c.i], zone:'exile'}));
+      mk('→ 手牌', ()=>op({op:'move', ids:[c.i], zone:'hand'}), '', '', moves);
+      mk('→ 我方卡组顶', ()=>op({op:'move', ids:[c.i], zone:'deck', where:'top'}), '', '', moves);
+      mk('→ 墓地', ()=>op({op:'move', ids:[c.i], zone:'trash'}), '', '', moves);
+      mk('→ 除外', ()=>op({op:'move', ids:[c.i], zone:'exile'}), '', '', moves);
       // シールド（盾区）：规则 0831-0845 里它是**独立卡片置き场**、表向き公开、有顺序。
       // 2026-12-09 发现：此前**没有任何界面入口**能把卡放进盾区（服务端有 shieldAdd op，前端从不发送），
       // 而开局空盾是符合规则的（只有「シールド＋１/＋Ｘ」这类效果会往里放卡），
       // 所以这等于「手工桌面下盾区永远用不了」。补一个搬运入口，走统一 move（与其它区同一实现）。
       mk('→ 盾区（シールド）', ()=>op({op:'move', ids:[c.i], zone:'shield'}),
          '把这张卡放进自己的盾区。盾区是公开区、有顺序；受到战斗伤害时可以选择用盾区 1 张代替牌库破弃'
-         + '（仍算受到 1 点伤害）。开局时盾区是空的 —— 只有「シールド＋１/＋Ｘ」这类效果会往里放卡');
+         + '（仍算受到 1 点伤害）。开局时盾区是空的 —— 只有「シールド＋１/＋Ｘ」这类效果会往里放卡', '', moves);
       // 送对方场地沿用同一字母：格位是持有者视角，对方用自己的 G~L
       // 守卫：本菜单的卡在**己方 field** 上（fieldCardMenu 只由 renderField 调用），
       // deployBlocked 只认「手里还有这张卡」⇒ 这里恒放行；留着是防菜单被复用到手牌入口时漏拦。
-      mk('→ 对方场地', ()=>{ if (deployBlocked([c.i])) return; op({op:'move', ids:[c.i], zone:'field', dstSeat:p==='1'?'2':'1', ...(c.slot?{slot:c.slot}:{})}); });
+      mk('→ 对方场地', ()=>{ if (deployBlocked([c.i])) return; op({op:'move', ids:[c.i], zone:'field', dstSeat:p==='1'?'2':'1', ...(c.slot?{slot:c.slot}:{})}); }, '', '', moves);
       // —— M2 新 op（仅自己的牌可操作，服务端亦校验座位）——
-      mk('叠放其他卡到此…', ()=>stackMenu(p, c));
-      mk('加标记…', ()=>markerMenu(p, c));
+      mk('叠放其他卡到此…', ()=>stackMenu(p, c), '', '', fine);
+      mk('加标记…', ()=>markerMenu(p, c), '', '', fine);
       /* 能力值修正（规则 0910 / 406）：服务端 `modify` op 只存**修正值**（卡上 `md`），
          原始 AP 永不改 —— 因为战斗判定用当前值、伤害用原始值，两者必须分开。
          这里给 ±1 快捷键 + 手输框：`AP＋１`/`AP－４` 这类效果很常见，点两下就完事。 */
-      mk('能力值修正…', ()=>modifyMenu(p, c));
+      mk('能力值修正…', ()=>modifyMenu(p, c), '', '', fine);
       /* ダウン（规则 2654-2660）：**标记 / 解除 / 兑现** 是规则上的三个不同时点，所以分成三项。
          2026-12-09 发现：界面一直能**显示** ダウン（`addDownBadge` / `.dn` 角标），
          却**没有任何入口设置或解除它**（服务端有 `down` op，前端从不发送）——
@@ -2926,21 +2977,21 @@ function fieldCardMenu(p, c) {
         if (!isDowned(c)) {
           mk('标记「ダウン」', ()=>op({op:'down', mode:'mark', ids:[c.i]}),
              '给这张角色标记「ダウンする情報」。卡**留在场上、不破弃** —— '
-             + '效果造成的ダウン不一定立刻破弃（有些卡会在「ダウンしたとき」触发）');
+             + '效果造成的ダウン不一定立刻破弃（有些卡会在「ダウンしたとき」触发）', '', quick);
         } else {
           mk('解除「ダウン」', ()=>op({op:'down', mode:'clear', ids:[c.i]}),
-             '撤销ダウン标记（「ダウンしない」等情形）。卡仍在场上');
+             '撤销ダウン标记（「ダウンしない」等情形）。卡仍在场上', '', quick);
           mk('兑现ダウン → 破弃', ()=>op({op:'down', mode:'resolve', ids:[c.i]}),
              '把已标记的ダウン兑现成破弃送进墓地（战斗结果里就是这么处理的）。'
-             + '「ダウンしたとき」的誘発会先登记，解决时机在战斗结束时');
+             + '「ダウンしたとき」的誘発会先登记，解决时机在战斗结束时', '', quick);
         }
       }
-      mk('公开给对手…', ()=>revealMenu(p, c));
+      mk('公开给对手…', ()=>revealMenu(p, c), '', '', fine);
     } else {
-      mk('→ 墓地', ()=>op({op:'move', ids:[c.i], zone:'trash'}));
+      mk('→ 墓地', ()=>op({op:'move', ids:[c.i], zone:'trash'}), '', '', moves);
     }
     // 撤销本座位上一步（观战者无意义，故限定玩家席）
-    if (me.seat==='1' || me.seat==='2') mk('↩ 撤销上一步', ()=>doUndo());
+    if (me.seat==='1' || me.seat==='2') mk('↩ 撤销上一步', ()=>doUndo(), '', '', fine);
   });
 }
 // 横置区卡片菜单（v1.6，docs/13 §5）：这里只有**普通搬运**（回场上 / 回手牌 / 回墓地），
@@ -3150,8 +3201,8 @@ function init() {
     $('#btnCreate').onclick = ()=>{ $('#createBox').hidden = !$('#createBox').hidden; };
     $('#btnDoCreate').onclick = createRoom;
     $('#btnJoin').onclick = joinRoom;
-    $('#btnDeckNew').onclick = ()=>{ const n=prompt('新卡组名'); if(!n) return; const d=decks(); d[n]={name:n,cards:[]}; saveDecks(d); refreshDeckSel(); $('#deckSel').value=n; $('#deckName').value=n; setDeck([]); deckChanged(); toast(`已新建「${n}」（空卡组）`); };
-    $('#btnDeckDel').onclick = ()=>{ const n=$('#deckSel').value; if(!n||!confirm('删除 '+n+'?')) return; const d=decks(); delete d[n]; saveDecks(d); refreshDeckSel(); setDeck([]); deckChanged(); toast(`已删除「${n}」`); };
+    $('#btnDeckNew').onclick = async ()=>{ const n=await modalPrompt('新卡组名',''); if(!n) return; const d=decks(); d[n]={name:n,cards:[]}; saveDecks(d); refreshDeckSel(); $('#deckSel').value=n; $('#deckName').value=n; setDeck([]); deckChanged(); toast(`已新建「${n}」（空卡组）`); };
+    $('#btnDeckDel').onclick = async ()=>{ const n=$('#deckSel').value; if(!n||!await modalConfirm('删除 '+n+'?')) return; const d=decks(); delete d[n]; saveDecks(d); refreshDeckSel(); setDeck([]); deckChanged(); toast(`已删除「${n}」`); };
     $('#btnExport').onclick = doExport; $('#btnImport').onclick = doImport;
     $('#btnExport2').onclick = doExport; $('#btnImport2').onclick = doImport;
     // 保存语义：名称框留空 = 覆盖当前选中卡组；无选中卡组时才回退「我的卡组」
@@ -3181,7 +3232,7 @@ function init() {
         toast('已出拳，等待对方…');
       });
     };
-    $('#btnRestart').onclick = ()=>{ if (confirm('清空全场并重新开局？')) op({op:'restart'}); };
+    $('#btnRestart').onclick = async ()=>{ if (await modalConfirm('清空全场并重新开局？')) op({op:'restart'}); };
     $('#btnLog').onclick = toggleLogPanel;
     // v4.0 自动结算开关（docs/28 §2）：默认开（index.html 里 aria-pressed="true"），
     // 实际状态以 localStorage['lycee_auto_resolve'] 为准 —— 刷新后按存档回填，否则玩家会以为开关「自己跳回去了」
@@ -3198,8 +3249,10 @@ function init() {
     // （旧实现的症状：点一下桌面只是触发 bindModalDismiss 的 closeModal，标记从没落下）。
     // 修法：在 #modal 上挂 **capture 阶段** 的 pointerdown，抢先于 bindModalDismiss 的 bubble 监听，
     // 处理完 stopPropagation 挡住它，否则同一按会被关两次 modal。
-    $('#btnToken').onclick = ()=>{
-      const txt = prompt('标记内容'); if (!txt) return;
+    $('#btnToken').onclick = async ()=>{
+      // ⚠️ 顺序不能反：modalPrompt 内部走 modal() 会复位 tokenDown；必须等它 resolve 拿到文本后，
+      // 再调下面的 modal() 挂落点 capture 监听，否则监听被后一次 modal() 清掉，落标记永远不生效（L-U49）。
+      const txt = await modalPrompt('标记内容', ''); if (!txt) return;
       const t = txt.trim(); if (!t) return;
       modal(`<h3>点击桌面任意位置放置「${esc(t)}」</h3>
              <div class="hint">点桌面外空白处或按 Esc 取消</div>`, () => {
@@ -3257,7 +3310,7 @@ function init() {
     mkTop('🔗 观战链接', '复制只读观战链接（第三人打开即自动成为观战）', copyWatchLink);
     // 三个玩家专属按钮：disabled 已由 applySeatGating() 设置；handler 内再守一道，
     // 防 dispatchEvent 等程序化调用绕过 disabled（jsdom/脚本可绕过，真实浏览器不可）。
-    mkTop('🎲掷骰', '掷骰子（可指定面数 2-100）', () => { if (!isSeatPlayer()) return; const n = prompt('骰子面数 (2-100)', '6'); if (!n) return; const v = Math.max(2, Math.min(100, parseInt(n) || 6)); op({op:'roll', n:v}); }, 'btnDice');
+    mkTop('🎲掷骰', '掷骰子（可指定面数 2-100）', async () => { if (!isSeatPlayer()) return; const n = await modalPrompt('骰子面数 (2-100)', '6'); if (!n) return; const v = Math.max(2, Math.min(100, parseInt(n) || 6)); op({op:'roll', n:v}); }, 'btnDice');
     mkTop('🪙硬币', '抛硬币（表/裏）', () => { if (!isSeatPlayer()) return; op({op:'coin'}); }, 'btnCoin');
     // 撤销：显式指 #tbMain（常驻区），不跟进下拉菜单
     mkTop('↩撤销', '撤销本座位上一步', () => { if (!isSeatPlayer()) return; doUndo(); }, 'btnUndo', '#tbMain');
