@@ -124,9 +124,11 @@ function paintBattleBar(dz, p) {
     + '卡面效果给出「優先」情報时，可用「标记優先」让本场战斗按優先判定。';
   bar.appendChild(label);
 
-  const mkBtn = (id, text, tip, fn) => {
+  const mkBtn = (id, text, tip, fn, primary) => {
     const x = document.createElement('button');
-    x.type = 'button'; x.id = id; x.className = 'decl-chain-btn'; x.textContent = text; x.title = tip;
+    x.type = 'button'; x.id = id;
+    x.className = 'decl-chain-btn' + (primary ? ' primary' : '');  // primary 只给推进当前流程的那一个
+    x.textContent = text; x.title = tip;
     x.onpointerdown = e => e.stopPropagation();      // 区容器挂着右键菜单，按钮不能把事件冒上去
     x.onclick = e => { e.stopPropagation(); fn(); };
     bar.appendChild(x);
@@ -149,7 +151,7 @@ function paintBattleBar(dz, p) {
     // 只有守方能动作；且**必须给「不指定」这个出口**（规则 1845 明确允许不指定）
     if (mine && mySeat() !== b.seat) {
       mkBtn('btnDefendPick', '指定防御者', '选一个与自己后卫（DF）、与攻击者同列、且未行动的角色来挡',
-        () => battleDefendMenu());
+        () => battleDefendMenu(), true);
       mkBtn('btnDefendNone', '不指定', '不指定防御者：这次攻击会直接对牌库造成伤害，但你场上的角色不会因此倒下',
         () => op({ op: 'defend', ids: [] }));
     }
@@ -161,7 +163,7 @@ function paintBattleBar(dz, p) {
       const shields = ((S.zones[mySeat()] || {}).shield || []).length;
       if (shields > 0) {
         mkBtn('btnDmgShield', '用盾代受 1 点', '破弃 1 张盾：这张盾进墓地，牌库不减，但仍算受到 1 点伤害',
-          () => op({ op: 'battleDamage', via: 'shield', times: 1 }));
+          () => op({ op: 'battleDamage', via: 'shield', times: 1 }), true);
       }
       mkBtn('btnDmgDeck', '破弃牌库 1 张', '这一点伤害直接破弃自己牌库顶 1 张（对应的卡进墓地）',
         () => op({ op: 'battleDamage', via: 'deck', times: 1 }));
@@ -173,7 +175,7 @@ function paintBattleBar(dz, p) {
   } else if (b.ph === 'battle') {
     if (mine) {
       mkBtn('btnBattlePass', '结束表态', '结束你在这次战斗中的表态。双方都结束后进入结算窗口',
-        () => op({ op: 'battlePass' }));
+        () => op({ op: 'battlePass' }), true);
       // サポート 的主入口在**场上卡的右键菜单**（点「要支援的那张卡」），
       // 这里只放一条提示，不重复给按钮 —— 两个入口做同一件事只会让人犹豫点哪个。
       const hint = document.createElement('span');
@@ -185,7 +187,7 @@ function paintBattleBar(dz, p) {
   } else if (b.ph === 'result') {
     if (mine) {
       mkBtn('btnBattleResolve', '结算战斗', '按 AP / DP 判定胜负，并按攻击者的伤害值打对方牌库；结果由服务端逐条写进日志',
-        () => op({ op: 'battleResolve' }));
+        () => op({ op: 'battleResolve' }), true);
     }
   }
   // P0-2.1：挂到独立 HUD 宿主，不再挤在宣言区 16px 标题行。
@@ -506,7 +508,7 @@ async function createRoom() {
      双方才共享同一个模式。默认开 → auto（服务端按规则守门）。 */
   const mode = autoResolveOn() ? 'auto' : 'manual';
   const j = await api({act:'create'}, {player: name(), name: $('#roomName').value || '未命名房间', pass, mode});
-  if (!j.ok) return alert(j.err);
+  if (!j.ok) return toast(j.err || '创建失败');
   $('#createBox').hidden = true;
   toast(`房间 ${j.room} 已创建${pass ? ' · 已设密码' : ''}`);
   enterTable(j, pass);
@@ -515,7 +517,7 @@ async function joinRoom() {
   const rid = $('#joinRoom').value.trim().toUpperCase();
   if (!rid) return toast('请先填房间号（或点列表里的房间）');
   const j = await api({act:'join'}, {player: name(), room: rid, pass: $('#joinPass').value});
-  if (!j.ok) return alert(j.err);
+  if (!j.ok) return toast(j.err || '加入失败');
   toast(`已加入房间 ${j.room}`);
   enterTable(j);
 }
@@ -1116,10 +1118,10 @@ function backfillDeckFromRoom() {
  * 服务端 init 仍保留 dstSeat（AI / 测试用），但正常对局 UI 永远只传自己的座位。
  */
 function loadDeckTo() {
-  if (!isSeatPlayer()) return alert('观战者不能操作');
+  if (!isSeatPlayer()) return toast('观战者不能操作');
   const target = mySeat();
   const cards = myDeck();
-  if (!cards.length) return alert('卡组为空');
+  if (!cards.length) return toast('卡组为空');
   op({op:'init', cards, dstSeat: target});
   const ov = $('#creatorOverlay'); if (ov) ov.hidden = true;
 }
@@ -1196,7 +1198,7 @@ function op(...ops) {
   // catch 后 toast 提示并返回 null —— 与下方「服务端返回 err」分支同为 null，
   // 调用方（doUndo / janken / showPeek 链）均已按 null=失败 处理，语义兼容
   return api({act:'op'}, {room:me.room, pass:me.pass, token:me.token, ops}).then(j=>{
-    if (!j || j.err) { alert((j && j.err) || '操作失败'); return null; }
+    if (!j || j.err) { toast((j && j.err) || '操作失败'); return null; }
     // 服务端会把「被拒的操作」放进 secret.warn（如已行动角色禁止 rotate：提示改走唤醒、规则 997）。
     // 它不入 log / 不改 rev，前端必须用 toast 明示，否则玩家只会觉得「点了没反应」。
     for (const w of (j.secret && j.secret.warn) || []) {
@@ -1217,6 +1219,8 @@ function doUndo() {
     const last = (j.log||[]).slice(-1)[0];
     const m = last ? (last.m||'') : '';
     // 两种拒绝原因文案不同，须分别提示，避免「无可撤销」被误报成「期间有其他操作」
+    // ⚠️ 这里刻意保留原生 alert：e2e F-01/F-02 钉住 dialogs 里的 alert 文案作为契约。
+    // P2 弹窗清零不包含这两处（改 toast 会让 F-01/F-02 必红，且撤销失败是需要打断注意的阻断性提示）。
     if (/无可撤销/.test(m)) alert('暂无可撤销的操作');
     else if (/无法撤销|期间有其他操作/.test(m)) alert('撤销失败：期间有其他操作');
   });
@@ -1544,7 +1548,11 @@ function pickTapCost(abilityName) {
         dd.className = 'peekcard'; dd.style.cursor = 'pointer';
         dd.dataset.i = String(c.i); dd.dataset.cid = String(c.c || '');
         // 卡名来自对局状态 -> 一律 esc()（SEC-1）
-        dd.innerHTML = `<img src="${c.c ? img(c.c) : back}" onerror="this.src='${back}'"><div>${esc(cname(c.c))}</div>`;
+        // P1a：补格位标签（G·前左 … L·后右），场上有同名卡 / 同画师卡时能分辨。
+        // 复用全局 SLOT_LABEL（{G:'前·左'…}），不再另建同名常量遮蔽它。
+        const slotTxt = c.slot ? `${c.slot}·${SLOT_LABEL[c.slot] || ''}` : '';
+        dd.innerHTML = `<img src="${c.c ? img(c.c) : back}" onerror="this.src='${back}'"><div>${esc(cname(c.c))}</div>`
+          + (slotTxt ? `<div class="peekcard-meta">${esc(slotTxt)}</div>` : '');
         dd.onclick = () => {
           picked = c.i;
           for (const el of wrap.children) el.style.outline = '';
@@ -1574,33 +1582,54 @@ function cardCostCountOf(cid) {
   const c = cid ? CARDS[cid] : null;
   return (c && Array.isArray(c.cost)) ? c.cost.length : 0;
 }
-function chainPickCost(costN, titleName) {
+function chainPickCost(costN, titleName, targetCid) {
   return new Promise(resolve => {
     if (!(S && S.zones)) return resolve(null);
     const zs = S.zones[mySeat()] || {};
     const hand = Array.isArray(zs.hand) ? zs.hand : [];
     if (hand.length < costN) { toast('手牌不足：宣言这张卡需要 ' + costN + ' 张费用卡'); return resolve(null); }
+    // P1a：目标卡所需属性序列（只读展示，匹配仍由服务端 costMatchError 裁决 —— 前端不写第二份判据）。
+    const needArr = (targetCid && CARDS[targetCid] && Array.isArray(CARDS[targetCid].cost))
+      ? CARDS[targetCid].cost : [];
+    const needHtml = needArr.length
+      ? '<span class="cost-need-icons">所需费用：' + needArr.map(a =>
+          `<img class="cost-attr-ico" src="${attrIcon(a)}" alt="${esc(a)}">`
+        ).join('') + '</span>'
+      : '';
     let settled = false;
     const finish = v => { if (settled) return; settled = true; modalCancelHook = null; resolve(v); };
     modal(`<h3>支付费用 · ${esc(titleName || '宣言')}</h3>
-      <div class="hint">这张卡需要 ${costN} 张手牌作为费用：请选够 ${costN} 张。属性是否满足由服务端判定（不满足会直接拒绝并提示缺什么）。</div>
+      <div class="hint">${needHtml}这张卡需要 ${costN} 张手牌作为费用：请选够 ${costN} 张。属性是否满足由服务端判定（不满足会直接拒绝并提示缺什么）。</div>
       <div class="rowwrap" style="max-height:44vh;overflow:auto"></div>
-      <div class="row"><button class="primary" id="declCostGo">确认宣言</button><button id="declCostCancel">取消</button></div>`, b => {
+      <div class="row"><button class="primary" id="declCostGo" disabled>确认宣言 (0/${costN})</button><button id="declCostCancel">取消</button></div>`, b => {
       const wrap = b.querySelector('.rowwrap');
+      const goBtn = b.querySelector('#declCostGo');
       const pick = new Set();
+      const syncBtn = () => {
+        goBtn.textContent = `确认宣言 (${pick.size}/${costN})`;
+        goBtn.disabled = pick.size !== costN;
+      };
       for (const c of hand) {
         const dd = document.createElement('div');
         dd.className = 'peekcard'; dd.style.cursor = 'pointer';
+        // P1a：每张手牌叠属性图标 + EX 角标（卡数据来自本地 cards.json，非服务端私密区）。
+        const info = c.c ? CARDS[c.c] : null;
+        const attrs = (info && Array.isArray(info.a)) ? info.a : [];
+        const exVal = (info && info.ex != null) ? `EX:${info.ex}` : '';
+        const metaHtml = attrs.map(a => `<img class="cost-attr-ico" src="${attrIcon(a)}" alt="${esc(a)}">`).join('')
+          + (exVal ? `<span class="cost-ex-tag">${esc(exVal)}</span>` : '');
         // 卡名来自对局状态 -> 一律 esc()（SEC-1）
-        dd.innerHTML = `<img src="${c.c ? img(c.c) : back}" onerror="this.src='${back}'"><div>${c.c ? esc(cname(c.c)) : '??'}</div>`;
+        dd.innerHTML = `<img src="${c.c ? img(c.c) : back}" onerror="this.src='${back}'"><div>${c.c ? esc(cname(c.c)) : '??'}</div>`
+          + (metaHtml ? `<div class="peekcard-meta">${metaHtml}</div>` : '');
         dd.onclick = () => {
           if (pick.has(c.i)) { pick.delete(c.i); dd.style.outline = ''; }
           else { pick.add(c.i); dd.style.outline = '2px solid var(--acc)'; }
+          syncBtn();
         };
         wrap.appendChild(dd);
       }
       b.querySelector('#declCostCancel').onclick = () => { finish(null); closeModal(); };
-      b.querySelector('#declCostGo').onclick = () => {
+      goBtn.onclick = () => {
         if (pick.size !== costN) return toast('要选够 ' + costN + ' 张费用卡');
         const picked = [...pick];
         finish(picked);
@@ -1629,7 +1658,7 @@ function chainDeclareSend(ids, slot, extra) {
   // auto 房间才强制「宣言时一次选齐费用卡」（服务端同样只在这个模式下拒绝不带 costIds 的付费宣言）。
   if (!roomModeAuto()) return send(null);
   // 付费卡：先选齐费用卡再一次发出（原子支付）
-  return chainPickCost(costN, card ? cname(card.c) : '').then(picked => {
+  return chainPickCost(costN, card ? cname(card.c) : '', card ? card.c : '').then(picked => {
     if (!picked) return false;
     return send(picked);
   });
@@ -1725,9 +1754,11 @@ function paintChainBar(dz, p) {
   label.title = '自动结算：宣言 → 支付费用 → 询问对应 → 放弃对应后结算；'
     + '「优先」表示下一步该谁做（宣言 / 对应 / 结算）。结算顺序与结果以服务端日志为准。';
   bar.appendChild(label);
-  const mkBtn = (id, text, tip, fn) => {
+  const mkBtn = (id, text, tip, fn, primary) => {
     const b = document.createElement('button');
-    b.type = 'button'; b.id = id; b.className = 'decl-chain-btn'; b.textContent = text; b.title = tip;
+    b.type = 'button'; b.id = id;
+    b.className = 'decl-chain-btn' + (primary ? ' primary' : '');
+    b.textContent = text; b.title = tip;
     // 区容器上挂着右键菜单，按钮不能把 pointerdown 冒上去
     b.onpointerdown = e => e.stopPropagation();
     b.onclick = e => { e.stopPropagation(); fn(); };
@@ -1743,11 +1774,11 @@ function paintChainBar(dz, p) {
   if (ownUnpaid) {
     mkBtn('btnPayCost', '支付费用', '从手牌选费用卡挂到宣言 #' + ownUnpaid.seq
       + '；结算后随该条宣言进墓地。也可以直接把费用卡拖到那条宣言槽上',
-      () => chainPayCost(Number(ownUnpaid.seq)));
+      () => chainPayCost(Number(ownUnpaid.seq)), true);
   }
   // 「放弃对应」只在**对应窗口 + 轮到自己**时出现；进入结算窗口后必须消失（否则点了只会被后端拒）
   if (ch.window === 'response' && mine) {
-    mkBtn('btnNoRespond', '无对应', '本步不宣言对应：放弃对应后这条连锁进入结算', chainPass);
+    mkBtn('btnNoRespond', '无对应', '本步不宣言对应：放弃对应后这条连锁进入结算', chainPass, true);
     // 能力对应入口（P2-b）：放在「无对应」**旁边**，只有自己场上真有可宣言能力时才出现。
     // 能力条目是异步从服务端拿的（act=abilities）；还没拿到的那一帧先不画，拉到之后下一次渲染自然出现，
     // 绝不在这里现编条目 —— 前端一旦自己解析 eff，就出现两份解析器（AGENTS §5 第 1 条）。
@@ -1765,7 +1796,7 @@ function paintChainBar(dz, p) {
     // 任一 entry 没付清 → 结算按钮**禁用**并写明原因（docs/31 §2.4：服务端同样会拒）。
     // 让玩家在按下之前就知道差什么，而不是点一下再收一条 secret.warn。
     const unpaid = (ch.items || []).filter(it => it && it.paid !== true).length;
-    const rb = mkBtn('btnChainResolve', '结算', '按逆序结算这条连锁（最后宣言的先结算）；结果由服务端执行并写入日志', chainResolve);
+    const rb = mkBtn('btnChainResolve', '结算', '按逆序结算这条连锁（最后宣言的先结算）；结果由服务端执行并写入日志', chainResolve, true);
     if (unpaid > 0) {
       rb.disabled = true;
       rb.title = '还有宣言没付清费用，先付完再结算';   // 与后端 resolve 前置的文案逐字一致
@@ -1856,8 +1887,53 @@ function renderTable() {
       `<div><span class="tg">${l.p==='sys'?'系统':esc(pl[l.p]||l.p)}</span>${KM[l.k] ? '['+KM[l.k]+']' : ''}：${esc(l.m)}</div>`).join('');
     if (!lc.hidden && lc.offsetParent) lc.scrollTop = lc.scrollHeight;   // 每次重写 innerHTML，需显式滚到底
   }
+  // P1b：SVG 攻击连线。renderTable 每次 t.innerHTML='' 会连旧线一起清掉，
+  // 所以必须在这里每次重建（不能只在战斗开始时画一次）；无战斗时函数直接返回、不产节点。
+  paintBattleArrow(t);
   window.LyceeRules?.onState?.(S, me);   // 跨 agent 钩子（规则辅助层，可选）
   autoJankenPanel();                     // 双方卡组就位 → 自动弹出猜拳面板（同房只弹一次）
+  maybeSelectionPrompt();                // 服务端下发 selection → 弹选目标浮层（docs/45 §4.5）
+}
+// P1b：战斗攻击指示线。🚨 坐标必须用 #table 的逻辑坐标（1600×900），不能用 getBoundingClientRect()——
+// 卡经 fit() 的 transform:scale 缩放，屏幕像素画进 viewBox 会整体错位。
+// 卡 img 的 style.left/top 是相对其 zone 容器的偏移，zone.style.left/top 是相对 #table 的偏移，两者相加即逻辑坐标。
+function paintBattleArrow(t) {
+  const b = S && S.battle;
+  if (!b || !t) return;
+  const aEl = t.querySelector(`img.cardimg[data-cardid="${Number(b.a)}"]`);
+  if (!aEl) return;
+  const centerOf = el => {
+    const z = el.closest('.zone');
+    const zx = z ? (parseFloat(z.style.left) || 0) : 0;
+    const zy = z ? (parseFloat(z.style.top) || 0) : 0;
+    const x = zx + (parseFloat(el.style.left) || 0) + (parseFloat(el.style.width) || 0) / 2;
+    const y = zy + (parseFloat(el.style.top) || 0) + (parseFloat(el.style.height) || 0) / 2;
+    return [x, y];
+  };
+  const [ax, ay] = centerOf(aEl);
+  let dx = ax, dy = ay;
+  if (Number(b.d) > 0) {
+    const dEl = t.querySelector(`img.cardimg[data-cardid="${Number(b.d)}"]`);
+    if (!dEl) return;
+    [dx, dy] = centerOf(dEl);
+  } else {
+    // 未指定防御者：箭头指向守方牌库中心（逻辑坐标直接取 ZR，不碰 DOM）。
+    const defSeat = b.seat === '1' ? '2' : '1';
+    const deckBox = ZR[slotOf(defSeat)] && ZR[slotOf(defSeat)].deck;
+    if (!deckBox) return;
+    dx = deckBox[0] + deckBox[2] / 2;
+    dy = deckBox[1] + deckBox[3] / 2;
+  }
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('class', 'battle-arrow-layer');
+  svg.setAttribute('viewBox', '0 0 1600 900');
+  // 箭头 marker id 固定：每次重绘都是新 SVG，旧 marker 随 innerHTML='' 一起消失，不会重复定义。
+  svg.innerHTML = `<defs><marker id="btlArrowHead" markerWidth="10" markerHeight="10" refX="7" refY="3.5" orient="auto">
+    <polygon points="0 0, 8 3.5, 0 7" fill="#e8543f"/></marker></defs>
+    <line x1="${ax}" y1="${ay}" x2="${dx}" y2="${dy}" stroke="#e8543f" stroke-width="3"
+      stroke-dasharray="8 5" stroke-linecap="round" marker-end="url(#btlArrowHead)"/>`;
+  t.appendChild(svg);
 }
 // 猜拳面板自动提示：双方卡组就位 + 先攻未定 + 我还没出拳 → 自动弹出。
 // 只自动弹一次/房间（jankenAutoKey 记忆），否则玩家手动关掉后会被下一次轮询弹回来。
@@ -1886,6 +1962,65 @@ function autoJankenPanel() {
   jankenAutoKey = key;
   p.hidden = false;
   const st = $('#jankenState'); if (st) st.textContent = '双方卡组就位 · 猜拳决定先攻';
+}
+/* ── 特殊能力 / 诱发：目标选择（docs/45 §4.5，S1「玩家选目标 → 服务端执行」闭环）──
+   服务端下发 S.selection（玩家明确选目标 → 服务端才执行，AGENTS §0 不猜目标）：
+   轮询 state → renderTable() → 这里只在该我答、且该 id 没弹过时弹一次；
+   shownSelIds 去重，否则每次轮询都会重建弹窗、打断玩家点选。
+   取消 / Esc / 点遮罩：不回传任何 op，把 id 从 Set 摘掉 → 下一轮可再次弹出（玩家能重选）。
+   选中：发 {op:'selectTarget',ids:[i]}，服务端校验后执行 ctx 并清 selection。 */
+let shownSelIds = new Set();
+function maybeSelectionPrompt() {
+  const sel = S && S.selection;
+  if (!sel || !isSeatPlayer()) return;
+  if (String(sel.seat) !== mySeat()) return;     // 唯一合法回答者才弹；对手 / 观战静默
+  const id = String(sel.id || '');
+  if (!id || shownSelIds.has(id)) return;
+  const modalEl = $('#modal');
+  if (!modalEl || !modalEl.hidden) return;      // 已有弹窗开着不抢占：等下一轮（此刻 id 还没记）
+  const cands = Array.isArray(sel.candidates) ? sel.candidates : [];
+  if (!cands.length) return;                    // 没有候选不弹空框（文案/判据全在服务端）
+  shownSelIds.add(id);                          // 先记，防同轮/下一轮重复弹
+
+  const ab = (sel.ctx && sel.ctx.ability) || {};
+  // 能力名空写「能力 N」不编名（docs/45 §4.3 / AGENTS §4，沿用 chainRespondAbilityMenu 范式）
+  const abName = ab.name ? String(ab.name) : `能力 ${(Number(ab.n) + 1) || 1}`;
+  const prompt = String(sel.prompt || '');
+  const raw = String(sel.raw || '');
+  let settled = false;
+  const finish = () => { if (settled) return; settled = true; modalCancelHook = null; };
+
+  modal(`<h3>选择目标 · ${esc(abName)}</h3>
+    <div class="hint">${esc(prompt)}</div>
+    ${raw ? `<div class="hint" style="white-space:pre-line">${esc(raw)}</div>` : ''}
+    <div class="rowwrap" style="max-height:44vh;overflow:auto"></div>
+    <div class="row"><button id="selTargetCancel">取消</button></div>`, b => {
+    const wrap = b.querySelector('.rowwrap');
+    for (const cd of cands) {
+      const i = cd && cd.i;
+      const dd = document.createElement('div');
+      dd.className = 'peekcard'; dd.style.cursor = 'pointer';
+      dd.dataset.i = String(i);
+      // c 只在公开区下发；私密区没 c —— 只显示区域 + 实例号，绝不编卡名（docs/45 §4.5）
+      const label = (cd && cd.c)
+        ? esc(cname(cd.c))
+        : `${esc(ZNAME[cd && cd.zone] || String((cd && cd.zone) || ''))} · 卡 ${esc(String(i))}`;
+      dd.innerHTML = `<img src="${cd && cd.c ? img(cd.c) : back}" onerror="this.src='${back}'"><div>${label}</div>`;
+      dd.title = cd && cd.c ? '选它作为这次能力的目标' : '这是未公开区域的卡：只显示区域与编号，选它作为目标';
+      dd.onclick = () => {
+        if (settled) return;
+        finish();
+        closeModal();
+        op({ op: 'selectTarget', ids: [i] }).then(j => {
+          if (!j) shownSelIds.delete(id);       // 被拒 / 网络失败：允许下一轮重新弹出再选
+        });
+      };
+      wrap.appendChild(dd);
+    }
+    b.querySelector('#selTargetCancel').onclick = () => closeModal();
+    // 取消按钮 / Esc / 点遮罩都走 closeModal → 这里摘 id 让下一轮能再弹（不回传任何 op）
+    modalCancelHook = () => { if (settled) return; settled = true; shownSelIds.delete(id); };
+  });
 }
 function addLabel(t,x,y,txt,fs){
   const d=document.createElement('div'); d.style.cssText=`position:absolute;left:${x}px;top:${y}px;font-size:${fs||20}px;font-weight:700;color:#ffffff22;pointer-events:none;letter-spacing:3px`;
@@ -2069,9 +2204,14 @@ function openHandAdjust(over) {
   modal(`<h3>手牌调整 · 弃 ${over} 张</h3>
     <div class="hint">结束阶段要把手牌弃到 7 张以下：请自己选要弃的 ${over} 张（不选会一直被拦住交棒）。</div>
     <div class="rowwrap" style="max-height:44vh;overflow:auto"></div>
-    <div class="row"><button class="primary" id="handAdjustGo">确认弃置</button><button id="handAdjustCancel">取消</button></div>`, b => {
+    <div class="row"><button class="primary" id="handAdjustGo" disabled>确认弃置 (0/${over})</button><button id="handAdjustCancel">取消</button></div>`, b => {
     const wrap = b.querySelector('.rowwrap');
+    const goHA = b.querySelector('#handAdjustGo');
     const pick = new Set();
+    const syncGo = () => {
+      goHA.textContent = `确认弃置 (${pick.size}/${over})`;
+      goHA.disabled = pick.size !== over;
+    };
     for (const c of hand) {
       const dd = document.createElement('div');
       dd.className = 'peekcard'; dd.style.cursor = 'pointer';
@@ -2079,6 +2219,7 @@ function openHandAdjust(over) {
       dd.onclick = () => {
         if (pick.has(c.i)) { pick.delete(c.i); dd.style.outline = ''; }
         else { pick.add(c.i); dd.style.outline = '2px solid var(--acc)'; }
+        syncGo();
       };
       wrap.appendChild(dd);
     }
@@ -2113,8 +2254,13 @@ function drawFieldCard(d, p, c, left, top, w, h, z, cls) {
   });
   const im = document.createElement('img');
   im.src = visible ? img(c.c) : back;
+  // P1b：战斗身份外发光。只用 class 不加节点，不改 pointer-events（拖拽 / 右键照常）。
+  const btl = S && S.battle;
+  const btlCls = btl
+    ? (Number(btl.a) === c.i ? ' battle-attacker' : (Number(btl.d) === c.i ? ' battle-defender' : ''))
+    : '';
   im.className = 'cardimg' + (cls?' '+cls:'') + (c.f?'':' facedown') + (oppHidden?' opp':'')
-               + (selected.has(c.i)?' sel':'') + (c.r?' rotated':'');
+               + (selected.has(c.i)?' sel':'') + (c.r?' rotated':'') + btlCls;
   im.style.cssText = `width:${w}px;height:${h}px;left:${left}px;top:${top}px;z-index:${z+stack.length}`;
   const tf = cardRot(p, c.r ? 90 : 0);
   if (tf) im.style.transform = tf;
@@ -2169,6 +2315,7 @@ function renderField(t, p, cards) {
     const list = bySlot[s] || [];
     const cell = document.createElement('div');
     cell.className = 'slot-cell'; cell.dataset.slot = s; cell.dataset.seat = p;
+    cell.dataset.row = ['G','H','I'].includes(s) ? 'af' : 'df';   // P1b：AF 暖 / DF 冷 底色语义
     cell.style.cssText = `left:${cx}px;top:${cy}px;width:${sw}px;height:${sh}px`;
     cell.innerHTML = `<span class="slot-label">${s} ${SLOT_LABEL[s]}</span>`;
     d.appendChild(cell);
@@ -3381,6 +3528,9 @@ window.LyceeApp = {
     deckChanged();
   },
   toast,                                          // 统一提示（decklib 的反馈也走它，避免双套 toast 叠在一起）
+  // P2：decklib.js / rules.js 的原生 confirm/prompt 改走这两条统一弹窗（Promise，取消→false/null）
+  modalConfirm,
+  modalPrompt,
   // v4.0 自动结算（docs/28 §2）：开关的唯一判据。其他模块（AI 对手 / 规则辅助层）一律问它，
   // 不许自己读 localStorage['lycee_auto_resolve'] —— 两处各判一次迟早会分叉。
   autoResolveOn,

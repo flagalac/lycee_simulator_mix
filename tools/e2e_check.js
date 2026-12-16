@@ -1077,10 +1077,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     //   battlePrio  —— 玩家显式声明「優先」情報（规则 1888/1892/1912；cards.json 无该结构化字段）
     //   battleDamage—— 守方逐点处理战斗伤害（规则 2337-2340：用盾 or 破弃牌库）
     //   setMode     —— 房间规则模式 auto/manual（服务端守门的总开关）
-    'battlePrio', 'battleDamage', 'setMode'];
+    'battlePrio', 'battleDamage', 'setMode',
+    // docs/45 S1：玩家选目标 → 服务端执行的中间态回传（能力/誘発需选目标时用）
+    'selectTarget'];
   const missing = expectOps.filter(o => !opCases.includes(o));
   const extra = opCases.filter(o => !expectOps.includes(o));
-  chk('B-42', 'op 全集清点（docs/03 称 49 个 op）', '49 个 case 全部可用，且无清单外的多余 case',
+  chk('B-42', 'op 全集清点（docs/03 称 50 个 op）', '50 个 case 全部可用，且无清单外的多余 case',
     `实测 ${opCases.length} 个：[${opCases.join(',')}]；缺失=[${missing.join(',')}]；清单外=[${extra.join(',')}]`,
     missing.length === 0 && extra.length === 0 && opCases.length === expectOps.length,
     '清单与 server/api.php 的 applyOps switch 双向对齐（缺=代码少实现，多=文档漏登记）；'

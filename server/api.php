@@ -315,6 +315,7 @@ function loadRoom(string $id): ?array {
     ensureChain($r);    // v4.0：老房间没有 'chain' 键 → 补 null（读的时候照样一律 ?? null）
     ensureTriggers($r); // v4.0：老房间没有 'triggers' / 'triggerState' 键 → 补空结构
     ensureGameUse($r);  // 对局级计数：老房间缺 gameUse 键 → 补三张空子表（declare/effect/stack）
+    ensureSelection($r); // S1：老房间缺 selection 键 → 补 null（仿 ensureGameUse / ensureChain）
     // 房间级卡缓存装填（2026-12-11）：把本房间已经缓存过的卡记录设成**本请求**的 override，
     // 之后 cardRecord()/效果解析全部命中缓存，不再读 5.4MB 全库。
     // 老房间没有 cardData → override 为空，仍走全库；下一次需要卡数据的 op 会补建一次。
@@ -445,6 +446,10 @@ function newRoom(string $name, string $pass): array {
         'triggerState' => ['once' => [], 'recovery' => []],
         // 对局级使用计数（整局不归零，按玩家分开；三张子表语义互不混用，见 ensureGameUse 注释）
         'gameUse' => ['declare' => [], 'effect' => [], 'stack' => []],
+        // S1（docs/45 §4.5）：玩家选目标 → 服务端执行的中间态。**没有待答 = null**（不是空对象）。
+        // 与 chain/battle 并列：只有一条待答时存在，回答成功/换阶段/交棒时清空。
+        // 老房间缺键 → loadRoom 里 ensureSelection() 补 null；进 hist 快照键 'sl'，随 undo 回滚。
+        'selection' => null,
     ];
 }
 function newZones(): array {
@@ -2632,6 +2637,31 @@ function sanitize(array $r, string $seat): array {
     // 规则里予約对对手不可见（原文只说是「防止被别的处理消费」的保护信息，不是公开状态）。
     // 诱発队列与计数表（triggers / triggerState）同样属于内部引擎状态，未解决前不泄露给对手。
     unset($out['reserve'], $out['triggers'], $out['triggerState']);
+    // S1 selection（docs/45 §4.5）：回答者本人拿完整 candidates（含卡号 c）；对手/观战只拿
+    // 位置元数据（seat/zone/i），剥掉 c（私密区不泄露卡号）。ctx 是延迟执行上下文（可能含
+    // 能力原文/触发内部状态），属服务端内部信息，**任何视角都不下发**；source 同理不外泄。
+    if (array_key_exists('selection', $r) && is_array($r['selection'])) {
+        $sel = $r['selection'];
+        $isAnswerer = ($seat === sstr($sel['seat'] ?? ''));
+        // ctx.ast / ctx.trig 是服务端内部执行上下文，任何视角都不下发。
+        // 回答者本人例外：只放行 ability.name/n 两个**显示用**字段（前端能力名；玩家本就
+        // 知道自己在宣言哪条能力，不构成新情报），对手/观战一律整块剥掉。
+        if ($isAnswerer && isset($sel['ctx']['ability']) && is_array($sel['ctx']['ability'])) {
+            $ab = $sel['ctx']['ability'];
+            $sel['ctx'] = ['ability' => ['name' => sstr($ab['name'] ?? ''), 'n' => (int)($ab['n'] ?? 0)]];
+        } else {
+            unset($sel['ctx']);
+        }
+        unset($sel['source']);              // 内部来源标记，不外泄
+        $cands = [];
+        foreach (($sel['candidates'] ?? []) as $c) {
+            if (!is_array($c)) continue;
+            if (!$isAnswerer) unset($c['c']);   // 对手/观战：私密区只给 i/zone/seat
+            $cands[] = $c;
+        }
+        $sel['candidates'] = array_values($cands);
+        $out['selection'] = $sel;
+    }
     $rev = (int)($r['rev'] ?? 0);
     $revIds = []; // 当前仍处于公开期内的卡实例 id 集合（hideCard 用，双方视角均生效）
     $ownIds = []; // M2：其中「由请求者本人发起公开」的 id —— 仅回传本人，用于前端 👁 徽标
@@ -3424,6 +3454,116 @@ function ensureGameUse(array &$r): void {
     if (!isset($r['gameUse']) || !is_array($r['gameUse'])) $r['gameUse'] = [];
     foreach (['declare', 'effect', 'stack'] as $k)
         if (!isset($r['gameUse'][$k]) || !is_array($r['gameUse'][$k])) $r['gameUse'][$k] = [];
+}
+
+/* ── S1 选目标中间态（docs/45 §4.5）：ensureSelection + selectionPrecheck ──
+   契约铁律（AGENTS §0）：服务端**绝不自己猜目标**。selection 由玩家明确选择后产生，
+   合法性只在服务端校验；失败只进 secret.warn、rev 不变、不压快照。 */
+function ensureSelection(array &$r): void {
+    // 老房间（S1 之前落盘）没有这个键 → 补 null；已经是 null / 数组一律不动。
+    if (!array_key_exists('selection', $r)) $r['selection'] = null;
+}
+
+/**
+ * selectTarget 的唯一合法性入口（**只在服务端**，压快照之前调用）。
+ * 校验：selection 存在 / seat 匹配 / ids 数量 == count / 每个 i ∈ candidates / 无重复 / 未过期。
+ * 返回 '' = 通过；非空 = 给玩家的拒绝原因（不写规则行号，遵守文案铁律 AGENTS §4）。
+ */
+function selectionPrecheck(array $r, string $seat, array $op): string {
+    $sel = $r['selection'] ?? null;
+    if (!is_array($sel)) return '当前没有等待选择的目标';
+    if (sstr($sel['seat'] ?? '') !== $seat) return '现在不是你选择目标的时机';
+    // 过期口径与 revealed.expiresRev 一致：当前 rev 超过 expRev 即失效（防跨回合计旧选择）。
+    $exp = (int)($sel['expiresRev'] ?? 0);
+    if ($exp > 0 && (int)($r['rev'] ?? 0) > $exp) return '这次选择已经过期，请重新表态';
+
+    $ids = $op['ids'] ?? null;
+    if (!is_array($ids)) return '请选择要作用的目标';
+    $ids = array_values($ids);
+    $count = max(1, (int)($sel['count'] ?? 1));
+    if (count($ids) !== $count) return '请选择恰好 ' . $count . ' 个目标';
+
+    $allowed = [];
+    foreach (($sel['candidates'] ?? []) as $c) {
+        if (is_array($c)) $allowed[(int)($c['i'] ?? 0)] = true;
+    }
+    $seen = [];
+    foreach ($ids as $one) {
+        if (!is_scalar($one)) return '所选目标无效';
+        $i = (int)$one;
+        if ($i <= 0 || !isset($allowed[$i])) return '所选目标不在候选内';
+        if (isset($seen[$i])) return '同一目标不能重复选择';
+        $seen[$i] = true;
+    }
+    return '';
+}
+
+/**
+ * 能力原文能否「一眼定死、无需选目标」地进入 applyEffect()（docs/45 §4.4 零选择子集）。
+ * 只放行：draw/discard/trash/rest/wakeup 单步，或每一步都是这几类的 seq；
+ * 且无 unparsed / requires（= 有代价或没解析完，绝不放行）/ choice / trigger / when。
+ */
+function abilityZeroChoiceAst(array $ast): ?array {
+    $auto = ['draw', 'discard', 'trash', 'rest', 'wakeup'];
+    $t = sstr($ast['type'] ?? '');
+    if (!empty($ast['unparsed']) || !empty($ast['requires'])) return null;
+    if ($t === 'seq') {
+        $steps = (isset($ast['steps']) && is_array($ast['steps'])) ? array_values($ast['steps']) : [];
+        if (!$steps) return null;
+        foreach ($steps as $st) {
+            if (!is_array($st) || !in_array(sstr($st['type'] ?? ''), $auto, true)) return null;
+            // 己方手牌破弃需玩家挑具体哪张：服务端从头部截 = 猜，与 triggerCanAutoStep 同口径拒绝。
+            if (sstr($st['type'] ?? '') === 'discard' && sstr($st['from'] ?? 'hand') === 'hand' && empty($st['random'])) return null;
+        }
+        return $steps;                    // 逐句照做
+    }
+    if (in_array($t, $auto, true)) {
+        // 同上：单句「手札を１枚破棄」也要玩家选，绝不自动从头部截。
+        if ($t === 'discard' && sstr($ast['from'] ?? 'hand') === 'hand' && empty($ast['random'])) return null;
+        return [$ast];
+    }
+    return null;                          // choice / unknown / costed / trigger / partial 一律不自动
+}
+
+/**
+ * 能力条目**需要玩家选目标**时，保守地构造 selection 容器（docs/45 §4.5）。
+ * 只接「选 1 张场上角色」的最简形态，且文本必须写清作用方：
+ *   - 相手キャラ１体 → 对手场上角色；味方キャラ／自キャラ１体 → 自己场上角色。
+ * 「全て／並び替え／好きな値／好きな数」等复杂句式一律返回 null（维持原文提示，绝不猜）。
+ * 候选由服务端**全量列出**、玩家自己选；服务端不替玩家挑任何一张 —— 符合 AGENTS §0。
+ */
+function abilityTargetSelection(array $r, string $seat, array $item, array $ab, string $text, array $ast): ?array {
+    if ($text === '') return null;
+    if (!preg_match('/(相手|味方|自|自分の)?\s*キャラ[１1]体/u', $text)) return null;
+    if (preg_match('/(全て|全部|並び替|好きな値|好きな数|好きな順番|ランダム)/u', $text)) return null;
+
+    $opp = chainSeat($seat);
+    if (preg_match('/相手(の)?キャラ/u', $text)) $side = $opp;
+    elseif (preg_match('/(味方|自|自分の)(の)?キャラ/u', $text)) $side = $seat;
+    else return null;   // 没写清作用方 → 不猜，维持原文提示
+
+    $cands = [];
+    foreach (($r['zones'][$side]['field'] ?? []) as $c) {
+        $layer = sstr($c['layer'] ?? '');
+        if ($layer !== '' && $layer !== 'char') continue;
+        $cands[] = ['seat' => $side, 'zone' => 'field', 'i' => (int)($c['i'] ?? 0),
+                    'c' => sstr($c['c'] ?? '')];
+    }
+    if (!$cands) return null;
+
+    $an = sstr($ab['name'] ?? '');
+    return [
+        'id' => 'sel|' . ((int)($r['rev'] ?? 0) + 1) . '|' . (int)($item['seq'] ?? 0),
+        'seat' => $seat,
+        'source' => 'ability',
+        'kind' => 'card',
+        'candidates' => $cands,
+        'count' => 1,
+        'prompt' => ($an !== '' ? '能力「' . $an . '」：' : '') . '请选择要作用的角色',
+        'raw' => $text,
+        'ctx' => ['ability' => array_merge($ab, ['seq' => (int)($item['seq'] ?? 0)]), 'ast' => $ast],
+        'expiresRev' => (int)($r['rev'] ?? 0) + 1,
+    ];
 }
 
 // 「１ゲームに N 回まで使用可能」→ N；没有该措辞返回 0（= 不限次）。
@@ -4232,6 +4372,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
     ensureTurn($r);
     ensureWakeup($r);
     ensureTriggers($r);
+    ensureSelection($r); // S1：绕过 loadRoom 的调用入口也要有 selection 键
     $sawUndo = false;   // 见函数末尾：这一次请求里跑过 undo 就跳过后置胜负判定
     /* 需要卡数据的 op：第一次会从 cards.json 建**房间级缓存**（roomCardMeta），之后同房间直接命中。
        为什么不放在 loadRoom：state 轮询不需要卡数据，放那里等于让每个 700ms 的轮询都读全库。
@@ -4487,6 +4628,15 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 continue;                            // rev 不变、不压快照
             }
         }
+        // S1（docs/45 §4.5）：selectTarget 的合法性只在服务端校验。拒绝 = 只进 secret.warn、
+        // rev 不变、不压快照（与 chainPrecheck / handAdjust 同构：多一帧空快照 = undo 画面不动）。
+        if ($t === 'selectTarget') {
+            $selMsg = selectionPrecheck($r, $seat, $op);
+            if ($selMsg !== '') {
+                $secret['warn'][] = ['op' => 'selectTarget', 'ids' => [], 'msg' => $selMsg];
+                continue;
+            }
+        }
         // 每个非 undo op 执行前：操作序号 +1，并压入快照（深拷贝，≤20）
         if ($t !== 'undo') {
             if (!isset($r['hist'])) $r['hist'] = ['1' => [], '2' => []];
@@ -4524,6 +4674,9 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 // マリガン（规则 934-935）已用标记：undo 掉一次换牌后若不回滚，
                 // 玩家会变成「手牌回到原样、却已经不能再换」—— 撤销了反而吃亏。
                 'mg' => $r['mulligan'] ?? [],
+                // S1：selection 也要进快照。undo 掉一次 selectTarget 后若不回滚，
+                // 玩家会看到「目标已选、效果却还没执行」或「已结清的选择又弹回来」。
+                'sl' => $r['selection'] ?? null,
                 's1' => $r['opSeq']['1'],
                 's2' => $r['opSeq']['2'],
             ]), true);
@@ -5383,6 +5536,13 @@ function applyOps(array &$r, string $seat, array $ops): array {
                           ?? removeCard($r, $seat, 'field', $cid)
                           ?? removeCard($r, $seat, TAPPED, $cid);   // 横置区的卡也要能被拿去叠
                     if (!$card) continue; // 越界/不存在/属对手：静默跳过
+                    // docs/17 §9.4-1 登记「stack 未清 dq」属防御性缺口，当前不可达：
+                    //   ① 取卡来源只有 deck/hand/trash/field/TAPPED 五区，不含 decl（费用卡所在区）；
+                    //   ② 前端 stackMenu() 的来源列表同样排除 decl；
+                    //   ③ decl 的卡要进上述任一区必须先走 move，而 move 已清 dq/g/ref/pd。
+                    // 因此 $card 不可能带 dq 进 stack[]。此处刻意不 unset，保持已冻结的 op 行为不变；
+                    // 若将来放开「从 decl 直接叠放」，必须同步补 unset($card['dq'],$card['g'],$card['ref'],$card['pd'])，
+                    // 否则幻影字段会污染 stack[] 并被序列化给对手。
                     if (!isset($r['zones'][$seat][$tloc['zn']][$tloc['k']]['stack']))
                         $r['zones'][$seat][$tloc['zn']][$tloc['k']]['stack'] = [];
                     $r['zones'][$seat][$tloc['zn']][$tloc['k']]['stack'][] = $card;
@@ -5535,11 +5695,56 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     $r['triggerState'] = is_array($snap['ts']) ? $snap['ts'] : ['once' => [], 'recovery' => []];
                 }
                 ensureTriggers($r);
+                // S1：selection 同理 —— 老快照没有 'sl' 时**不动**当前值（退回 null 会把正在
+                // 等待的选择凭空抹掉）；有 'sl' 就整块还原（null = 清空，数组 = 恢复待答态）。
+                if (array_key_exists('sl', $snap)) {
+                    $r['selection'] = is_array($snap['sl']) ? $snap['sl'] : null;
+                }
                 // zones 可能退回到「缓存里没有的旧卡组」→ 标记失效；下一次需要卡数据的 op 重建。
                 // 保留 map：卡记录是静态的，重建时只补差集。
                 unset($r['cardDataOk']);
                 $r['opSeq'][$seat]--;               // 回退本座位操作计数，支持连续 undo
                 addLog($r, $seat, '撤销上一步');
+                break;
+            }
+            /* ── S1 选目标结算（docs/45 §4.5）───────────────────────────────
+               玩家已明确选择 → 结清 selection、用保存的 ctx 继续执行。服务端在这里**不选**任何
+               目标，只按 ids 里玩家给的那个 i 执行。合法性已在压快照前由 selectionPrecheck 校验。 */
+            case 'selectTarget': {
+                $sel = $r['selection'];
+                $ids = is_array($op['ids'] ?? null) ? array_values($op['ids']) : [];
+                $chosen = (int)($ids[0] ?? 0);
+                $ctx = (isset($sel['ctx']) && is_array($sel['ctx'])) ? $sel['ctx'] : [];
+                // 成功即结清：先存 ctx 再 unset，防重入 / 轮询重复弹窗（前端按 sel.id 去重）。
+                $r['selection'] = null;
+                $tag = '目标选择结算：';
+                if (isset($ctx['ability']) && is_array($ctx['ability'])) {
+                    // ctx.ability 支路（能力条目选完目标后执行）：把玩家选的 i 作为效果主体交给
+                    // applyEffect 或等价路径 —— 目标由玩家定，服务端只做合法性校验 + 结算。
+                    $ab = $ctx['ability'];
+                    $ast = (isset($ctx['ast']) && is_array($ctx['ast'])) ? $ctx['ast']
+                         : (isset($ab['ast']) && is_array($ab['ast']) ? $ab['ast'] : ['type' => 'unknown', 'raw' => '']);
+                    $item = ['seq' => (int)($ab['seq'] ?? 0), 'seat' => $seat, 'i' => $chosen,
+                             'cards' => [], 'card' => sstr($ab['cid'] ?? ''), 'layer' => 'other',
+                             'dst' => null, 'needsCost' => false, 'paid' => true, 'ast' => $ast];
+                    if (function_exists('applyEffect')) applyEffect($r, $seat, $item);
+                    addLog($r, $seat, $tag . '已按选择结算能力目标 ' . $chosen, 'activation');
+                } elseif (isset($ctx['steps']) && is_array($ctx['steps'])) {
+                    // ctx.steps 支路（诱发等逐句）：沿用 triggerExecStep，每句都过 triggerCanAutoStep。
+                    $trig = (isset($ctx['trig']) && is_array($ctx['trig'])) ? $ctx['trig'] : [];
+                    $trig['cidI'] = $chosen;
+                    $stepCtx = ['lastDiscard' => []];
+                    foreach ($ctx['steps'] as $st) {
+                        if (!is_array($st)) continue;
+                        if (function_exists('triggerCanAutoStep') && !triggerCanAutoStep($st, $r, $seat, $chosen)) continue;
+                        if (function_exists('triggerExecStep')) triggerExecStep($r, $seat, $st, $trig, $tag, $stepCtx);
+                    }
+                    addLog($r, $seat, $tag . '已按选择结算目标 ' . $chosen, 'trigger');
+                } else {
+                    // 没有可执行上下文（构造期就异常）：不猜，原文交回玩家。
+                    $rawTxt = sstr($sel['raw'] ?? '');
+                    if ($rawTxt !== '') addLog($r, $seat, '需手动处理：' . $rawTxt, 'activation');
+                }
                 break;
             }
             case 'janken': {
@@ -5561,6 +5766,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $r['chain'] = null;
                 $r['triggers'] = [];
                 $r['triggerState'] = ['once' => [], 'recovery' => []];
+                $r['selection'] = null;   // S1：重开局也清掉待答目标（否则指向已不存在的卡）
                 // 全场清空 → 房间级卡缓存也清掉（下一次 init 之前不会再有卡）
                 $r['cardData'] = [];
                 unset($r['cardDataOk']);
@@ -5582,6 +5788,8 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 // 已在 end 的情况在上方前置分流里就 continue 了，这里再兜一次是双保险
                 // （防止以后新增调用入口绕过前置校验直接进 switch）。
                 if ($ph === 'end') break;
+                // S1：换阶段即清理未结清的选择，防玩家不答永久卡住（docs/45 §4.5 生命周期）。
+                $r['selection'] = null;
                 $tpNow = sstr($r['turn']['tp'] ?? '1');
                 $no = (int)($r['turn']['no'] ?? 1);
                 if ($ph === 'start') {
@@ -5637,6 +5845,8 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $no = (int)($r['turn']['no'] ?? 1);
                 // 非 TP 发起已在上方前置分流里 continue，这里再兜一次。
                 if ($tp !== $seat) break;
+                // S1：交棒即清理未结清的选择，防玩家不答永久卡住（docs/45 §4.5 生命周期）。
+                $r['selection'] = null;
                 // 旧 TP 的回合结束时机（docs/43 T7-D5）
                 $nTurnEnd = triggerOnTurnTiming($r, $tp, 'turn_end', ['ターン終了時', '自ターン終了時']);
                 if ($nTurnEnd > 0) triggerResolveAll($r, $tp, 'immediate');
@@ -6133,21 +6343,46 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 // ① 先按 dst 把宣言区的卡送出去（Master：「把宣言处理区域的卡各自送去所应到达的区域」）
                 // ② 再执行 ast —— **顺序不能反**：否则「登场后触发」这类效果会对着还没上场的目标算。
                 // 道具装备是另一条独立宣言（规则 0814），不在这里顺带挂载。
-                // ⚠️ 能力对应（P2-b）走**完全独立**的一跳：没有卡要送（i=0 → chainSendCard 返回 ''），
-                // 效果也一步都不执行 —— 能力效果几乎都涉及目标选择/延后时点，按 AGENTS §0 必须
-                // 「降级为提示原文、不执行」。直接把 ast 交给 applyEffect 是不行的：它的 unknown 分支
-                // 会把 raw 当效果原文提示（那句是「能力宣言（没有卡…）」的内部说明），既不是能力原文，
-                // 也会让「一步都不执行」这件事看起来像是走了常规降级通道。所以单独写一条日志，然后跳过。
+                // 能力对应（P2-b）走**独立**一跳：没有卡要送（i=0 → chainSendCard 返回 ''）。
+                // S1（docs/45 §4.4/§4.5）：能力条目这条通道**从未走过 AST**，是独立缺口。这里按能力
+                // 原文现场解析，分三档：① 零选择白名单（draw/discard/trash/rest/wakeup/seq 且无
+                // choice/条件/代价）→ 真正进入 applyEffect；② 需选目标 → 挂 selection 等玩家答；
+                // ③ 两者都不成立 → 维持原文提示不变（不猜、不静默结算）。
                 $isAbility = !empty($item['ability']) && is_array($item['ability']);
                 if ($isAbility) {
                     $w  = '';                                     // 没有卡要送，也就没有落点描述
                     $ab = $item['ability'];
                     $an = sstr($ab['name'] ?? '');
                     $at = sstr($ab['text'] ?? '');
-                    addLog($r, $ownSeat, '请手动处理能力效果'
-                        . ($an !== '' ? '「' . $an . '」' : '（角色 ' . (int)($ab['i'] ?? 0) . '）')
-                        . '：系统不自动执行能力效果，使用代偿与目标选择都由你手动完成', 'activation');
-                    if ($at !== '') addLog($r, $ownSeat, '能力原文：' . $at, 'activation');   // 原文照抄，不删行、不猜
+                    $ast = ($at !== '') ? lycee_ast_parse_text($at) : ['type' => 'unknown', 'raw' => ''];
+                    $zeroSteps = abilityZeroChoiceAst($ast);      // null = 需选目标/有代价/没解析完
+                    $sel = null;
+                    if ($zeroSteps === null && $at !== '' && ($r['selection'] ?? null) === null) {
+                        $sel = abilityTargetSelection($r, $ownSeat, $item, $ab, $at, $ast);
+                    }
+                    if ($zeroSteps !== null) {
+                        // ① 零选择能力：用现场解析的 ast 覆盖 chainAbilityItem 写死的 unknown，
+                        //    真正交给 applyEffect 执行（ast 只在本请求内生效，不改链上快照）。
+                        $execItem = $item;
+                        $execItem['ast'] = $ast;
+                        $execItem['i'] = (int)($ab['i'] ?? 0);   // 「このキャラ」自毁/横置等自指目标
+                        applyEffect($r, $ownSeat, $execItem);
+                        addLog($r, $ownSeat, '能力自动结算'
+                            . ($an !== '' ? '「' . $an . '」' : '（角色 ' . (int)($ab['i'] ?? 0) . '）'), 'activation');
+                        if ($at !== '') addLog($r, $ownSeat, '能力原文：' . $at, 'activation');
+                    } elseif ($sel !== null) {
+                        // ② 需选目标：挂起等玩家答；ctx 保存能力原文与序号供 selectTarget 结算。
+                        $r['selection'] = $sel;
+                        addLog($r, $ownSeat, '请为目标选择表态'
+                            . ($an !== '' ? '「' . $an . '」' : '（角色 ' . (int)($ab['i'] ?? 0) . '）'), 'activation');
+                        addLog($r, $ownSeat, '能力原文：' . $at, 'activation');
+                    } else {
+                        // ③ 有代价 / choice / unknown / 复杂选目标：维持原文提示不变。
+                        addLog($r, $ownSeat, '请手动处理能力效果'
+                            . ($an !== '' ? '「' . $an . '」' : '（角色 ' . (int)($ab['i'] ?? 0) . '）')
+                            . '：系统不自动执行能力效果，使用代偿与目标选择都由你手动完成', 'activation');
+                        if ($at !== '') addLog($r, $ownSeat, '能力原文：' . $at, 'activation');   // 原文照抄，不删行、不猜
+                    }
                 } else {
                     $w = chainSendCard($r, $ownSeat, $item, $items);
                     applyEffect($r, $ownSeat, $item);
