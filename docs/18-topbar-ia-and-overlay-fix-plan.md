@@ -284,9 +284,11 @@ v2.4 把它并入 `renderPile` 后该节点复活，但没人回头改这张表�
 
 ### 9.5 已知未修（登记）
 
-1. **`#tbMoreMenu` 的 z-index 被父级层叠上下文限制**：`#topbar{z-index:52}` 建立上下文，`#tbMoreMenu` 写的 58
-   只在顶栏内部比较；面对 `#peekPanel`(55) 与窄屏 `#logPanel`(56) 时整个顶栏仍在下层。
-   修它要抬 `#topbar`，会连带改变日志/看牌浮窗的既有层叠 —— 属「信息架构之外的全局层叠决策」，本轮不动。
+1. ~~**`#tbMoreMenu` 的 z-index 被父级层叠上下文限制**：`#topbar{z-index:52}` 建立上下文，`#tbMoreMenu` 写的 58
+   只在顶栏内部比较；面对 `#peekPanel`(55) 与窄屏 `#logPanel`(56) 时整个顶栏仍在下层。~~
+   → **已修（后续 UI 线）**：`style.css` 的 `#topbar` 改为 `position:relative;z-index:57`，
+   57 > peek(55)/窄屏 log(56)，且 < modal(60)/janken(70)/creatorOverlay(80)，既有浮窗层叠次序不变。
+   `#tbMoreMenu` 的 58 在顶栏新上下文内生效，下拉不再被日志面板压住。原登记作废。
 2. ~~**`#btnToken` 仍用 `prompt()`** 收集标记内容~~ → **已修（2026-12-16，P2-4.3）**：
    换成统一弹窗 `modalPrompt()`（`#modalPromptInput` / `#modalPromptOk`），落点提示 modal 的生命周期
    改成「先 await 输入、再开落点提示」两步，详见 §3.2 与 §10.2。

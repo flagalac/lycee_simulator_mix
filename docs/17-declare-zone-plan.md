@@ -260,7 +260,11 @@ const ZNAME = {deck:'卡组',trash:'墓地',exile:'除外',hand:'手牌',field:'
 
 ### 9.4 已知未修（登记，非本轮范围）
 
-1. **`stack` 未清 `dq`**：把 decl 里的费用卡叠到别的卡上，`dq` 会跟着进 `stack[]`。前端不派发这条路径，未修。
+1. **`stack` 未清 `dq`（路径不可达，防御性缺口）**：理论上是把 decl 里的费用卡叠到别的卡上时 `dq` 跟着进 `stack[]`；
+   实测（2026-12-16）这条路径**不可达**：服务端 `case 'stack'` 的取卡来源手写为
+   `deck/hand/trash/field/TAPPED` 五区，**不含 `decl`**；前端 `stackMenu()` 的来源列表同样排除 `decl`；
+   且卡从 decl 移出走 `move` 时服务端必清 `dq/g/ref/pd`（`api.php` 的 `case 'move'` 内 `unset($card['dq'],...)`，多处）。三条独立防线保证 `dq` 进不了 `stack[]`。
+   已在 `server/api.php` 的 `case 'stack'` 加注说明，不改逻辑（不猜、不动已冻结的 op 行为）。
 2. **`declAdd` 等 op 的「静默跳过」会压一帧空快照**（与 `stack`/`marker`/`move` 现状一致，不是新引入）。
 3. **槽位按 `dq` 定位、不压缩**：`declClear` 掉低号后留空洞槽，落点落空洞会被静默吞掉（服务端对不存在的 seq 同样静默）。
 4. **`dq>5` 时槽宽收到 90~108，费用卡会贴到隔壁槽边缘**（§8 已声明不做滚动）。
