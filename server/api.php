@@ -2070,16 +2070,21 @@ function triggerCondEval(string $when, array &$r, string $seat, array $trig, arr
         $last = (isset($ctx['lastDiscard']) && is_array($ctx['lastDiscard'])) ? $ctx['lastDiscard'] : [];
         if (!$last) return null;
         $anyMale = false;
+        $ambiguous = false;
         foreach ($last as $c) {
             $rec = cardRecord(sstr($c['c'] ?? ''));
-            if ($rec === null) return null;
+            if ($rec === null) { $ambiguous = true; continue; }
             $sex = $rec['sex'] ?? null;
-            // docs/43 §1（2026-12-17 回填）：male/female/both/none；both=双角色、none=无性别。
-            // 缺 sex 或非法值 = 未回填 → 不可判（null），不许默认当 female；none 是已确认无性别，不计男性。
-            if (!in_array($sex, ['male', 'female', 'both', 'none'], true)) return null;
-            if ($sex === 'male' || $sex === 'both') $anyMale = true;
+            // docs/43 §1（2026-12-17 回填）：male/female/both/none；none=无性别，不计男性。
+            // both = 卡面「性別：男女」：官方 FAQ（旧 2226 条 + 现行 70 条）与规则书均未裁定是否算「男性キャラ」
+            // → 不猜，记为不可判（null → 整条 manual）；但同批已确认 male 时 true OR ? 仍为 true。
+            // 缺 sex 或非法值 = 未回填/非角色 → 同样不可判。
+            if (!in_array($sex, ['male', 'female', 'both', 'none'], true)) { $ambiguous = true; continue; }
+            if ($sex === 'male') $anyMale = true;
+            elseif ($sex === 'both') $ambiguous = true;
         }
-        return $anyMale;
+        if ($anyMale) return true;
+        return $ambiguous ? null : false;
     }
     if (preg_match('/このターン中、.*デッキがダメージを受けていない場合/u', $w)) {
         $who = (strpos($w, '相手のデッキ') !== false) ? chainSeat($seat) : $seat;

@@ -7041,6 +7041,10 @@ $ctxM3 = ['lastDiscard' => [['c' => 'CH-1126']]];
 $cMaleNone = triggerCondEval('そのうち男性キャラが含まれている場合', $r10, '1', [], $ctxM3); // 无性别 → false
 $ctxM4 = ['lastDiscard' => [['c' => 'EV-9101']]];
 $cMaleNull = triggerCondEval('そのうち男性キャラが含まれている場合', $r10, '1', [], $ctxM4); // 不在卡池 → null
+$ctxM5 = ['lastDiscard' => [['c' => 'CH-3310']]];
+$cMaleBoth = triggerCondEval('そのうち男性キャラが含まれている場合', $r10, '1', [], $ctxM5); // both（FAQ 未裁定）→ null
+$ctxM6 = ['lastDiscard' => [['c' => 'CH-0427'], ['c' => 'CH-3310']]];
+$cMaleMix = triggerCondEval('そのうち男性キャラが含まれている場合', $r10, '1', [], $ctxM6); // male + both → true
 $r10['turn']['deckDmg'] = ['1' => 0, '2' => 1];
 $cDmgNo = triggerCondEval('このターン中、相手のデッキがダメージを受けていない場合', $r10, '1', [], $ctx10);
 $r10['turn']['deckDmg']['2'] = 0;
@@ -7065,6 +7069,7 @@ echo json_encode([
     'condTypes' => is_array($condSteps) ? array_map(function ($s) { return sstr($s['type'] ?? ''); }, $condSteps) : null,
     'cHand' => $cHand, 'cHandOpp' => $cHandOpp, 'cAf' => $cAf, 'cMulti' => $cMulti,
     'cMaleNull' => $cMaleNull === null, 'cMaleF' => $cMaleF, 'cMaleT' => $cMaleT, 'cMaleNone' => $cMaleNone,
+    'cMaleBoth' => $cMaleBoth === null, 'cMaleMix' => $cMaleMix,
     'cDmgNo' => $cDmgNo, 'cDmgYes' => $cDmgYes, 'cTarget' => $cTarget,
 ], JSON_UNESCAPED_UNICODE);
 `;
@@ -7116,16 +7121,18 @@ echo json_encode([
 
       const condEvalOk = j && j.cHand === true && j.cHandOpp === false && j.cAf === true
         && j.cMulti === true && j.cMaleNull === true && j.cMaleF === false && j.cMaleT === true && j.cMaleNone === false
+        && j.cMaleBoth === true && j.cMaleMix === true
         && j.cDmgNo === false && j.cDmgYes === true
         && j.cTarget === true;
-      chk('TR-09', 'docs/43 条件求值器：可判条件给 true/false，缺数据（sex 未回填/卡不在池）返回 null',
+      chk('TR-09', 'docs/43 条件求值器：可判条件给 true/false，缺数据/sex=both（FAQ 未裁定）返回 null',
         '手牌5→true / 对方手牌1→false；AF→true；多属性→true；男性卡→true/女性→false/无性别→false/卡池缺→null；'
-        + '对方牌库受伤→false、未受伤→true；支援目标名匹配→true',
+        + 'both(CH-3310 FAQ 勘误改判)→null、male+both→true；对方牌库受伤→false、未受伤→true；支援目标名匹配→true',
         `hand=${j && j.cHand}/${j && j.cHandOpp} af=${j && j.cAf} multi=${j && j.cMulti} `
-        + `maleNull=${j && j.cMaleNull} male=${j && j.cMaleT}/${j && j.cMaleF}/${j && j.cMaleNone} `
+        + `maleNull=${j && j.cMaleNull} male=${j && j.cMaleT}/${j && j.cMaleF}/${j && j.cMaleNone} both=${j && j.cMaleBoth} mix=${j && j.cMaleMix} `
         + `dmg=${j && j.cDmgNo}/${j && j.cDmgYes} target=${j && j.cTarget}`,
         cli.status === 0 && condEvalOk,
-        'docs/43 §5：可判条件必须给确定值；未回填/缺卡数据必须 null → 整条 manual，不许猜；none 是已确认无性别');
+        'docs/43 §5：可判条件必须给确定值；未回填/缺卡数据必须 null → 整条 manual，不许猜；none 是已确认无性别；'
+        + 'both 无 FAQ/规则书裁定 → 返回 null，同批有 male 时仍为 true');
     }
   }
 
