@@ -6,23 +6,25 @@
 
 ---
 
-## 1. `cards.json` 新增 `sex`（待补数据）
+## 1. `cards.json` 的 `sex`（2026-12-17 已回填）
 
 | 项 | 约定 |
 |---|---|
 | 字段名 | `sex` |
-| 类型 | `"male"` \| `"female"`；**不写** = 未知/无性别 |
-| 填写标准 | 以官方卡面「性別：男/女」或官方 DB 为准；同一卡号的所有变体（A/B/C…）必须一致 |
+| 类型 | `"male"` \| `"female"` \| `"both"` \| `"none"`；**不写** = 未知（非角色 / 未回填） |
+| 取值 | `♂`→male · `♀`→female · `♂♀`→both（合体/双角色卡，男女均算）· 空白且 FAQ 无载→none（确认无性别） |
+| 数据源 | `D:\SpiderResult.db3` `Content.内容` HTML 的 `性別` 格（ETL `tools/etl_sex.py`）；`CH-5613B` 不在采集库，人工确认 female |
+| 填写标准 | 以官方卡面「性別」或官方 DB 为准；同一卡号的所有变体（A/B/C…）必须一致；空白先扫 FAQ（`tools/_faq_dump.txt`），未写明才按无性别 |
 | 消费方 | `triggerCondEval()` 的「男性キャラ」条件 |
-| 缺失行为 | `unsupported` → 该能力整条 manual（当前 CH-4344 系 2 条） |
-| 现状 | 全卡池仅 6 张卡文里印了性别；`spider_cards.json` / `carddb.json` 均无 `sex` |
-| 待办 | **T7-D1**：从卡图/官方 DB 回填 9728 张；先只填「可对战 CH 角色」，其余留空 |
+| 缺失行为 | 缺 `sex` / 非法值 = 未回填 → `unsupported` 整条 manual；`none` 是已确认无性别 → 不计男性（不返回 null） |
+| 现状 | 8368 张 CH 全覆盖：female 7131 · male 1122 · both 5（CH-1208/1975/1976/2040/2048）· none 110；非 CH 不写 `sex` |
+| 待办 | **T7-D1** ✅ 2026-12-17 完成（`tools/etl_sex.py`） |
 
 **消费示例**：
 ```php
 $sex = cardRecord($cid)['sex'] ?? null;   // null = 未知 → unsupported
-if ($sex === null) return null;           // 不许当 female
-$hasMale = ($sex === 'male');
+if (!in_array($sex, ['male', 'female', 'both', 'none'], true)) return null;  // 不许当 female
+$hasMale = ($sex === 'male' || $sex === 'both');   // none = 无性别 → false
 ```
 
 ---
@@ -73,7 +75,7 @@ $hasMale = ($sex === 'male');
 | `相手の手札の枚数がＮ枚以上の場合` | `count(zones[opp].hand) >= N` | 无 |
 | `このキャラがＡＦに登場している場合` | 当前卡 slot ∈ AF 行 | 无 |
 | `そのカードが複数の属性を持つ場合` | `ctx.lastDiscard[0]` 的 `a` 长度 > 1 | ctx |
-| `そのうち男性キャラが含まれている場合` | `ctx.lastDiscard` 任一 `sex==='male'` | **sex 数据（T7-D1）** |
+| `そのうち男性キャラが含まれている場合` | `ctx.lastDiscard` 任一 `sex==='male'\|'both'`；`none` 不计；缺/非法值 → null | **sex 数据（T7-D1 ✅）** |
 | `このターン中、…デッキがダメージを受けていない場合` | `turn.deckDmg[seat]===0` | 状态（T7-D2） |
 | `対象が「Ｘ」の場合` | `meta.supportTarget` 卡名 == X | 上下文（T7-D3） |
 | `相手キャラがＮ体以上（登場している）場合` | `triggerFieldCharCount(opp) >= N` | 无 |
@@ -89,7 +91,7 @@ $hasMale = ($sex === 'male');
 
 | 编号 | 内容 | 归属 | 状态 |
 |---|---|---|---|
-| T7-D1 | `sex` 字段回填（卡图/官方 DB） | ETL + 人工 | ⬜ 待后续任务 |
+| T7-D1 | `sex` 字段回填（SpiderResult.db3 性別格 + FAQ 扫空白 + CH-5613B 人工） | ETL + 人工 | ✅ 2026-12-17 `tools/etl_sex.py`（8368 CH：7131/1122/5/110） |
 | T7-D2 | `turn.deckDmg` 追踪 + 重置 | A | ✅ 本包 |
 | T7-D3 | `meta.supportTarget` 上下文 | A | ✅ 本包 |
 | T7-D4 | 条件求值器 + 步骤上下文 + 条件节点执行 | A | ✅ 本包 |

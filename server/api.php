@@ -2074,8 +2074,10 @@ function triggerCondEval(string $when, array &$r, string $seat, array $trig, arr
             $rec = cardRecord(sstr($c['c'] ?? ''));
             if ($rec === null) return null;
             $sex = $rec['sex'] ?? null;
-            if ($sex !== 'male' && $sex !== 'female') return null;   // docs/43 T7-D1 数据未补 → 不可判
-            if ($sex === 'male') $anyMale = true;
+            // docs/43 §1（2026-12-17 回填）：male/female/both/none；both=双角色、none=无性别。
+            // 缺 sex 或非法值 = 未回填 → 不可判（null），不许默认当 female；none 是已确认无性别，不计男性。
+            if (!in_array($sex, ['male', 'female', 'both', 'none'], true)) return null;
+            if ($sex === 'male' || $sex === 'both') $anyMale = true;
         }
         return $anyMale;
     }
