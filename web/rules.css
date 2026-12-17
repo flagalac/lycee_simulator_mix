@@ -3,7 +3,7 @@
    复用的既有类：.cardinfo .ci-body .tip-* .ai 等（定义于 style.css） */
 
 /* ══ M5 顶栏控件 ══ */
-#ruleBar { display: inline-flex; align-items: center; gap: 10px; margin-left: 8px; }
+#ruleBar { display: inline-flex; align-items: center; gap: 10px; margin-left: 0; }
 .rule-toggle { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--tx2); cursor: pointer; user-select: none; }
 .rule-toggle input { vertical-align: middle; }
 .rule-ind { font-size: 12px; color: var(--tx2); }

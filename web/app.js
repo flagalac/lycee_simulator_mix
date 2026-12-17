@@ -2145,8 +2145,10 @@ function renderHand(t, p, cards) {
   const n = cards.length;
   const maxTilt = n <= 8 ? 12 : n <= 12 ? 10 : n <= 18 ? 7 : n <= 24 ? 4 : 0;
   const span = n ? (w-80)/n : 110;
-  const step = mode==='overlap' ? Math.max(STEP_MIN, Math.min(34, span))
-                                : Math.max(STEP_MIN, Math.min(110, span));
+  const fitMax = n > 1 ? Math.max(4, Math.floor((w - CW - 16) / (n - 1))) : 110;
+  const minStep = Math.min(STEP_MIN, fitMax);
+  const step = mode==='overlap' ? Math.max(minStep, Math.min(34, span, fitMax))
+                                : Math.max(minStep, Math.min(110, span, fitMax));
   cards.forEach((c,i)=>{
     const im = document.createElement('img');
     im.src = c.c ? img(c.c) : back;                                  // 含 reveal 公开的手牌显示正面
@@ -3194,9 +3196,9 @@ function stackMenu(p, onto) {
 function modifyMenu(p, c) {
   const md = (c && typeof c.md === 'object' && c.md) || {};
   modal(`<h3>能力值修正：${c.c?esc(cname(c.c)):'??'}</h3>
-    <div class="hint">这里改的是**修正值**（叠加在卡面原始 AP/DP 上）。
+    <div class="hint">这里改的是**修正值**（叠加在卡面原始 AP/DP/SP 上）。
     战斗判定用「原始 + 修正 + 支援」，而**伤害仍取原始 AP** —— 两者是分开的，不会互相污染。</div>
-    <div class="row">当前修正：<b>AP ${md.ap>0?'+':''}${md.ap||0} · DP ${md.dp>0?'+':''}${md.dp||0}</b></div>
+    <div class="row">当前修正：<b>AP ${md.ap>0?'+':''}${md.ap||0} · DP ${md.dp>0?'+':''}${md.dp||0} · SP ${md.sp>0?'+':''}${md.sp||0}</b></div>
     <div class="row">AP：
       <button class="mitem" id="mdApP" style="width:auto;display:inline-block">+1</button>
       <button class="mitem" id="mdApM" style="width:auto;display:inline-block">-1</button>
@@ -3207,15 +3209,23 @@ function modifyMenu(p, c) {
       <button class="mitem" id="mdDpM" style="width:auto;display:inline-block">-1</button>
       <button class="mitem" id="mdDpR" style="width:auto;display:inline-block">清零</button>
     </div>
+    <div class="row">SP：
+      <button class="mitem" id="mdSpP" style="width:auto;display:inline-block">+1</button>
+      <button class="mitem" id="mdSpM" style="width:auto;display:inline-block">-1</button>
+      <button class="mitem" id="mdSpR" style="width:auto;display:inline-block">清零</button>
+    </div>
     <div class="row"><button id="mdCancel">取消</button></div>`, b=>{
-    const send = (ap, dp) => { closeModal(); op({op:'modify', ids:[c.i], ap, dp}); };
+    const send = (ap, dp, sp) => { closeModal(); op({op:'modify', ids:[c.i], ap, dp, sp}); };
     b.querySelector('#mdCancel').onclick = closeModal;
-    b.querySelector('#mdApP').onclick = () => send(1, 0);
-    b.querySelector('#mdApM').onclick = () => send(-1, 0);
-    b.querySelector('#mdApR').onclick = () => send(-(md.ap || 0), 0);
-    b.querySelector('#mdDpP').onclick = () => send(0, 1);
-    b.querySelector('#mdDpM').onclick = () => send(0, -1);
-    b.querySelector('#mdDpR').onclick = () => send(0, -(md.dp || 0));
+    b.querySelector('#mdApP').onclick = () => send(1, 0, 0);
+    b.querySelector('#mdApM').onclick = () => send(-1, 0, 0);
+    b.querySelector('#mdApR').onclick = () => send(-(md.ap || 0), 0, 0);
+    b.querySelector('#mdDpP').onclick = () => send(0, 1, 0);
+    b.querySelector('#mdDpM').onclick = () => send(0, -1, 0);
+    b.querySelector('#mdDpR').onclick = () => send(0, -(md.dp || 0), 0);
+    b.querySelector('#mdSpP').onclick = () => send(0, 0, 1);
+    b.querySelector('#mdSpM').onclick = () => send(0, 0, -1);
+    b.querySelector('#mdSpR').onclick = () => send(0, 0, -(md.sp || 0));
   });
 }
 // 加标记：文字 + 预设 + delta ±1

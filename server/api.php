@@ -5574,7 +5574,8 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $ids = $op['ids'] ?? [];
                 $dap = isset($op['ap']) ? (int)$op['ap'] : 0;
                 $ddp = isset($op['dp']) ? (int)$op['dp'] : 0;
-                if (!is_array($ids) || !$ids || ($dap === 0 && $ddp === 0)) break;
+                $dsp = isset($op['sp']) ? (int)$op['sp'] : 0;
+                if (!is_array($ids) || !$ids || ($dap === 0 && $ddp === 0 && $dsp === 0)) break;
                 $n = 0;
                 foreach ($ids as $cid) {
                     $cid = (int)$cid;
@@ -5592,6 +5593,10 @@ function applyOps(array &$r, string $seat, array $ops): array {
                             $v = (int)($md['dp'] ?? 0) + $ddp;
                             if ($v === 0) unset($md['dp']); else $md['dp'] = $v;
                         }
+                        if ($dsp !== 0) {
+                            $v = (int)($md['sp'] ?? 0) + $dsp;
+                            if ($v === 0) unset($md['sp']); else $md['sp'] = $v;
+                        }
                         if (!$md) unset($r['zones'][$seat][$zn][$k]['md']);   // 归零 → 连键一起删（state 干净）
                         unset($md);
                         $n++;
@@ -5601,6 +5606,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     $parts = [];
                     if ($dap !== 0) $parts[] = 'AP' . ($dap > 0 ? '+' : '') . $dap;
                     if ($ddp !== 0) $parts[] = 'DP' . ($ddp > 0 ? '+' : '') . $ddp;
+                    if ($dsp !== 0) $parts[] = 'SP' . ($dsp > 0 ? '+' : '') . $dsp;
                     addLog($r, $seat, '能力值修正 ' . implode(' ', $parts) . ' ×' . $n
                         . '（叠加在原始值上；伤害仍取「元のＡＰ」）');
                 }

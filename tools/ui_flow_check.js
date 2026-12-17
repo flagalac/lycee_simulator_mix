@@ -4103,6 +4103,34 @@ function tapOps(w) {
       }
 
 
+      {
+        const rulesCss = fs.readFileSync(path.join(__dirname, '..', 'web', 'rules.css'), 'utf8');
+        const rbMargin0 = /#ruleBar\s*\{[^}]*margin-left:\s*0/.test(rulesCss);
+        const fit40 = await db.w.eval(`
+          (() => {
+            const bak = JSON.parse(JSON.stringify(S.zones['1'].hand || []));
+            const h40 = [];
+            for (let k = 0; k < 40; k++) h40.push({ i: 900 + k, c: 'CH-0001', f: true });
+            S.zones['1'].hand = h40;
+            renderTable();
+            const imgs = [...document.querySelectorAll('#table .zone[data-zone="hand"][data-seat="1"] img.cardimg')];
+            const last = imgs[imgs.length - 1];
+            const rightEdge = last ? (parseFloat(last.style.left) + parseFloat(last.style.width)) : 9999;
+            S.zones['1'].hand = bak;
+            renderTable();
+            return { n: imgs.length, rightEdge };
+          })()
+        `);
+        const appSrcMD = fs.readFileSync(path.join(__dirname, '..', 'web', 'app.js'), 'utf8');
+        const hasSpUi = /id="mdSpP"/.test(appSrcMD) && /op:'modify',\s*ids:\[c\.i\],\s*ap,\s*dp,\s*sp/.test(appSrcMD);
+        chk('L-U56', 'UI 收尾：#ruleBar margin-left:0 去重距 + 手牌 n=40 不溢出 970 + modifyMenu 含 SP',
+          'rules.css #ruleBar 含 margin-left:0；n=40 最右卡右缘 <= 970；app.js modifyMenu 含 mdSpP 与 sp 参数',
+          `rbMargin0=${rbMargin0}；n=${fit40.n}；rightEdge=${fit40.rightEdge}；hasSpUi=${hasSpUi}`,
+          rbMargin0 && fit40.n === 40 && fit40.rightEdge <= 970 && hasSpUi,
+          '宽屏 #tbMain gap:8px 与 #ruleBar margin-left:8px 曾叠加成 16px；n>30 固定步长 30 曾让 n=40 溢出 970');
+      }
+
+
       await sleep(60);
       db.n.dom.window.close();
     }

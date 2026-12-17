@@ -1798,6 +1798,35 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         '修之前 cardStat 直接读 cards.json，改动无处存 → 判定永远用原始值；'
         + 'docs/34 §4 明确写了这一层是战斗的硬前置，但一直没落地');
     }
+
+    // MD-03 SP 修正：modify 支持 sp ±N 增量与归零删键，supportApply 读取当前 SP
+    {
+      const c = await mkMD();
+      const stM = await state(c.room, c.myTok, '', 0);
+      const sup = (stM.zones[c.me].hand || []).find(x => x.c === 'CH-4630');   // 任意角色放 H 与 G(atk) 相邻
+      await op(c.room, c.myTok, '', [{ op: 'move', ids: [sup.i], zone: 'field', slot: 'H' }]);
+      await op(c.room, c.myTok, '', [{ op: 'modify', ids: [sup.i], sp: 2 }]);
+      let st1 = await state(c.room, c.myTok, '', 0);
+      const cell1 = (st1.zones[c.me].field || []).find(x => x.i === sup.i);
+      const spMod1 = Number((cell1.md || {}).sp);
+      await op(c.room, c.myTok, '', [{ op: 'modify', ids: [sup.i], sp: -2 }]);
+      let st2 = await state(c.room, c.myTok, '', 0);
+      const cell2 = (st2.zones[c.me].field || []).find(x => x.i === sup.i);
+      const spCleared = !cell2.md || cell2.md.sp === undefined;
+      await op(c.room, c.myTok, '', [{ op: 'modify', ids: [sup.i], sp: 2 }]);
+      await op(c.room, c.myTok, '', [{ op: 'attack', ids: [c.atk.i] }]);
+      await op(c.room, c.foeTok, '', [{ op: 'defend', ids: [] }]);
+      await op(c.room, c.myTok, '', [{ op: 'ability', name: 'サポーター', ids: [sup.i, c.atk.i] }]);
+      const st3 = await state(c.room, c.myTok, '', 0);
+      const bsp = (st3.battle && st3.battle.sp) || [];
+      const supCardSp = Number(CARDS['CH-4630'].sp || 0);
+      const gotSp = bsp.find(x => x.i === c.atk.i && x.k === 'ap');
+      chk('MD-03', 'modify 支持 SP 修正（±N / 归零删键），supportApply 使用当前 SP 值',
+        `md.sp=2；归零后删键；サポーター 按 SP(${supCardSp}+2=${supCardSp + 2}) 加到攻击者 AP`,
+        `spMod1=${spMod1}；spCleared=${spCleared}；battle.sp=${JSON.stringify(bsp)}`,
+        spMod1 === 2 && spCleared && !!gotSp && Number(gotSp.n) === (supCardSp + 2),
+        '卡池 131 条可宣言能力 + 15 张 EV 修正 SP；此前 case modify 只收 ap/dp，漏掉 sp');
+    }
     // SP-03 口径判别：**按回合**（OVERTURE）还是**按位置**（2005）
     {
       /* 规则书原文（`▽サポート能力値の決定`）：
