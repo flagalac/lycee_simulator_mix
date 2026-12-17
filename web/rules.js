@@ -1045,15 +1045,23 @@
       // rotate 只在 r=0 时被接受（r=1 会被拒并提示走唤醒），所以顺序必须是 move → rotate。
       if (c.r === 1) ops.push({ op: 'rotate', ids: [c.i] });
     }
-    if (!ops.length) { alert('你的场地上没有需要整理的卡'); return; }
+    const note = m => {
+      const a = window.LyceeApp;
+      if (a && typeof a.toast === 'function') a.toast(m); else window.alert(m);
+    };
+    if (!ops.length) { note('你的场地上没有需要整理的卡'); return; }
     const tip = overflow
       ? `按 6 格整理（属性序 Star→Snow→Moon→Flower→Sky→Sun，前卫 G/H/I 优先）：\n` +
         `${ops.length - overflow} 张移入对应格位，超出的 ${overflow} 张将退回手牌` +
         `（角色离开场地时，它装备的道具按规则一并破棄）。是否执行？`
       : `按 6 格整理（属性序 Star→Snow→Moon→Flower→Sky→Sun，前卫 G/H/I 优先），将发送 ${ops.length} 个移动操作。是否执行？`;
-    if (!confirm(tip)) return;
-    const op = lyceeOp();
-    if (op) op(...ops);
+    // P2：统一弹窗；LyceeApp 未就绪时降级原生 confirm。doSort 改 async，onclick 不 await 也无碍。
+    const ask = async () => {
+      const a = window.LyceeApp;
+      return (a && typeof a.modalConfirm === 'function')
+        ? a.modalConfirm(tip) : window.confirm(tip);
+    };
+    ask().then(ok => { if (ok) { const op = lyceeOp(); if (op) op(...ops); } });
   }
 
   // ── #10 手牌溢出修正（overlap 模式）──

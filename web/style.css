@@ -206,10 +206,16 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
 .peekcard{width:64px;text-align:center;cursor:pointer}
 .peekcard img{width:64px;height:90px;border-radius:4px}
 .peekcard div{font-size:10px;color:var(--tx2);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+/* P1a 弹窗信息补全：属性小图标不能被上面 .peekcard img(64×90) 撑成卡图尺寸 ——
+   必须用 .peekcard img.cost-attr-ico 提权；meta 行同理要盖过 .peekcard div 的 nowrap。 */
+.cost-need-icons{display:inline-flex;align-items:center;gap:4px;margin-right:8px;vertical-align:middle}
+.peekcard img.cost-attr-ico{width:14px;height:14px;border-radius:0;vertical-align:middle;object-fit:contain}
+.peekcard .peekcard-meta{display:flex;align-items:center;justify-content:center;gap:3px;margin-top:2px;font-size:10px;color:var(--tx);white-space:normal}
+.cost-ex-tag{padding:0 3px;border-radius:3px;background:rgba(126,203,224,.18);color:var(--acc2);font-weight:700;font-size:10px}
 #logPanel{position:fixed;left:10px;bottom:10px;width:360px;max-height:34vh;background:#000c;border:1px solid var(--line);border-radius:10px;padding:8px;overflow:auto;z-index:50;font-size:12px}
 #creatorOverlay{position:fixed;inset:0;background:#000b;z-index:80;display:flex;align-items:center;justify-content:center}
 .creatorbox{position:relative;width:min(1100px,96vw);background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px}
-.creatorbox .creator{height:56vh}
+.creatorbox .creator{height:76vh}   /* P2：局内改卡组原本锁 56vh 太局促 */
 .close{position:absolute;right:10px;top:10px}
 
 /* ══ M1 增强: cost 曲线 / 变体折叠 / 导入导出 ══ */
@@ -256,6 +262,15 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
 /* 格位容器是纯布局底纹：必须 pointer-events:none，否则会吃掉格内卡片的拖拽与右键
    （卡图渲染在 .zone 上、与 .slot-cell 是兄弟节点，不会被这条规则连带失效） */
 .slot-cell{position:absolute;border:1.5px dashed #46536b;border-radius:10px;background:#1b222b66;pointer-events:none}
+/* P1b：前卫(AF=G/H/I) 暖 / 后卫(DF=J/K/L) 冷 低透明底色，只加语义不夺焦点。
+   ⚠️ 不改 pointer-events（保持 none）、不加 data-zone（不破坏七区契约）。 */
+.slot-cell[data-row="af"]{background:rgba(232,84,63,.04);border-color:rgba(232,84,63,.28)}
+.slot-cell[data-row="df"]{background:rgba(126,203,224,.04);border-color:rgba(126,203,224,.28)}
+/* P1b：战斗身份外发光。只加修饰，不覆盖 .cardimg 的 left/top/width/height/z-index（全由 app.js 内联给）。 */
+.cardimg.battle-attacker{box-shadow:0 0 0 2px #e8543f,0 0 14px rgba(232,84,63,.75)}
+.cardimg.battle-defender{box-shadow:0 0 0 2px #7ecbe0,0 0 14px rgba(126,203,224,.75)}
+/* z-index 42：高于战场地卡(1~7)与格位，低于 HUD(45) / log(50) / peek(55) / modal(60)。 */
+.battle-arrow-layer{position:absolute;left:0;top:0;width:1600px;height:900px;pointer-events:none;z-index:42}
 /* 格徽标「G 前·左」：绝对定位在左上，永不参与命中测试 */
 .slot-label{position:absolute;left:6px;top:4px;font-size:11px;font-family:monospace;color:var(--tx2);opacity:.7;pointer-events:none;white-space:nowrap}
 /* 空位提示（格位内 / 横置区内共用）：父级都是定位容器，故用 50%+translate 居中 */
@@ -441,17 +456,27 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
    挂在 #table（1600×900 逻辑坐标）内，由 fit() 一起缩放。宿主 pointer-events:none
    只作定位框，bar 自身 auto，避免吞掉桌面卡牌的拖拽 / 右键。
    z-index:45 = 高于卡角标(30~32)/牌堆按钮(40)、低于日志(50/56)/看牌(55)/顶栏(57)。 */
-#hudActionHost{position:absolute;left:50%;bottom:34px;transform:translateX(-50%);
+/* P0-2.1：HUD 主控条移到中线空白带（y=430..470，双方场地之间唯一不压卡的横带）。
+   🚨 必须保留 translateX(-50%)：left:50% 但不居中会整体右偏。
+   40px 带高 × bar 实际高：min-height 34 + padding 3×2 + border 2 = 42px 略溢出；
+   故用 translateY(-50%) 让它上下各出 1px（两边都是空带，不压任何格位），
+   并把 padding 从 6px 压到 3px、min-height 36→34，把溢出收敛到 2px。
+   旧 bottom:34px 压在 ZR['1'].hand(660..890) 上，手牌 ≥10 张必盖右侧手牌。 */
+#hudActionHost{position:absolute;left:50%;top:450px;right:auto;transform:translate(-50%,-50%);
   z-index:45;display:flex;flex-direction:column;align-items:center;gap:6px;
   pointer-events:none;max-width:1180px;width:max-content}
 .hud-action-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center;
-  min-height:36px;padding:6px 14px;border-radius:12px;
+  min-height:34px;padding:3px 14px;border-radius:11px;
   background:rgba(18,22,30,.92);backdrop-filter:blur(6px);
   border:1px solid rgba(126,203,224,.45);box-shadow:0 6px 20px rgba(0,0,0,.45);
   font-size:13px;color:#e8eaf0;pointer-events:auto}
 .hud-action-bar.battle-bar{border-color:rgba(232,84,63,.55)}
 .decl-chain-text{font-size:13px;font-weight:600;line-height:1.35}
 .decl-chain-btn{height:28px;padding:0 12px;font-size:12px;font-weight:700;border-radius:7px}
+/* 主/次按钮分级：primary 只给「推进当前流程」的那一个按钮，其余保持中性描边。 */
+.decl-chain-btn.primary{background:var(--acc);border-color:var(--acc);color:#fff}
+.decl-chain-btn.primary:hover:not(:disabled){filter:brightness(1.08)}
+.decl-chain-btn.primary:disabled{background:var(--panel2);border-color:var(--line);color:var(--tx2);opacity:.6}
 
 /* ══ P1-3.2 fieldCardMenu 分组 ═══════════════════════════════════════════
    快捷区两列网格承载高频动作；折叠组默认 open（见 app.js 注释）。总高 ≤65vh。 */
@@ -507,7 +532,9 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
    ⚠️ 必须同步把 #tableWrap 的 width 改回 100%：fit() 读的是 clientWidth（= padding box，含 padding），
       只动 padding-right 不动 width 等于没改 —— 原来那条 calc(100% - 296px) 就是靠 width 才生效的。
       :has() 的两个分支也必须同值，否则折叠/展开的差异会把这条降级又改回去。 */
-@media (max-width:1100px){
+/* P2：日志浮层断点 1100→1280，覆盖 1280×720 / 1366×768 笔记本（原阈值下桌面被挤到 0.64 缩放，
+   20×18 的 pay-t / 18px 的 pile-btn 几乎点不中）。下方 turnBar 压缩块同步改 1280，否则两处断点错位。 */
+@media (max-width:1280px){
   #logPanel{z-index:56;background:rgba(12,15,20,.94);box-shadow:0 8px 28px #000c}
   #tableWrap{width:100%;padding-right:0}
   #tableScreen:has(#logPanel[hidden]) #tableWrap{width:100%;padding-right:0}
@@ -642,7 +669,7 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
 
 /* 窄屏：顶栏本就 flex-wrap:wrap，这里只保证面包屑自己能压缩，
    绝不固定宽度把顶栏撑爆（顶栏一折行，fixed 定位的 #logPanel 就会被压住） */
-@media (max-width:1100px){
+@media (max-width:1280px){
   #turnBar{max-width:100%;font-size:10px;padding:1px 6px;gap:4px}
   .turn-phase,.turn-tp,.turn-ntp,.turn-todo{font-size:10px;padding:0 6px}
   #btnPhaseNext,#btnTurnPass,#btnWarmup{font-size:10px;padding:0 5px}

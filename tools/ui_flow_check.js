@@ -2582,6 +2582,9 @@ function tapOps(w) {
     await sleep(900);
     const libOpen = d.querySelector('#deckLibOverlay').hidden === false;
     click(w, '#btnDeckLibSave');
+    // P2：decklib.saveCurrent 的卡组名输入已改走 LyceeApp.modalPrompt（原 window.prompt stub 不再触发），
+    // 这里显式驱动新弹窗；v 是该场景 boot() 返回的 ctx（含 w）。
+    await solveModalDialog(v, 'prompt', 'UI卡组');
     // 固定 sleep(1400) 在服务端被并发压测时会假红：同一构建实测 1/4 次「行数=0」，重跑即绿
     // （create 已落盘，只是 refresh 的回执晚到）。改成「最多 4s、见到行就走」，
     // 断言一个字都没放宽 —— 4s 后仍无行照样红。

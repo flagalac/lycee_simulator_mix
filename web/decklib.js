@@ -274,14 +274,19 @@
         await au.api('deck', act, { id: d.id });
         toast(act === 'publish' ? '已公开，别人在公开库能看到' : '已取消公开');
       } else if (act === 'delete') {
-        if (!window.confirm(`删除卡组「${deckName(d)}」？删除后不能恢复。`)) return;
+        // P2：统一弹窗。LyceeApp 未就绪（旧缓存）时降级原生 confirm，保证不因缺函数卡死。
+        const askConfirm = (app() && typeof app().modalConfirm === 'function')
+          ? msg => app().modalConfirm(msg) : msg => Promise.resolve(window.confirm(msg));
+        if (!(await askConfirm(`删除卡组「${deckName(d)}」？删除后不能恢复。`))) return;
         await au.api('deck', 'delete', { id: d.id });
         toast(`已删除「${deckName(d)}」`);
       } else if (act === 'copy') {
         await au.api('deck', 'copy', { id: d.id });
         toast('已复制到「我的卡组」');
       } else if (act === 'rename') {
-        const nv = window.prompt('新的卡组名（最多 24 字）', deckName(d));
+        const askPrompt = (app() && typeof app().modalPrompt === 'function')
+          ? (t, v) => app().modalPrompt(t, v) : (t, v) => Promise.resolve(window.prompt(t, v));
+        const nv = await askPrompt('新的卡组名（最多 24 字）', deckName(d));
         if (nv === null) return;             // 取消
         const nm = nv.trim();
         if (!nm) return;                     // 空名不发请求（服务端 normDeckName 也会拒绝）
@@ -316,7 +321,9 @@
     if (!Array.isArray(cards) || !cards.length) {
       return toast('构筑器还是空的，先选几张卡再存');
     }
-    const nv = window.prompt('卡组名（最多 24 字）', '我的卡组');
+    const askPrompt = (a && typeof a.modalPrompt === 'function')
+      ? (t, v) => a.modalPrompt(t, v) : (t, v) => Promise.resolve(window.prompt(t, v));
+    const nv = await askPrompt('卡组名（最多 24 字）', '我的卡组');
     if (nv === null) return;
     const nm = nv.trim().slice(0, 24) || '我的卡组';
 
