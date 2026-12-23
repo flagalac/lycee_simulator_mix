@@ -4130,6 +4130,29 @@ function tapOps(w) {
           '宽屏 #tbMain gap:8px 与 #ruleBar margin-left:8px 曾叠加成 16px；n>30 固定步长 30 曾让 n=40 溢出 970');
       }
 
+      {
+        const floatDom = await db.w.eval(`(() => {
+          const hf = document.querySelector('#ruleHintFloat');
+          const ids = ['ruleExpl','ruleGeom','rulePos'];
+          return {
+            host: hf ? (hf.parentElement && hf.parentElement.id) : null,
+            inFloat: ids.every(id => !!(hf && hf.querySelector('#' + id))),
+            inTopbar: ids.some(id => {
+              const e = document.querySelector('#' + id);
+              return !!(e && e.closest('#topbar'));
+            })
+          };
+        })()`);
+        const rulesSrc = fs.readFileSync(path.join(__dirname, '..', 'web', 'rules.js'), 'utf8');
+        const floatCss = /#ruleHintFloat\s*\{[^}]*position:\s*absolute[^}]*pointer-events:\s*none/.test(STYLE);
+        const clearHidden = /const hf = \$\('#ruleHintFloat'\);\s*if \(hf\) hf\.hidden = true/.test(rulesSrc);
+        chk('L-U57', '顶栏防抖：按卡解释/几何/位置提示迁出 #topbar，挂 #tableWrap 右上只读浮层',
+          '#ruleHintFloat 挂在 #tableWrap；#ruleExpl/#ruleGeom/#rulePos 全在其内且不在 #topbar；CSS absolute+pointer-events:none；clearAll 隐藏浮层',
+          `host=${floatDom.host}；inFloat=${floatDom.inFloat}；inTopbar=${floatDom.inTopbar}；floatCss=${floatCss}；clearHidden=${clearHidden}`,
+          floatDom.host === 'tableWrap' && floatDom.inFloat && !floatDom.inTopbar && floatCss && clearHidden,
+          'docs/18 §5.3：三项提示曾在 #ruleBar 流式布局里随选中卡牌撑高顶栏，导致 fit() 缩放上下跳动');
+      }
+
 
       await sleep(60);
       db.n.dom.window.close();

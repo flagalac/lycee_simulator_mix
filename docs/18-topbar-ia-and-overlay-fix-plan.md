@@ -282,7 +282,7 @@ v2.4 把它并入 `renderPile` 后该节点复活，但没人回头改这张表�
    之后任意一次「点遮罩关菜单」都会被当成落标记（凭空多一个 token，且看不出哪来的）。
    已改为 `closeModal()` 内按引用摘除 —— **所有关闭路径都走它**，只在 `modal()` 开头摘兜不住那段窗口。
 
-### 9.5 已知未修（登记）
+### 9.5 登记问题（5 条中 4 条已修，余 1 条）
 
 1. ~~**`#tbMoreMenu` 的 z-index 被父级层叠上下文限制**：`#topbar{z-index:52}` 建立上下文，`#tbMoreMenu` 写的 58
    只在顶栏内部比较；面对 `#peekPanel`(55) 与窄屏 `#logPanel`(56) 时整个顶栏仍在下层。~~
@@ -292,9 +292,12 @@ v2.4 把它并入 `renderPile` 后该节点复活，但没人回头改这张表�
 2. ~~**`#btnToken` 仍用 `prompt()`** 收集标记内容~~ → **已修（2026-12-16，P2-4.3）**：
    换成统一弹窗 `modalPrompt()`（`#modalPromptInput` / `#modalPromptOk`），落点提示 modal 的生命周期
    改成「先 await 输入、再开落点提示」两步，详见 §3.2 与 §10.2。
-3. **`#ruleBar` 的 `margin-left:8px` 与 `#tbMain` 的 `gap:8px` 叠加成 16px** 左间距（`rules.css` 不在本轮文件域）。
-4. **手牌 `n > 30`**：`step` 兜底 30 后 n=40 总宽 1274 > 970。`maxTilt=0` 已把旋转溢出解决，
-   但纯数量溢出仍在 —— 实际牌局不会到 40 张，未钳制。
+3. ~~**`#ruleBar` 的 `margin-left:8px` 与 `#tbMain` 的 `gap:8px` 叠加成 16px** 左间距（`rules.css` 不在本轮文件域）。~~
+   → **已修（`5254d18`，agy 线）**：`web/rules.css` 的 `#ruleBar` 改 `margin-left:0`，左间距回到 8px。
+4. ~~**手牌 `n > 30`**：`step` 兜底 30 后 n=40 总宽 1274 > 970。`maxTilt=0` 已把旋转溢出解决，
+   但纯数量溢出仍在 —— 实际牌局不会到 40 张，未钳制。~~
+   → **已修（`5254d18`，agy 线）**：`app.js` 的 `renderHand()` 新增
+   `fitMax = floor((w - CW - 16) / (n - 1))` 并在 `step` 上下限同时钳制，旋转与纯数量两类溢出均不再发生。
 
 ---
 
@@ -341,3 +344,29 @@ v2.4 把它并入 `renderPile` 后该节点复活，但没人回头改这张表�
 
 - `tools/ui_flow_check.js` **167/167**（条数未变，只是断言写法换了）。
 - `node tools/collab.js verify --full` 全绿：engine 57 · store 37+19 · ast 496 · docs 26 · ui_flow 167 · e2e 352。
+
+---
+
+## §11 顶栏防抖收尾 + 登记同步（2026-12-24）
+
+### 11.1 顶栏防抖落地（原 §5.3 独立微任务）
+
+- **问题**：`#ruleExpl` / `#ruleGeom` / `#rulePos` 原先挂在 `#ruleBar` 流式布局里，选中卡牌时
+  文本长度与行数变化会撑高 `#topbar` → `syncTopbarH()` 改写 `--tbH`、`fit()` 重算缩放 → 桌面上下跳动。
+- **修法**：三项改为挂 `#tableWrap` 右上角的只读浮层 `#ruleHintFloat`（`position:absolute; right:12px; top:8px;
+  z-index:46; pointer-events:none`），胶囊外观由 `style.css` 统一给；`#ruleBar` 内只留单行不折行的
+  `#ruleRel` 与 `#ruleSort`。`clearAll()` 关辅助时隐藏浮层，`update()` 活跃分支恢复。
+- **层级**：46 < 日志 50/56 / 看牌 55 / 顶栏 57；窄屏日志浮层覆盖胶囊属可接受（日志可折叠）。
+  三个节点 id/class 与 `textContent` 语义不变，U-E04/U-E05/U-E09 等断言零改动。
+- **回归**：新增 `L-U57` 钉住宿主、三项归属、`pointer-events:none` 与 `clearAll` 隐藏；`ui_flow 168→169`。
+
+### 11.2 过期登记同步
+
+- `§9.5` 第 3/4 条（`#ruleBar` 16px 左间距、手牌 `n>30` 纯数量溢出）标**已修**（`5254d18`，agy 线），
+  标题改为「5 条中 4 条已修，余 1 条」—— 仅第 5 条（超过 5 条连锁折 `+N`）仍未修，§8 已声明不做滚动。
+- `docs/16 §9` 末尾同步去掉「剩余纯数量溢出」；`docs/17 §9.4-1` 与 `docs/15 §9.5` 补已修/不可达口径。
+
+### 11.3 验收
+
+- `CODEBUDDY_SAFE_DELETE_ENABLED=0 node tools/collab.js verify --full` 全绿（226.0s）：
+  `node --check` 24 js · engine 57 · store 37+19 · ast 496 · docs_claims 26 · ui_flow **169** · e2e **353**。

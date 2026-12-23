@@ -339,27 +339,34 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
 .rule-rel-note{flex:0 1 auto;min-width:0;color:var(--tx2);font-size:10px;font-weight:400;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
 
+/* ══ 顶栏防抖：只读提示浮层 #ruleHintFloat（docs/18 §5.3）══
+   #ruleExpl / #ruleGeom / #rulePos 从 #ruleBar 流式布局迁到 #tableWrap 右上角：
+   选中卡牌时不再撑高 #topbar → fit() 缩放不再上下跳动、--tbH 稳定。
+   整排 pointer-events:none，不新增可点热点，也不吃桌面的拖拽与右键。
+   z-index:46 低于日志 50/56、看牌 55、顶栏 57；窄屏日志浮层会盖住它是可接受的。 */
+#ruleHintFloat{position:absolute;right:12px;top:8px;z-index:46;
+  display:flex;flex-direction:column;align-items:flex-end;gap:3px;
+  max-width:min(430px,38vw);pointer-events:none}
+#ruleHintFloat[hidden]{display:none}
+#ruleHintFloat > span{max-width:100%;padding:2px 8px;border:1px solid var(--line);
+  border-radius:6px;background:rgba(12,15,20,.86);color:var(--tx2);
+  font-size:10px;font-weight:400;line-height:1.45;pointer-events:none}
+
 /* ══ P4 按卡解释（#ruleExpl，docs/19 §4-3）══
    「此卡关心：同列 / 相邻」—— 说明高亮是**按选中卡的效果文本**筛过的，不是无差别全亮。
-   与 #ruleRel 同排、但更弱（无底色、只描边）：它解释「为什么只亮这几类」，不该抢图例的视觉权重。
-   宽度紧张时先被截断（ellipsis），#ruleRel 的「几格」优先保住。
-   同样不写 pointer-events:auto —— 顶栏这一行不能多出可点热点。 */
-#ruleExpl{flex:0 1 auto;min-width:0;max-width:min(240px,22vw);font-size:10px;font-weight:400;
-  color:var(--tx2);line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
-  padding:0 6px;border-left:1px solid var(--line);pointer-events:none}
+   宽度紧张时先被截断（ellipsis），不让长文案压住桌面。 */
+#ruleExpl{max-width:min(240px,22vw);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #ruleExpl[hidden]{display:none}
 
-/* ── docs/19 §9.6 遗留：≤900px 顶栏折行后，#ruleExpl / #ruleSort 与相邻控件挤在一起
-   （可见但拥挤，非遮挡）。本档只调「换行 + 留白 + 截断宽度」，不改 DOM 结构、不改按钮文案、
-   不写死任何浮层 top：顶栏若因此多折一行，高度由 rules.js 的 syncTopbarH() 实测写回 --tbH，
-   #logPanel 的 top 仍是 calc(var(--tbH) + 4px)，不会复发「整块盖住 #ruleExpl」的 P0-B。
+/* ── ≤900px 窄屏：图例限宽防挤，#ruleSort 允许换行；只读提示已迁出顶栏，不再参与顶栏折行 ──
    ⚠️ rules.css 在 style.css 之后加载（index.html:7-8），#ruleBar 的 gap / margin-left 要压过它
       必须提权：#tbMain > #ruleBar (0,2,0,0) > rules.css 的 #ruleBar (0,1,0,0)。 */
 @media (max-width:900px){
   #tbMain > #ruleBar{flex-wrap:wrap;gap:6px;margin-left:0;max-width:100%}
-  #ruleBar > #ruleRel{max-width:min(280px,32vw)}
-  #ruleBar > #ruleExpl{max-width:min(150px,16vw);padding:0 4px}
-  #ruleBar > #ruleSort{flex:0 0 auto}
+  #tbMain > #ruleBar > #ruleRel{max-width:min(280px,32vw)}
+  #tbMain > #ruleBar > #ruleSort{flex:0 0 auto}
+  #ruleHintFloat{max-width:min(280px,48vw)}
+  #ruleHintFloat > #ruleExpl{max-width:min(220px,42vw)}
 }
 
 /* 叠放子卡稍暗，露出层次 */

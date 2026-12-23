@@ -238,3 +238,5 @@ node tools/shot.js .tmp_shots/table.png http://127.0.0.1:8642/web/ \
 `#btnToken`「点桌面放标记」的流程本来就是废的：`#modal` 全屏遮罩吃掉 `#table` 的 click。
 本轮补了「点遮罩即关」之后，它的表现从「点了没反应」变成「点一下先关提示、标记仍没放下」——
 更容易被误当成新回归报上来。**下次动 `#modal` 之前先处理这条。**
+→ **后续已修**（2026-12-16，P2-4.3）：`modalConfirm`/`modalPrompt` 统一弹窗 + `closeModal()` 按引用摘除
+`tokenDown` 监听，落标记改「先 await 输入、再开落点提示」两步；详见 `docs/18 §9.5-2 / §10.2`。

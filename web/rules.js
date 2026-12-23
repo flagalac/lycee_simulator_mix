@@ -155,20 +155,28 @@
       '<span id="ruleTurn" class="rule-ind" hidden></span>' +
       '<span id="ruleDeck" class="rule-ind" hidden></span>' +
       '<span id="ruleRel" class="rule-rel" hidden></span>' +
-      // P4：按卡解释（docs/19 §4-3）。刻意做成 #ruleRel 的**兄弟**而不是子节点 ——
-      // relIndicator() 每次都整块重写 #ruleRel 的 innerHTML，塞进去会被下一帧覆盖掉。
-      '<span id="ruleExpl" class="rule-expl" hidden></span>' +
-      // docs/19 §9.6 遗留项：几何说明要「真正可见」。#ruleExpl / #ruleRel 整排 pointer-events:none，
-      // 往它们身上写 title 是死代码（hover 永不触发），故另起一个兄弟节点用可见文本承载。
-      '<span id="ruleGeom" class="rule-geom" hidden></span>' +
-      // T-007：位置指定只读提示。刻意做成 #ruleGeom 的**兄弟**（同属 #ruleBar），
-      // 与按卡解释共用一排 pointer-events:none，因此只用 textContent 写可见文本、绝不写 title。
-      '<span id="rulePos" class="rule-pos" hidden></span>' +
       '<button id="ruleSort" class="rule-btn" hidden>整理</button>';
     // 顶栏已分两层（docs/18 §2.3）：规则条属于对局常驻区，必须进 #tbMain 而不是 #topbar，
     // 否则会排在「⋯ 更多」下拉之后、被下拉的绝对定位盖住。
     const top = $('#tbMain') || $('#topbar');
     if (top) top.appendChild(bar);
+
+    // 顶栏防抖（docs/18 §5.3）：按卡解释 / 几何说明 / 位置指定都不参与 #topbar 流式布局，
+    // 改挂 #tableWrap 右上角的只读浮层。选中卡牌时不再撑高顶栏 → fit() 缩放不再上下跳动。
+    // 三者刻意做成兄弟（relIndicator() 每次整块重写 #ruleRel 的 innerHTML，塞进去会被下一帧覆盖）；
+    // 整排 pointer-events:none，只用 textContent 写可见文本、绝不写 title（hover 永不触发）。
+    const hint = document.createElement('div');
+    hint.id = 'ruleHintFloat';
+    hint.className = 'rule-hint-float';
+    hint.innerHTML =
+      // P4：按卡解释（docs/19 §4-3）
+      '<span id="ruleExpl" class="rule-expl" hidden></span>' +
+      // docs/19 §9.6：几何说明用可见文本承载（不再是 title）
+      '<span id="ruleGeom" class="rule-geom" hidden></span>' +
+      // T-007：位置指定只读提示
+      '<span id="rulePos" class="rule-pos" hidden></span>';
+    const wrap = $('#tableWrap');
+    if (wrap) wrap.appendChild(hint);
     buildTurnBar(top);
     const chk = $('#ruleChk');
     if (chk) { chk.checked = enabled; chk.onchange = e => setEnabled(e.target.checked); }
@@ -205,6 +213,8 @@
     clearInjected(document);
     clearRelations(document);          // S2：关系高亮也必须随开关一并消失，不能残留在 .slot-cell 上
     hideRel();
+    const hf = $('#ruleHintFloat');
+    if (hf) hf.hidden = true;
     if (bar) {
       const t = $('#ruleTurn'), d = $('#ruleDeck'), s = $('#ruleSort');
       if (t) t.hidden = true;
@@ -287,6 +297,8 @@
       if (d) d.hidden = false;
       if (s) s.hidden = !isPlayer;
     }
+    const hintFloat = $('#ruleHintFloat');
+    if (hintFloat) hintFloat.hidden = false;
     updateTurn(S);
     updateTurnBar(S, seat, isPlayer);   // P1-A：回合・阶段面包屑（只认 S.turn，绝不猜）
     updateDeck(S, seat);
