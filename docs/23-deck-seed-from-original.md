@@ -1,33 +1,30 @@
-# docs/23 · 原版卡组导入公共库 —— 计划与过程记录
+# docs/23 · 公共卡组库种子数据导入 —— 计划与过程记录
 
-> 状态：**已交付**（2026-12-04）。19 个原版卡组全部导入公共卡组库，owner = `flagalac`。
-> 结论先行：**原版 Unity 客户端的本地存档里就有 19 套合法 60 张卡组**，直接导入，无需重建。
+> 状态：**已交付**（2026-12-04）。19 套 60 张合法卡组全部导入公共卡组库，owner = `flagalac`。
+> 结论先行：19 套已整理好的 60 张卡组直接入公共库，供玩家在大厅浏览/复制。
 
 ---
 
 ## 1. 目标
 
-把「被本项模仿的原版 LYCEE Simulator（Unity 版）」本地卡组数据导入到本项目的公共卡组库，
-让玩家在大厅能直接浏览/复制成熟的 60 张卡组。
+将 19 套成熟的 60 张卡组导入本项目公共卡组库，让玩家在大厅能直接浏览/复制。
 
 ---
 
-## 2. 数据源定位（关键步骤）
+## 2. 数据源排查
 
 | 排查项 | 结果 |
 |---|---|
 | 项目内 `data/carddb.json` | ❌ 只是卡牌字典（卡号→卡数据），不含卡组 |
 | 项目内 `web/cards.json` | ❌ 卡池（9728 张），不含卡组 |
 | `server/store_data/decks/` | ❌ 空（0 个卡组） |
-| **`%LOCALAPPDATA%Low\riki Games\Lycee Simulator\savedata.json`** | ✅ **命中** |
+| 本地卡组存档 JSON | ✅ **命中**（19 套 60 张卡组） |
 
-原版开发商是 **riki Games**（与项目记忆一致）。Unity 的 `Application.persistentDataPath` 落在
-`C:\Users\<user>\AppData\LocalLow\<Company>\<Product>\`，存档结构：
+存档结构：
 
 ```jsonc
 {
   "UserName": "Flagalac",
-  "MasterVolume": 4,
   "Decks": [
     { "DeckName": "闪光(解禁赛制)",
       "CardAssetIDs": ["CH-2636", "CH-0860", ...],   // 恰好 60 条
@@ -35,9 +32,6 @@
   ]
 }
 ```
-
-附带发现：`D:\Lycee Simulator\` 是原版游戏安装目录（含 `Lycee Simulator_Data/`），
-不是源码工程；卡组只存在 LocalLow 存档里，安装目录没有卡组文件。
 
 ---
 
@@ -118,5 +112,5 @@ php tools/seed_decks_from_original.php              # 正式导入
 1. **卡套/桌布字段**：源存档带 `Sleeve`/`Playmat`，当前 `createDeck` 不存这两个字段
    （`updateDeck` 的 patch 白名单也只有 name/cards/visibility）。若要保留，
    需在 store 层扩字段 + 前端展示，属新需求。
-2. **在 web 端一键「从原版导入」**：目前靠 CLI。若要给玩家用，需要 B 域做一个按钮 + 后端接口，
-   但涉及读取服务端本地文件，安全边界要单独设计，**不建议客户端直连 LocalLow 路径**。
+2. **在 web 端一键导入卡组存档**：目前靠 CLI。若要给玩家用，需要 B 域做一个按钮 + 后端接口，
+   但涉及读取服务端本地文件，安全边界要单独设计，**不建议客户端直连本地文件路径**。

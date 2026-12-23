@@ -1,6 +1,8 @@
 # Lycee Simulator Mix — 研发文档中心
 
-> 目标：复刻并超越已停运的《Lycee Overture Simulator》（riki Games, 2021, Unity+Photon）。
+> 定位：**一个基于旧 lycee 规则、兼容 AI 接入的自动化对战模拟工具**。
+> 规则来源：旧 lycee 完整详细规则已无法找到，本项目依据新版 lycee overture 规则、05 年旧 lycee 规则、
+> 规则手册、新老规则差异 FAQ 与玩家还原的处理实例，交叉还原出 14 年末时期的最终版本旧 lycee 规则（见 `01-overview.md §2`）。
 > 当前状态：**v4.0**（官方 6 格位场地 + **严格点对称桌面布局** + 行動済み/横向き/`[T]` 语义分离 +
 > 构筑器 Grid 对齐 + **P0 安全封堵（静态目录不再暴露）** + 卡组按座位隔离 +
 > **v2.0/v2.1 用户系统与 MySQL 存储层** + **v2.3 官方列式布局** + **v3.0 规则引擎（只读解释器）**；
@@ -23,11 +25,11 @@
 
 | 文档 | 内容 | 谁读 |
 |---|---|---|
-| [01-overview.md](01-overview.md) | 项目定位、原版逆向结论、设计原则 | 所有 agent 必读 |
+| [01-overview.md](01-overview.md) | 项目定位、规则来源与还原背景、设计原则 | 所有 agent 必读 |
 | [02-data.md](02-data.md) | 双数据源、卡牌 schema、ETL 管线、CDN 资源 | 数据/前端 agent |
 | [03-architecture.md](03-architecture.md) | 总体架构、同步协议、状态模型、信息隐藏 | 后端/联机 agent |
 | [04-modules.md](04-modules.md) | M1-M7 模块规格、验收标准、**agent 分工表** | 所有 agent |
-| [05-roadmap.md](05-roadmap.md) | 优化提案（超越原版部分）、优先级路线图 | 规划者 |
+| [05-roadmap.md](05-roadmap.md) | 功能增强提案、优先级路线图 | 规划者 |
 | [06-conventions.md](06-conventions.md) | 代码约定、agent 交接协议、测试方法 | 所有 agent 必读 |
 | [07-老Lycee-FAQ结构化笔记.md](07-老Lycee-FAQ结构化笔记.md) | 老版官方 FAQ 全量 2226 条裁定中文结构化笔记（91 章 / 119 处待确认） | 规则引擎 agent 必读 |
 | [08-新旧规则差异与旧版专属能力.md](08-新旧规则差异与旧版专属能力.md) | 旧→OVERTURE 变更点 12 条核验、老版 17 种基本能力全表、新旧对照、コンバージョン | 规则引擎 agent 必读 |
@@ -188,7 +190,7 @@ web/          前端 (index.html / app.js / style.css / detail.js / rules.js / e
 server/       api.php (房间制状态同步) / router.php (唯一门禁) / store.php (JsonFileStore + MysqlStore 双后端) / config.php
               rules/ 子目录 = v4.0 自动结算 (ast.php AST v1 解释器 / effects.php 效果白名单)
               房间状态默认 = JSON 文件 + flock；账号与卡组库可切 MySQL（LYCEE_STORE_BACKEND=mysql）
-data/         carddb.json (Unity侧) / spider_cards.json (爬虫侧) / cdn_missing.json
+data/         carddb.json (卡牌基础字典) / spider_cards.json (爬虫侧) / cdn_missing.json
               ast_rules.json (AST v1 规则表) / card_poslimit.json (站位限制点阵) / effects_survey.json (全卡池普查)
 tools/        etl_spider.py / merge_cards.py / export_images.py / check_cdn.py / verify_cdn_all.py
               collab.js (WB×CB 协作 CLI) / engine_check.js / ui_flow_check.js / e2e_check.js / ast_check.js / store_conformance.php
@@ -199,12 +201,17 @@ docs/         本文档中心
 ## 硬事实速查（已验证，勿再考证）
 
 - 卡牌总数 **9728**：CH 8368 / EV 871 / IT 298 / AR 191；闪卡 1943
-- 属性枚举：`Star=星 Snow=雪 Moon=Moon 花 Flower 宙 Sky 日 Sun`（Unity 数值 0-5；0=Star 极稀有）
+- 属性枚举：`Star=星 Snow=雪 Moon=Moon 花 Flower 宙 Sky 日 Sun`（数值 0-5；0=Star 极稀有）
 - 属性图标：`cr_icon_01=雪 02=月 03=花 04=宙 05=日 06=無 08=0 09=T`（web/icons/ 已复用）
 - 卡图 CDN：`https://moetcg-card.hkg.bcebos.com/lycee-img/{ch|ev|it|ar}_{编号数字}{后缀字母大写}_l.jpg`
   - 例：`CH-5629B` → `ch_5629B_l.jpg`；`EV-0639` → `ev_0639_l.jpg`
-- 原版**没有规则引擎**，纯手动桌面（TTS 式）→ 规则引擎是本项目的差异化方向
-  - v3.0 起引擎为**只读解释器**；**v4.0 起默认开启自动结算**（`AGENTS.md §0`），
-    但自动结算只做抽 / 弃 / 横置 / 唤醒 / 登场 / 进墓这类能一眼定死的效果，
-    战斗数学（AP/DP 比较、ダメージ）与目标选择类效果**仍不执行**，涉及延后时点的一律降级为「提示原文、不执行」
-- 原版 DeckContent 结构：`{DeckName, CardAssetIDs[], Sleeve, Playmat}`（localStorage 兼容）
+- **本项目自带规则引擎**：默认开启自动结算，顶栏开关可退回纯手动模式；规则来源见 `01-overview.md §2`
+  - v3.0 起**前端辅助引擎**（`web/engine/*`）为只读解释器，不写 state、不发 op；
+    **v4.0 起默认开启服务端自动结算**（`AGENTS.md §0`，顶栏开关可退回纯手动桌面）。
+    服务端已独立实现 chain 状态机（5 op）、原子支付、战斗状态机与战斗数学
+    （AP/DP 比较、DMG、シールド逐点、ダウン）、胜负判定、站位权威校验、continuous 派生重算、
+    诱発两阶段注册+解决（含予約六类），以及「玩家通过 UI 明确选目标 → 服务端按选择执行」闭环
+    （`selectTarget` / `docs/45` S1）。自动结算的效果白名单限于抽 / 弃 / 横置 / 唤醒 / 登场 / 进墓这类
+    能一眼定死的效果；**禁止的是服务端自己挑目标或自行决定延后时点** —— 涉及这类选择/时点的卡效
+    降级为「提示原文、不执行」（能力效果分支目前亦只写原文提示，未进 `applyEffect`，见 `e2e K-05`）。
+- 卡组存档结构：`{DeckName, CardAssetIDs[], Sleeve, Playmat}`（localStorage 兼容）

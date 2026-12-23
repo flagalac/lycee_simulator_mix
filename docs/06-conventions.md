@@ -34,8 +34,8 @@ node --input-type=module -e "..."   # vm.Script 包裹 app.js 查语法, 见 06 
 ## 3. 铁律（违反即返工）
 
 1. **信息隐藏只在服务端 sanitize() 层做**，禁止前端持有对手隐藏数据后再遮罩
-2. 卡号/卡图 URL 规则、属性枚举以 docs/README「硬事实速查」为准，**不要再逆向验证**
-3. 属性数据以 Unity 源为权威（merge_cards.py 已裁定），禁止恢复并集策略
+2. 卡号/卡图 URL 规则、属性枚举以 docs/README「硬事实速查」为准，**以此为准，勿另行改写**
+3. 属性数据以卡牌基础字典为权威（merge_cards.py 已裁定），禁止恢复并集策略
 4. CDN 失败必须有本地兜底（img 三级降级链不得移除）
 5. docs/ 与代码同 commit 更新；改协议必须同步 03-architecture.md
 6. 不要动 `E:/BaiduNetdiskDownload/SpiderResult.db3` 原文件（只读源）
