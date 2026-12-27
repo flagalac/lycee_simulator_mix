@@ -1084,10 +1084,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     //   wakeupAll  = 全部重置（把己方场上 r=1 的角色逐张立回）→ 进 main
     //   wakeupSkip = 部分重置（挂起，玩家自己选哪些不重置）→ 进 partial 中间态
     //   wakeupDone = 重置完毕（partial 收尾 / 直接跳过重置）→ 只进 main、不改任何 r
-    'wakeupAll', 'wakeupSkip', 'wakeupDone'];
+    'wakeupAll', 'wakeupSkip', 'wakeupDone',
+    // S2a（T-039）：实例级能力获得/丧失 与 禁止标记
+    'grantAbility', 'forbidEffect'];
   const missing = expectOps.filter(o => !opCases.includes(o));
   const extra = opCases.filter(o => !expectOps.includes(o));
-  chk('B-42', 'op 全集清点（docs/03 称 53 个 op）', '53 个 case 全部可用，且无清单外的多余 case',
+  chk('B-42', 'op 全集清点（docs/03 称 55 个 op）', '55 个 case 全部可用，且无清单外的多余 case',
     `实测 ${opCases.length} 个：[${opCases.join(',')}]；缺失=[${missing.join(',')}]；清单外=[${extra.join(',')}]`,
     missing.length === 0 && extra.length === 0 && opCases.length === expectOps.length,
     '清单与 server/api.php 的 applyOps switch 双向对齐（缺=代码少实现，多=文档漏登记）；'
@@ -7983,6 +7985,316 @@ echo json_encode([
       && stP1Win.turn.pending && stP1Win.turn.pending.seat === '1'
       && p1h1 === 1 && p2h0 === 0 && /抽 1 张/.test(dLogP1),
       '保证既有 P1 胜回归路径零回退');
+  }
+
+  /* ---------- GB. S2a 实例级能力获得/丧失 与 禁止标记（T-039） ---------- */
+  section('GB · S2a grantAbility / forbidEffect 与 4 个读口');
+  {
+    const DECK_GB = ['CH-4630', 'CH-0079', 'CH-1729', 'CH-0062', 'CH-0067', 'CH-0009',
+      'CH-0006', 'CH-1126', 'CH-4020', 'CH-2041', 'CH-2859A', 'CH-1532'];
+    const mkGB = async (name, mode = 'manual') => {
+      const rm = await mkRoom(name, '');
+      const j2 = await srvPost('join', { player: 'P2gb', room: rm.room, pass: '' });
+      const t1 = rm.token, t2 = j2.json.token;
+      if (mode === 'auto') await op(rm.room, t1, '', [{ op: 'setMode', mode: 'auto' }]);
+      await op(rm.room, t1, '', [{ op: 'init', open: 0, cards: DECK_GB, noshuffle: 1 }, { op: 'draw', n: 6 }]);
+      await op(rm.room, t2, '', [{ op: 'init', open: 0, cards: DECK_GB, noshuffle: 1 }, { op: 'draw', n: 6 }]);
+      await op(rm.room, t1, '', [{ op: 'janken', choice: 1 }]);
+      await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]); // P1 胜
+      let s = await state(rm.room, t1, '', 0);
+      if (mode === 'auto' && s.turn && s.turn.pending) {
+        await op(rm.room, t1, '', [{ op: 'wakeupDone' }]);
+        s = await state(rm.room, t1, '', 0);
+      }
+      if (s.turn && s.turn.phase === 'start') await op(rm.room, t1, '', [{ op: 'phaseNext' }]);
+      return { room: rm.room, t1, t2 };
+    };
+    const tokOf = (c, seat) => (seat === '1' ? c.t1 : c.t2);
+    const placeGB = async (c, seat, cid, slot, extra = {}) => {
+      const s = await state(c.room, tokOf(c, seat), '', 0);
+      const h = (s.zones[seat].hand || []).find(x => x.c === cid);
+      if (!h) return null;
+      await op(c.room, tokOf(c, seat), '', [{ op: 'move', ids: [h.i], zone: 'field', slot, ...extra }]);
+      return h.i;
+    };
+    const findFieldCard = (st, seat, id) => ((st.zones[seat] || {}).field || []).find(x => x.i === id) || null;
+    const warnsOf = (res) => ((res && res.secret && res.secret.warn) || []).map(x => x.msg);
+
+    // GB-01 grant アグレッシブ → 刚登场的 CH-4630 解除登場ターン制限，可直接攻击
+    {
+      const c = await mkGB('gb-01');
+      const id = await placeGB(c, '1', 'CH-4630', 'G', { testNoTurnLimit: 0 });
+      const atkBefore = await op(c.room, c.t1, '', [{ op: 'attack', ids: [id] }]);
+      const wBefore = warnsOf(atkBefore);
+      const stGrant = await op(c.room, c.t1, '', [{
+        op: 'grantAbility', seat: '1', ids: [id], mode: 'grant', kind: 'basic', name: 'アグレッシブ', dur: 'turn'
+      }]);
+      const fc = findFieldCard(stGrant, '1', id);
+      const atkAfter = await op(c.room, c.t1, '', [{ op: 'attack', ids: [id] }]);
+      const wAfter = warnsOf(atkAfter);
+      chk('GB-01', 'grant アグレッシブ：刚登场角色获得后可直接攻击',
+        'grant 前 attack 被「刚登场」拒；grant 后 gr 含 アグレッシブ，attack 成功开战',
+        `before=${JSON.stringify(wBefore)}；gr=${JSON.stringify(fc && fc.gr)}；after=${JSON.stringify(wAfter)}；battle=${!!atkAfter.battle}`,
+        wBefore.some(m => m.includes('刚登场')) && !atkBefore.battle
+        && fc && Array.isArray(fc.gr) && fc.gr.some(g => g.m === 'grant' && g.k === 'basic' && g.n === 'アグレッシブ' && g.d === 'turn')
+        && !!atkAfter.battle && wAfter.length === 0,
+        'hasAggressive() 叠读 gr 后，turnLimitDeny() 放行已获得 アグレッシブ 的角色');
+    }
+
+    // GB-02 lose アグレッシブ 覆盖卡面：刚登场的 CH-0079 失去后受登場ターン制限
+    {
+      const c = await mkGB('gb-02');
+      const id = await placeGB(c, '1', 'CH-0079', 'G', { testNoTurnLimit: 0 });
+      const stBefore = await state(c.room, c.t1, '', 0);
+      const cBefore = findFieldCard(stBefore, '1', id);
+      const stLose = await op(c.room, c.t1, '', [{
+        op: 'grantAbility', seat: '1', ids: [id], mode: 'lose', kind: 'basic', name: 'アグレッシブ', dur: 'turn'
+      }]);
+      const atk = await op(c.room, c.t1, '', [{ op: 'attack', ids: [id] }]);
+      const w = warnsOf(atk);
+      // 同一张卡先 lose 再 grant 仍被 lose 压制（lose 优先）
+      await op(c.room, c.t1, '', [{
+        op: 'grantAbility', seat: '1', ids: [id], mode: 'grant', kind: 'basic', name: 'アグレッシブ', dur: 'turn'
+      }]);
+      const atkBoth = await op(c.room, c.t1, '', [{ op: 'attack', ids: [id] }]);
+      const wBoth = warnsOf(atkBoth);
+      chk('GB-02', 'lose アグレッシブ 覆盖卡面（且优先于 grant）',
+        'CH-0079 登场时 jt 未设；lose 后 attack 被「刚登场」拒；再 grant 仍被拒',
+        `jt=${JSON.stringify(cBefore && cBefore.jt)}；lose后=${JSON.stringify(w)}；lose+grant=${JSON.stringify(wBoth)}；battle=${!!atk.battle || !!atkBoth.battle}`,
+        cBefore && cBefore.jt === undefined && !atk.battle && w.some(m => m.includes('刚登场'))
+        && !atkBoth.battle && wBoth.some(m => m.includes('刚登场')),
+        'hasAggressive() 中 lose（basic+アグレッシブ 或 allBasic）优先于卡面与 grant；et 保留本回合登场事实');
+    }
+
+    // GB-03 dur=turn 在 turnPass 后消失且空键被 unset；dur=perm 保留
+    {
+      const c = await mkGB('gb-03');
+      const idOnlyTurn = await placeGB(c, '1', 'CH-4630', 'G');
+      const idMix = await placeGB(c, '1', 'CH-0062', 'H');
+      await op(c.room, c.t1, '', [
+        { op: 'grantAbility', seat: '1', ids: [idOnlyTurn], mode: 'grant', kind: 'basic', name: 'アグレッシブ', dur: 'turn' },
+        { op: 'forbidEffect', seat: '1', ids: [idOnlyTurn], flag: 'noBattle', dur: 'turn' },
+        { op: 'grantAbility', seat: '1', ids: [idMix], mode: 'grant', kind: 'basic', name: 'ダッシュ', dur: 'turn' },
+        { op: 'grantAbility', seat: '1', ids: [idMix], mode: 'grant', kind: 'basic', name: 'アグレッシブ', dur: 'perm' },
+        { op: 'forbidEffect', seat: '1', ids: [idMix], flag: 'noMove', dur: 'turn' },
+        { op: 'forbidEffect', seat: '1', ids: [idMix], flag: 'noWakeup', dur: 'perm' },
+      ]);
+      const stTurnPass = await op(c.room, c.t1, '', [{ op: 'turnPass' }]);
+      const cTurn = findFieldCard(stTurnPass, '1', idOnlyTurn);
+      const cMix = findFieldCard(stTurnPass, '1', idMix);
+      chk('GB-03', 'dur=turn 回合结束消失（空则 unset）；dur=perm 保留',
+        '仅 turn 的卡 gr/fb 键均消失；混合卡仅保留 perm 项',
+        `onlyTurn=${JSON.stringify({ gr: cTurn && cTurn.gr, fb: cTurn && cTurn.fb })}；mix=${JSON.stringify({ gr: cMix && cMix.gr, fb: cMix && cMix.fb })}`,
+        cTurn && !('gr' in cTurn) && !('fb' in cTurn)
+        && cMix && Array.isArray(cMix.gr) && cMix.gr.length === 1 && cMix.gr[0].d === 'perm' && cMix.gr[0].n === 'アグレッシブ'
+        && Array.isArray(cMix.fb) && cMix.fb.length === 1 && cMix.fb[0].d === 'perm' && cMix.fb[0].f === 'noWakeup',
+        'clearTurnGrFb() 在 turnPass 的 turn_end 诱发解决之后、TP 切换之前执行');
+    }
+
+    // GB-04 离场清空（move field→trash 后 gr/fb 消失）
+    {
+      const c = await mkGB('gb-04');
+      const id = await placeGB(c, '1', 'CH-4630', 'G');
+      await op(c.room, c.t1, '', [
+        { op: 'grantAbility', seat: '1', ids: [id], mode: 'grant', kind: 'basic', name: 'アグレッシブ', dur: 'perm' },
+        { op: 'forbidEffect', seat: '1', ids: [id], flag: 'noBattle', dur: 'perm' },
+      ]);
+      const stLeave = await op(c.room, c.t1, '', [{ op: 'move', ids: [id], zone: 'trash' }]);
+      const tr = ((stLeave.zones['1'] || {}).trash || []).find(x => x.i === id);
+      chk('GB-04', '离场清空：move field→trash 后 gr/fb 消失',
+        '墓地里的该卡不含 gr 与 fb 键',
+        `trashCard=${JSON.stringify(tr)}`,
+        !!tr && !('gr' in tr) && !('fb' in tr),
+        '离开 field 进入非 field 区时必须剥离实例级 gr/fb');
+    }
+
+    // GB-05 noBattle 拒 attack（正面/背面）与 defend + 无标记放行
+    {
+      const c = await mkGB('gb-05');
+      const aUp = await placeGB(c, '1', 'CH-4630', 'G');
+      const aDn = await placeGB(c, '1', 'CH-0062', 'H', { f: false });
+      const aOk = await placeGB(c, '1', 'CH-0067', 'I');
+      const dBlock = await placeGB(c, '2', 'CH-4630', 'L'); // P1 的 I 与 P2 的 L 同列
+      const dOk = await placeGB(c, '2', 'CH-0062', 'K');
+      await op(c.room, c.t1, '', [
+        { op: 'forbidEffect', seat: '1', ids: [aUp, aDn], flag: 'noBattle', dur: 'turn' },
+        { op: 'forbidEffect', seat: '2', ids: [dBlock], flag: 'noBattle', dur: 'turn' },
+      ]);
+      const rUp = await op(c.room, c.t1, '', [{ op: 'attack', ids: [aUp] }]);
+      const rDn = await op(c.room, c.t1, '', [{ op: 'attack', ids: [aDn] }]);
+      const rOk = await op(c.room, c.t1, '', [{ op: 'attack', ids: [aOk] }]);
+      const rDef = await op(c.room, c.t2, '', [{ op: 'defend', ids: [dBlock] }]);
+      // 用无标记防御者：把 dBlock 搬走，再放 dOk 到同列 L 确认放行
+      await op(c.room, c.t2, '', [{ op: 'move', ids: [dBlock], zone: 'trash' }]);
+      await op(c.room, c.t2, '', [{ op: 'move', ids: [dOk], zone: 'field', slot: 'L' }]);
+      const rDefOk = await op(c.room, c.t2, '', [{ op: 'defend', ids: [dOk] }]);
+      chk('GB-05', 'noBattle 拒 attack（正面/背面）与 defend，无标记放行',
+        '正面/背面 attack 及 defend 均被拒且含「バトル参加キャラに指定できない」；无标记均放行',
+        `up=${JSON.stringify(warnsOf(rUp))}；dn=${JSON.stringify(warnsOf(rDn))}；okAtk=${!!rOk.battle}；defBlock=${JSON.stringify(warnsOf(rDef))}；defOk=${rDefOk.battle && rDefOk.battle.d}`,
+        warnsOf(rUp).some(m => m.includes('バトル参加キャラに指定できない'))
+        && warnsOf(rDn).some(m => m.includes('バトル参加キャラに指定できない'))
+        && !rUp.battle && !rDn.battle
+        && !!rOk.battle && rOk.battle.a === aOk
+        && warnsOf(rDef).some(m => m.includes('バトル参加キャラに指定できない'))
+        && rDefOk.battle && rDefOk.battle.d === dOk && rDefOk.battle.ph === 'battle',
+        'battleAttackCheck 与 battleDefendCheck 均拦截 noBattle（双方座位、不论正背）');
+    }
+
+    // GB-06 noTargetOpp 从对方候选剔除（全被过滤时降级为 null）
+    {
+      const c1 = await mkGB('gb-06-partial');
+      const actor = await placeGB(c1, '1', 'CH-1729', 'G');
+      const oppProt = await placeGB(c1, '2', 'CH-4630', 'G');
+      const oppOpen = await placeGB(c1, '2', 'CH-0062', 'H');
+      await op(c1.room, c1.t1, '', [{ op: 'forbidEffect', seat: '2', ids: [oppProt], flag: 'noTargetOpp', dur: 'turn' }]);
+      await op(c1.room, c1.t1, '', [{ op: 'declare', ability: { i: actor, n: 1 } }]);
+      await op(c1.room, c1.t2, '', [{ op: 'pass' }]);
+      await op(c1.room, c1.t1, '', [{ op: 'pass' }]);
+      const stSel = await op(c1.room, c1.t1, '', [{ op: 'resolve' }]);
+      const cands = ((stSel.selection || {}).candidates || []).map(x => x.i);
+
+      // 全员有 noTargetOpp 时降级为 manual（selection === null）
+      const c2 = await mkGB('gb-06-all');
+      const actor2 = await placeGB(c2, '1', 'CH-1729', 'G');
+      const oppOnly = await placeGB(c2, '2', 'CH-4630', 'G');
+      await op(c2.room, c2.t1, '', [{ op: 'forbidEffect', seat: '2', ids: [oppOnly], flag: 'noTargetOpp', dur: 'turn' }]);
+      await op(c2.room, c2.t1, '', [{ op: 'declare', ability: { i: actor2, n: 1 } }]);
+      await op(c2.room, c2.t2, '', [{ op: 'pass' }]);
+      await op(c2.room, c2.t1, '', [{ op: 'pass' }]);
+      const stNone = await op(c2.room, c2.t1, '', [{ op: 'resolve' }]);
+      const noneLogs = (stNone.log || []).map(x => x.m || '');
+      chk('GB-06', 'noTargetOpp 从对方选目标候选剔除，全剔除时降级',
+        'partial：候选含 oppOpen 不含 oppProt；all：selection 为 null 且日志含手动处理',
+        `cands=${JSON.stringify(cands)}（prot=${oppProt},open=${oppOpen}）；allSel=${JSON.stringify(stNone.selection)}`,
+        cands.includes(oppOpen) && !cands.includes(oppProt)
+        && !stNone.selection && noneLogs.some(t => t.includes('请手动处理能力效果')),
+        'abilityTargetSelection() 过滤对方场上带 noTargetOpp 的角色；无候选时走既有降级分支');
+    }
+
+    // GB-07 noWakeup 在 wakeup 与 wakeupAll 下都被跳过且写日志
+    {
+      const c = await mkGB('gb-07-wakeup');
+      const idNW = await placeGB(c, '1', 'CH-4630', 'G');
+      const idOk = await placeGB(c, '1', 'CH-0062', 'H');
+      await op(c.room, c.t1, '', [
+        { op: 'pay', ids: [idNW, idOk] },
+        { op: 'forbidEffect', seat: '1', ids: [idNW], flag: 'noWakeup', dur: 'perm' },
+      ]);
+      const stWk = await op(c.room, c.t1, '', [{ op: 'wakeup', ids: [idNW] }]);
+      const nwAfterWk = findFieldCard(stWk, '1', idNW);
+      const wkLogs = (stWk.log || []).map(x => x.m || '');
+
+      // 在 manual 下摆好角色并 pay 成 r=1，再切 auto 经过 turnPass 回到 P1 的 wakeup pending，测 wakeupAll
+      const rmA = await mkRoom('gb-07-wakeupAll', '');
+      const jA = await srvPost('join', { player: 'P2gbA', room: rmA.room, pass: '' });
+      const tA1 = rmA.token, tA2 = jA.json.token;
+      await op(rmA.room, tA1, '', [{ op: 'init', open: 0, cards: DECK_GB, noshuffle: 1 }, { op: 'draw', n: 5 }]);
+      await op(rmA.room, tA2, '', [{ op: 'init', open: 0, cards: DECK_GB, noshuffle: 1 }, { op: 'draw', n: 2 }]);
+      await op(rmA.room, tA1, '', [{ op: 'janken', choice: 1 }]);
+      await op(rmA.room, tA2, '', [{ op: 'janken', choice: 2 }]); // P1 胜
+      const cA = { room: rmA.room, t1: tA1, t2: tA2 };
+      const aNW = await placeGB(cA, '1', 'CH-4630', 'G');
+      const aOk = await placeGB(cA, '1', 'CH-0062', 'H');
+      await op(cA.room, cA.t1, '', [
+        { op: 'pay', ids: [aNW, aOk] },
+        { op: 'forbidEffect', seat: '1', ids: [aNW], flag: 'noWakeup', dur: 'perm' },
+        { op: 'setMode', mode: 'auto' },
+      ]);
+      await op(cA.room, cA.t1, '', [{ op: 'turnPass' }]);         // → P2 start (auto draw 2 → 4 张, pending)
+      await op(cA.room, cA.t2, '', [{ op: 'wakeupDone' }]);
+      await op(cA.room, cA.t2, '', [{ op: 'turnPass' }]);         // → P1 start (pending.type='wakeup')
+      const stAll = await op(cA.room, cA.t1, '', [{ op: 'wakeupAll' }]);
+      const cAllNW = findFieldCard(stAll, '1', aNW);
+      const cAllOk = findFieldCard(stAll, '1', aOk);
+      const allLogs = (stAll.log || []).map(x => x.m || '');
+      chk('GB-07', 'noWakeup 在 wakeup 与 wakeupAll 下都被跳过且写日志',
+        'wakeup：r 保持 1 且日志含跳过唤醒；wakeupAll：aNW 保持 r=1、aOk 回 r=0 且日志含禁止唤醒',
+        `wk.r=${nwAfterWk && nwAfterWk.r}；wkLog=${wkLogs.some(t => t.includes('跳过唤醒') && t.includes(String(idNW)))}；all.nw=${cAllNW && cAllNW.r}；all.ok=${cAllOk && cAllOk.r}；allLog=${allLogs.some(t => t.includes('禁止唤醒') && t.includes(String(aNW)))}`,
+        nwAfterWk && Number(nwAfterWk.r) === 1
+        && wkLogs.some(t => t.includes('跳过唤醒') && t.includes(String(idNW)))
+        && cAllNW && Number(cAllNW.r) === 1
+        && cAllOk && Number(cAllOk.r) === 0
+        && allLogs.some(t => t.includes('禁止唤醒') && t.includes(String(aNW))),
+        'wakeup 与 wakeupAll 跳过带 noWakeup 角色、不写入 wakeup 名单，并记录日志说明');
+    }
+
+    // GB-08 非法输入守卫：未知 mode/flag/dur/参数、ids 不在目标 field、ids 空 → 均报错且不改 state
+    {
+      const c = await mkGB('gb-08');
+      const fId = await placeGB(c, '1', 'CH-4630', 'G');
+      const base = await state(c.room, c.t1, '', 0);
+      const handId = base.zones['1'].hand[0].i;
+      const rev0 = base.rev;
+      const badCases = [
+        { op: 'grantAbility', seat: '1', ids: [fId], mode: 'add', kind: 'basic', name: 'アグレッシブ', dur: 'turn' },
+        { op: 'grantAbility', seat: '1', ids: [fId], mode: 'grant', kind: 'basic', name: 'アグレッシブ', dur: 'forever' },
+        { op: 'grantAbility', seat: '1', ids: [fId], mode: 'grant', kind: 'basic', name: 'アグレッシブ', dur: 'turn', extraKey: 1 },
+        { op: 'grantAbility', seat: '1', ids: [], mode: 'grant', kind: 'basic', name: 'アグレッシブ', dur: 'turn' },
+        { op: 'grantAbility', seat: '1', ids: [handId], mode: 'grant', kind: 'basic', name: 'アグレッシブ', dur: 'turn' },
+        { op: 'forbidEffect', seat: '1', ids: [fId], flag: 'noFly', dur: 'turn' },
+        { op: 'forbidEffect', seat: '1', ids: [fId], flag: 'noBattle', dur: 'forever' },
+        { op: 'forbidEffect', seat: '1', ids: [999999], flag: 'noBattle', dur: 'turn' },
+        { op: 'forbidEffect', seat: '1', ids: [], flag: 'noBattle', dur: 'turn' },
+        { op: 'forbidEffect', seat: '3', ids: [fId], flag: 'noBattle', dur: 'turn' },
+      ];
+      let allWarn = true;
+      for (const bad of badCases) {
+        const res = await op(c.room, c.t1, '', [bad]);
+        if (warnsOf(res).length === 0) allWarn = false;
+      }
+      const after = await state(c.room, c.t1, '', 0);
+      const fcAfter = findFieldCard(after, '1', fId);
+      chk('GB-08', 'grantAbility/forbidEffect 非法输入守卫（均报错且不改 state）',
+        `${badCases.length} 个非法 op 全部进 secret.warn；rev 不变；卡上无 gr/fb`,
+        `allWarn=${allWarn}；rev=${rev0}→${after.rev}；fc=${JSON.stringify({ gr: fcAfter && fcAfter.gr, fb: fcAfter && fcAfter.fb })}`,
+        allWarn && after.rev === rev0 && fcAfter && !('gr' in fcAfter) && !('fb' in fcAfter),
+        'grantForbidPrecheck() 在压快照前校验白名单，拒绝时不改 state/rev/hist');
+    }
+
+    // GB-09 盖伏卡 sanitize 后对手/观战视角不含 gr/fb（本人可见）
+    {
+      const c = await mkGB('gb-09');
+      const id = await placeGB(c, '1', 'CH-4630', 'G', { f: false });
+      await op(c.room, c.t1, '', [
+        { op: 'grantAbility', seat: '1', ids: [id], mode: 'grant', kind: 'basic', name: 'アグレッシブ', dur: 'perm' },
+        { op: 'forbidEffect', seat: '1', ids: [id], flag: 'noBattle', dur: 'perm' },
+      ]);
+      const vMine = await state(c.room, c.t1, '', 0);
+      const vOpp = await state(c.room, c.t2, '', 0);
+      const vSpec = await state(c.room, '', '', 0);
+      const cMine = findFieldCard(vMine, '1', id);
+      const cOpp = findFieldCard(vOpp, '1', id);
+      const cSpec = findFieldCard(vSpec, '1', id);
+      const oppRaw = JSON.stringify(cOpp || {});
+      const specRaw = JSON.stringify(cSpec || {});
+      chk('GB-09', '盖伏卡 hideCard 剥离 gr/fb（对手与观战均不可见）',
+        '自己可见 gr/fb；对手/观战字段中无 gr/fb 且序列化原文不含标记值',
+        `mine=${JSON.stringify({ gr: cMine && cMine.gr, fb: cMine && cMine.fb })}；opp=${JSON.stringify({ gr: cOpp && cOpp.gr, fb: cOpp && cOpp.fb })}；spec=${JSON.stringify({ gr: cSpec && cSpec.gr, fb: cSpec && cSpec.fb })}`,
+        cMine && Array.isArray(cMine.gr) && Array.isArray(cMine.fb)
+        && cOpp && !('gr' in cOpp) && !('fb' in cOpp) && !oppRaw.includes('noBattle') && !oppRaw.includes('アグレッシブ')
+        && cSpec && !('gr' in cSpec) && !('fb' in cSpec) && !specRaw.includes('noBattle') && !specRaw.includes('アグレッシブ'),
+        'hideCard() 对盖伏卡 unset gr/fb，防泄漏');
+    }
+
+    // GB-10 undo 回滚 gr/fb
+    {
+      const c = await mkGB('gb-10');
+      const id = await placeGB(c, '1', 'CH-4630', 'G');
+      const stAdd = await op(c.room, c.t1, '', [
+        { op: 'grantAbility', seat: '1', ids: [id], mode: 'grant', kind: 'basic', name: 'アグレッシブ', dur: 'perm' },
+        { op: 'forbidEffect', seat: '1', ids: [id], flag: 'noBattle', dur: 'perm' },
+      ]);
+      const cWith = findFieldCard(stAdd, '1', id);
+      await op(c.room, c.t1, '', [{ op: 'undo' }]);
+      const stUndo = await op(c.room, c.t1, '', [{ op: 'undo' }]);
+      const cUndone = findFieldCard(stUndo, '1', id);
+      chk('GB-10', 'undo 回滚 gr 与 fb',
+        '写入后含 gr/fb；两次 undo 后 gr/fb 均消失',
+        `before=${JSON.stringify({ gr: cWith && cWith.gr, fb: cWith && cWith.fb })}；after=${JSON.stringify({ gr: cUndone && cUndone.gr, fb: cUndone && cUndone.fb })}`,
+        cWith && Array.isArray(cWith.gr) && Array.isArray(cWith.fb)
+        && cUndone && !('gr' in cUndone) && !('fb' in cUndone),
+        'gr/fb 存于 zones 卡实例内，自动随 hist 快照回滚');
+    }
   }
 
   /* ---------- 汇总 ---------- */

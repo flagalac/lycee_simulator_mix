@@ -455,7 +455,13 @@ v4.0 起默认开启自动结算（`AGENTS.md §0`），但前端仍保留大量
   `e2e` 基线 357 → **362**。
 - `turnPass` 在 pending 存在时**不被拒**（契约只挡 `phaseNext`），传棒后新 pending 会覆盖旧的。
 - `wakeup`（单张唤醒）在 pending 期间仍可发起 —— 这正是「部分重置」的实现方式。
-- **S2 能力授予/丧失 + 禁止效果未开工**：调研提案见 `.collab/tasks/T-038-proposal.md`（建议 S2a 基础设施 → S2b 首批卡接入）。
+- **S2 能力授予/丧失 + 禁止效果**：调研提案见 `.collab/tasks/T-038-proposal.md`；
+  **S2a 基础设施已落地（T-039，2026-12-27）** —— 新增 op `grantAbility` / `forbidEffect`（op 53→**55**）、
+  卡实例字段 `gr[]`/`fb[]`（空则 unset）与 `et`（本回合登场事实，供 lose アグレッシブ 补判）、`hideCard()` 剥离、
+  `turnPass` 的 turn_end 之后 `clearTurnGrFb()`、离场清键、4 个读口（`hasAggressive` / `battleAttackCheck`·
+  `battleDefendCheck` / `abilityTargetSelection`·`selectionPrecheck` / `wakeup`·`wakeupAll`）。
+  `noMove` 只存不读。e2e 新增 `GB-01~GB-10`（基线 362→**372**）；`docs/03` op 全集 53→55。
+  **下一步 S2b**：首批 5~10 张真实卡接入（`CH-1372`/`CH-0623`/`CH-1071A`/`CH-2041`/`CH-3045`/`IT-0166`…）。
 
 **已同步项**：`AGENTS.md §3`（js 25 · e2e 357 · ui_flow 176 · op 53）· `docs/03` op 全集 50→53 ·
 `docs/32 §3.1 ②` 标注被 1-A 推翻 · `docs/46 §7`（本节）· `docs/README.md` 索引 ·

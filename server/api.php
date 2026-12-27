@@ -552,8 +552,9 @@ function hideCard(array $card, bool $mine, bool $revealed = false, string $zone 
     //    数值走 cards.json 按 c 回查；但只要有一天有人把数值缓存进卡实例（战斗系统很可能这么做），
     //    这里不写就会把盖伏角色的攻防与 DMG 白送给对手 —— 而卡号已经被置 null 了，玩家根本不知道自己漏了。
     //    这是「防将来」的一行，不是当前有 bug。
-    unset($o['m'], $o['stack'], $o['ap'], $o['dp'], $o['sp'], $o['dmg'], $o['cont']);
+    unset($o['m'], $o['stack'], $o['ap'], $o['dp'], $o['sp'], $o['dmg'], $o['cont'], $o['gr'], $o['fb'], $o['et']);
     // cont 声明含 host / slot / selector 目标模式：盖伏时一并剥掉，避免泄露宿主格位与能力结构。
+    // gr / fb / et 为实例级能力获得/丧失、禁止标记与本回合登场标记：盖伏时一并剥掉。
     return $o;
 }
 /* ---------- 卡数值读取约定 ----------
@@ -596,7 +597,7 @@ function cardStat(string $cid, string $key): ?int {
 // 按 AGENTS §5 的考古纪律「不一致时以 ○定义节为准」：2394 属于手顺正文，且 845 明说顺序不被任何卡参照，
 // 所以采用「追加到末尾（= 一番下）」，语义上等价且不会让玩家以为可以从顶/底检索。
 function shieldPush(array &$r, string $seat, array $card): void {
-    unset($card['slot'], $card['layer'], $card['host'], $card['fromSlot'], $card['x'], $card['y']);
+    unset($card['slot'], $card['layer'], $card['host'], $card['fromSlot'], $card['x'], $card['y'], $card['gr'], $card['fb'], $card['et']);
     $card['f'] = true;   // シールド公开（0450 ○公開），不需要藏牌背
     $card['r'] = 0;
     if (!isset($r['zones'][$seat]['shield']) || !is_array($r['zones'][$seat]['shield'])) $r['zones'][$seat]['shield'] = [];
@@ -1478,7 +1479,7 @@ function downResolve(array &$r, string $seat, int $cidI,
     $card = $r['zones'][$seat]['field'][$idx];
     if ($declare !== null) $declare($r, $seat, $cidI, $card);
     array_splice($r['zones'][$seat]['field'], $idx, 1);
-    unset($card['dn'], $card['slot'], $card['layer'], $card['host'], $card['fromSlot'], $card['x'], $card['y']);
+    unset($card['dn'], $card['slot'], $card['layer'], $card['host'], $card['fromSlot'], $card['x'], $card['y'], $card['gr'], $card['fb'], $card['et']);
     $card['f'] = true;   // 墓地公开
     $card['r'] = 0;
     $r['zones'][$seat]['trash'][] = $card;
@@ -1558,6 +1559,7 @@ function battleAttackCheck(array $r, string $seat, int $cidI): string {
     $lay = sstr($card['layer'] ?? '');
     if (!in_array($lay, ['char', 'area', 'item', 'other'], true)) $lay = cardLayer(sstr($card['c'] ?? ''));
     if ($lay !== 'char') return '只有角色可以攻击';
+    if (hasForbid($card, 'noBattle')) return '这个角色バトル参加キャラに指定できない，不能攻击';
     $slot = sstr($card['slot'] ?? '');
     if (!battleIsAF($slot)) return '只有前卫（AF）的角色可以攻击';
     // 未行动才能攻击：攻击会把角色转成已行动（规则 1836 的「未行動状態」是防御侧条件，
@@ -1590,6 +1592,7 @@ function battleDefendCheck(array $r, array $b, string $seat, int $cidI): string 
     $lay = sstr($df['layer'] ?? '');
     if (!in_array($lay, ['char', 'area', 'item', 'other'], true)) $lay = cardLayer(sstr($df['c'] ?? ''));
     if ($lay !== 'char') return '只有角色可以防御';
+    if (hasForbid($df, 'noBattle')) return '这个角色バトル参加キャラに指定できない，不能作为防御者';
     // 1841-1843 三个条件全都要满足
     if (sstr($df['slot'] ?? '') !== $col) return '防御者必须与攻击者同列';
     if (battleIsAF(sstr($df['slot'] ?? ''))) return '防御者必须在自己后卫（DF）';
@@ -2516,7 +2519,7 @@ function triggerExecStep(array &$r, string $seat, array $st, array $trig, string
             addLog($r, $seat, $tag . '角色 ' . $cidI . ' 恢复未行动（r 1 → 0）', 'trigger');
         } elseif ($type === 'rest') {
             array_splice($r['zones'][$seat]['field'], $k, 1);
-            unset($c['fromSlot'], $c['x'], $c['y']);
+            unset($c['fromSlot'], $c['x'], $c['y'], $c['gr'], $c['fb'], $c['et']);
             $c['slot'] = TAPPED; $c['r'] = 1; $c['f'] = true;
             $r['zones'][$seat][TAPPED][] = $c;
             addLog($r, $seat, $tag . '角色 ' . $cidI . ' 横置（→ 横置区）', 'trigger');
@@ -2813,6 +2816,8 @@ function findZone(array $r, string $seat, string $zone, int $cid): ?array {
 }
 function removeCard(array &$r, string $seat, string $zone, int $cid): ?array {
     // ?? []：tapped 是后来才加的第 7 区，任何历史快照都可能没有这个键
+    // 注意：此处不无条件 unset gr/fb/et —— field↔field 换格同样经由 removeCard，
+    // 由各离场写路径在「目标区 !== field」时统一清除。
     foreach (($r['zones'][$seat][$zone] ?? []) as $k => $c) if ($c['i'] === $cid) {
         array_splice($r['zones'][$seat][$zone], $k, 1);
         return $c;
@@ -3059,8 +3064,145 @@ function posLimitSlots(string $cardNo): ?array {
 
    `アグレッシブ` 是常時型效果「このキャラの得ている『登場ターン制限』の情報を失う」
    → 带这个基本能力的角色登场时**不拿**这个标记。 */
+/* 判断卡实例上是否存在指定禁止标记（noBattle / noTargetOpp / noWakeup / noMove）。 */
+function hasForbid(array $card, string $flag): bool
+{
+    foreach (($card['fb'] ?? []) as $fb) {
+        if (is_array($fb) && sstr($fb['f'] ?? '') === $flag) return true;
+    }
+    return false;
+}
+
+/* 回合结束清理双方场上 d==='turn' 的 gr / fb 项（空则 unset 键，保持 state 干净）。
+   必须在 turn_end 诱发解决之后、TP 切换之前调用（先让ターン終了時看到加成，再消失）。 */
+function clearTurnGrFb(array &$r): void
+{
+    foreach (['1', '2'] as $p) {
+        if (!isset($r['zones'][$p]['field']) || !is_array($r['zones'][$p]['field'])) continue;
+        foreach ($r['zones'][$p]['field'] as $k => $c) {
+            if (!is_array($c)) continue;
+            if (isset($c['gr']) && is_array($c['gr'])) {
+                $keep = [];
+                foreach ($c['gr'] as $g) {
+                    if (is_array($g) && sstr($g['d'] ?? '') !== 'turn') $keep[] = $g;
+                }
+                if ($keep) $r['zones'][$p]['field'][$k]['gr'] = $keep;
+                else unset($r['zones'][$p]['field'][$k]['gr']);
+            }
+            if (isset($c['fb']) && is_array($c['fb'])) {
+                $keep = [];
+                foreach ($c['fb'] as $fb) {
+                    if (is_array($fb) && sstr($fb['d'] ?? '') !== 'turn') $keep[] = $fb;
+                }
+                if ($keep) $r['zones'][$p]['field'][$k]['fb'] = $keep;
+                else unset($r['zones'][$p]['field'][$k]['fb']);
+            }
+        }
+    }
+}
+
+/* grantAbility / forbidEffect 唯一合法性校验入口（压快照之前调用）。
+   返回 ['err' => string] 或规范化后的参数数组。 */
+function grantForbidPrecheck(array $r, string $seat, array $op): array
+{
+    $t = sstr($op['op'] ?? '');
+    $allowedKeys = ($t === 'grantAbility')
+        ? ['op', 'seat', 'ids', 'mode', 'kind', 'name', 'dur', 'raw']
+        : ['op', 'seat', 'ids', 'flag', 'dur'];
+    foreach (array_keys($op) as $k) {
+        if (!in_array((string)$k, $allowedKeys, true)) {
+            return ['err' => '未知参数：' . (string)$k];
+        }
+    }
+
+    $targetSeat = $seat;
+    if (array_key_exists('seat', $op)) {
+        if (!is_string($op['seat']) || ($op['seat'] !== '1' && $op['seat'] !== '2')) {
+            return ['err' => 'seat 必须是 "1" 或 "2"'];
+        }
+        $targetSeat = $op['seat'];
+    } elseif ($targetSeat !== '1' && $targetSeat !== '2') {
+        return ['err' => '目标座位无效'];
+    }
+
+    $rawIds = $op['ids'] ?? null;
+    if (!is_array($rawIds) || !$rawIds || array_values($rawIds) !== $rawIds) {
+        return ['err' => 'ids 必须是非空整数数组'];
+    }
+    $ids = [];
+    $seen = [];
+    foreach ($rawIds as $one) {
+        if (!is_int($one) || $one <= 0) return ['err' => 'ids 必须是非空整数数组'];
+        if (isset($seen[$one])) continue;
+        $seen[$one] = true;
+        $ids[] = $one;
+    }
+
+    $onField = [];
+    foreach (($r['zones'][$targetSeat]['field'] ?? []) as $c) {
+        if (is_array($c)) $onField[(int)($c['i'] ?? 0)] = true;
+    }
+    $missing = [];
+    foreach ($ids as $id) {
+        if (!isset($onField[$id])) $missing[] = $id;
+    }
+    if ($missing) {
+        if (count($missing) === count($ids)) {
+            return ['err' => '目标卡均不在 P' . $targetSeat . ' 的场上'];
+        }
+        return ['err' => '目标卡不在 P' . $targetSeat . ' 的场上：' . implode('、', $missing)];
+    }
+
+    if (!array_key_exists('dur', $op) || !is_string($op['dur']) || !in_array($op['dur'], ['turn', 'perm'], true)) {
+        return ['err' => 'dur 必须是 "turn" 或 "perm"'];
+    }
+    $dur = $op['dur'];
+
+    if ($t === 'grantAbility') {
+        if (!array_key_exists('mode', $op) || !is_string($op['mode']) || !in_array($op['mode'], ['grant', 'lose'], true)) {
+            return ['err' => 'mode 必须是 "grant" 或 "lose"'];
+        }
+        if (!array_key_exists('kind', $op) || !is_string($op['kind']) || !in_array($op['kind'], ['basic', 'special', 'allBasic', 'allSpecial'], true)) {
+            return ['err' => 'kind 必须是 basic / special / allBasic / allSpecial'];
+        }
+        $name = '';
+        if (array_key_exists('name', $op)) {
+            if (!is_string($op['name'])) return ['err' => 'name 必须是字符串'];
+            $name = $op['name'];
+        }
+        if (in_array($op['kind'], ['basic', 'special'], true) && $name === '') {
+            return ['err' => 'kind 为 basic 或 special 时必须指定 name'];
+        }
+        $raw = '';
+        if (array_key_exists('raw', $op)) {
+            if (!is_string($op['raw'])) return ['err' => 'raw 必须是字符串'];
+            $raw = $op['raw'];
+        }
+        return ['seat' => $targetSeat, 'ids' => $ids, 'mode' => $op['mode'], 'kind' => $op['kind'], 'name' => $name, 'dur' => $dur, 'raw' => $raw];
+    }
+
+    if (!array_key_exists('flag', $op) || !is_string($op['flag']) || !in_array($op['flag'], ['noBattle', 'noTargetOpp', 'noWakeup', 'noMove'], true)) {
+        return ['err' => 'flag 必须是 noBattle / noTargetOpp / noWakeup / noMove'];
+    }
+    return ['seat' => $targetSeat, 'ids' => $ids, 'flag' => $op['flag'], 'dur' => $dur];
+}
+
 function hasAggressive(array $card): bool
 {
+    $granted = false;
+    foreach (($card['gr'] ?? []) as $g) {
+        if (!is_array($g)) continue;
+        $m = sstr($g['m'] ?? '');
+        $k = sstr($g['k'] ?? '');
+        $n = sstr($g['n'] ?? '');
+        if ($m === 'lose' && ($k === 'allBasic' || ($k === 'basic' && $n === 'アグレッシブ'))) {
+            return false;   // lose 优先于卡面与 grant
+        }
+        if ($m === 'grant' && $k === 'basic' && $n === 'アグレッシブ') {
+            $granted = true;
+        }
+    }
+    if ($granted) return true;
     $cn = sstr($card['c'] ?? '');
     if ($cn === '' || !function_exists('lycee_card_abilities')) return false;
     foreach (lycee_card_abilities($cn) as $a) {
@@ -3076,10 +3218,11 @@ function hasAggressive(array $card): bool
    让它们每次都要先空转两个回合会掩盖真正的断言。真实规则由 e2e `JT-01~04` 专门钉住。 */
 function markJustPlayed(array &$card, string $layer, string $srcZn, string $dstZn, bool $bypass = false): void
 {
-    if ($dstZn !== 'field' || $layer !== 'char') { unset($card['jt']); return; }
-    if ($bypass) { unset($card['jt']); return; }
+    if ($dstZn !== 'field' || $layer !== 'char') { unset($card['jt'], $card['et']); return; }
+    if ($bypass) { unset($card['jt'], $card['et']); return; }
     if (!in_array($srcZn, ['hand', 'decl', 'trash', 'deck'], true)) return;   // 换格/搬回：保持原状
-    if (hasAggressive($card)) { unset($card['jt']); return; }                  // アグレッシブ：不受限
+    $card['et'] = 1;                                                           // 本回合登场事实（供 lose アグレッシブ 时补判）
+    if (hasAggressive($card)) { unset($card['jt']); return; }                  // アグレッシブ：不受限（保持 jt 未设）
     $card['jt'] = 1;
 }
 
@@ -3087,14 +3230,15 @@ function markJustPlayed(array &$card, string $layer, string $srcZn, string $dstZ
 function clearJustPlayed(array &$r, string $seat): void
 {
     foreach (($r['zones'][$seat]['field'] ?? []) as $k => $c) {
-        if (isset($c['jt'])) unset($r['zones'][$seat]['field'][$k]['jt']);
+        if (isset($c['jt']) || isset($c['et'])) unset($r['zones'][$seat]['field'][$k]['jt'], $r['zones'][$seat]['field'][$k]['et']);
     }
 }
 
 /* 攻击 / [T] 支付前的限制检查。$what = '攻击' | '支付 [T]'。返回 '' = 放行。 */
 function turnLimitDeny(array $card, string $what): string
 {
-    if (empty($card['jt'])) return '';
+    if (hasAggressive($card)) return '';
+    if (empty($card['jt']) && empty($card['et'])) return '';
     return '这个角色刚登场，本回合不能' . $what . '（到自己回合开始时才解除）';
 }
 
@@ -3231,7 +3375,7 @@ function moveModeDeny(array $r, string $seat, array $op): string {
 
 // 破棄统一入口（0240/0310：越界一律「先进墓地 + 写日志」，不是拒绝操作）
 function trashCard(array &$r, string $seat, array $card): void {
-    unset($card['slot'], $card['layer'], $card['host'], $card['fromSlot'], $card['x'], $card['y']);
+    unset($card['slot'], $card['layer'], $card['host'], $card['fromSlot'], $card['x'], $card['y'], $card['gr'], $card['fb'], $card['et']);
     $card['f'] = true;   // 墓地公开；实例 id 保留便于日志追溯
     $card['r'] = 0;
     $r['zones'][$seat]['trash'][] = $card;
@@ -3249,9 +3393,10 @@ function relayItems(array &$r, string $seat, string $dstSeat, int $hostId, strin
                     $c['slot'] = ($dstZn === TAPPED) ? TAPPED : $slot;
                     $c['r'] = ($dstZn === TAPPED) ? 1 : 0;
                     unset($c['fromSlot']);   // 旧快照里可能还残留，顺手清掉
+                    if ($dstZn === TAPPED) unset($c['gr'], $c['fb'], $c['et']);
                     $carry[] = $c;
                 } else {
-                    unset($c['slot'], $c['layer'], $c['host'], $c['fromSlot']);
+                    unset($c['slot'], $c['layer'], $c['host'], $c['fromSlot'], $c['gr'], $c['fb'], $c['et']);
                     $c['f'] = true; $c['r'] = 0;
                     $trashed[] = $c;
                 }
@@ -3639,13 +3784,30 @@ function selectionPrecheck(array $r, string $seat, array $op): string {
     if (count($ids) !== $count) return '请选择恰好 ' . $count . ' 个目标';
 
     $allowed = [];
+    $blockedNoTarget = [];
+    $ansOpp = chainSeat($seat);
     foreach (($sel['candidates'] ?? []) as $c) {
-        if (is_array($c)) $allowed[(int)($c['i'] ?? 0)] = true;
+        if (!is_array($c)) continue;
+        $ci = (int)($c['i'] ?? 0);
+        $cs = sstr($c['seat'] ?? '');
+        if ($ci <= 0) continue;
+        if ($cs === $ansOpp) {
+            $live = null;
+            foreach (($r['zones'][$cs]['field'] ?? []) as $fc) {
+                if ((int)($fc['i'] ?? 0) === $ci) { $live = $fc; break; }
+            }
+            if ($live !== null && hasForbid($live, 'noTargetOpp')) {
+                $blockedNoTarget[$ci] = true;
+                continue;
+            }
+        }
+        $allowed[$ci] = true;
     }
     $seen = [];
     foreach ($ids as $one) {
         if (!is_scalar($one)) return '所选目标无效';
         $i = (int)$one;
+        if ($i > 0 && isset($blockedNoTarget[$i])) return '该目标不能成为对方事件/特殊能力的目标';
         if ($i <= 0 || !isset($allowed[$i])) return '所选目标不在候选内';
         if (isset($seen[$i])) return '同一目标不能重复选择';
         $seen[$i] = true;
@@ -3701,6 +3863,7 @@ function abilityTargetSelection(array $r, string $seat, array $item, array $ab, 
     foreach (($r['zones'][$side]['field'] ?? []) as $c) {
         $layer = sstr($c['layer'] ?? '');
         if ($layer !== '' && $layer !== 'char') continue;
+        if ($side === $opp && hasForbid($c, 'noTargetOpp')) continue;   // 对方角色禁止成为我方事件/特殊能力目标
         $cands[] = ['seat' => $side, 'zone' => 'field', 'i' => (int)($c['i'] ?? 0),
                     'c' => sstr($c['c'] ?? '')];
     }
@@ -4836,6 +4999,14 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 continue;
             }
         }
+        // S2a：grantAbility / forbidEffect 字段白名单与目标校验（压快照之前分流，非法输入不改 state/rev）。
+        if ($t === 'grantAbility' || $t === 'forbidEffect') {
+            $gfChk = grantForbidPrecheck($r, $seat, $op);
+            if (isset($gfChk['err'])) {
+                $secret['warn'][] = ['op' => $t, 'ids' => [], 'msg' => $gfChk['err']];
+                continue;
+            }
+        }
         // 每个非 undo op 执行前：操作序号 +1，并压入快照（深拷贝，≤20）
         if ($t !== 'undo') {
             if (!isset($r['hist'])) $r['hist'] = ['1' => [], '2' => []];
@@ -4988,7 +5159,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     if ($cid <= 0) continue;
                     $card = removeCard($r, $seat, 'trash', $cid);
                     if (!$card) continue;            // 不在自己墓地：静默跳过（与 stack / move 同口径）
-                    unset($card['slot'], $card['layer'], $card['host'], $card['fromSlot'], $card['x'], $card['y'], $card['dn']);
+                    unset($card['slot'], $card['layer'], $card['host'], $card['fromSlot'], $card['x'], $card['y'], $card['dn'], $card['gr'], $card['fb'], $card['et']);
                     $card['f'] = false;              // 牌库是私密区，卡背面朝下（AGENTS §2 约定 3）
                     $card['r'] = 0;
                     insertCard($r, $seat, 'deck', $card, 'bottom');
@@ -5097,7 +5268,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                         $found['slot'] = TAPPED; $found['layer'] = $layer;
                         // v1.6：横置区不写 fromSlot（docs/13 §3.2）。这里显式 unset 而不是「不写」——
                         // 旧快照/老前端搬来的卡可能还带着这个字段，留着会让「横置区里有来源格」重新流传。
-                        unset($found['fromSlot'], $found['x'], $found['y']);
+                        unset($found['fromSlot'], $found['x'], $found['y'], $found['gr'], $found['fb'], $found['et']);
                         $found['r'] = 1; $found['f'] = true;   // 横置区是公开区，进区恒为横向
                         insertCard($r, $dstSeat, TAPPED, $found, $where);
                         // 道具跟着角色一起横置；场地卡归格位不归角色，绝不带走（0250 NOTES 596）
@@ -5137,7 +5308,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                         }
                     } else {
                         // (d) 离开 field/tapped 去其他区：清掉格位相关字段并复位「未行动」
-                        unset($found['slot'], $found['layer'], $found['host'], $found['fromSlot'], $found['x'], $found['y']);
+                        unset($found['slot'], $found['layer'], $found['host'], $found['fromSlot'], $found['x'], $found['y'], $found['gr'], $found['fb'], $found['et']);
                         $found['r'] = 0;
                         if ($dstZn === 'trash' || $dstZn === 'exile' || $dstZn === 'deck') {
                             if ($dstZn !== 'deck') $found['f'] = true; else $found['f'] = false;
@@ -5577,7 +5748,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                                 if (!empty($c['dn'])) return '处于ダウン状态的角色不能使用能力';
                                 $gone = $c;
                                 array_splice($r['zones'][$seat]['field'], $k, 1);
-                                unset($gone['slot'], $gone['layer'], $gone['host'], $gone['x'], $gone['y']);
+                                unset($gone['slot'], $gone['layer'], $gone['host'], $gone['x'], $gone['y'], $gone['gr'], $gone['fb'], $gone['et']);
                                 $gone['f'] = true; $gone['r'] = 0;
                                 $r['zones'][$seat]['trash'][] = $gone;
                                 addLog($r, $seat, '能力「エスケープ」：角色 ' . $i . ' 自爆 → 墓地');
@@ -5745,6 +5916,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                           ?? removeCard($r, $seat, 'field', $cid)
                           ?? removeCard($r, $seat, TAPPED, $cid);   // 横置区的卡也要能被拿去叠
                     if (!$card) continue; // 越界/不存在/属对手：静默跳过
+                    unset($card['gr'], $card['fb'], $card['et']);   // 离开 field 进入 stack[] 时清空场内能力授予/禁止标记
                     // docs/17 §9.4-1 登记「stack 未清 dq」属防御性缺口，当前不可达：
                     //   ① 取卡来源只有 deck/hand/trash/field/TAPPED 五区，不含 decl（费用卡所在区）；
                     //   ② 前端 stackMenu() 的来源列表同样排除 decl；
@@ -5812,6 +5984,75 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     addLog($r, $seat, '能力值修正 ' . implode(' ', $parts) . ' ×' . $n
                         . '（叠加在原始值上；伤害仍取「元のＡＰ」）');
                 }
+                break;
+            }
+            case 'grantAbility': {
+                $gf = grantForbidPrecheck($r, $seat, $op);
+                if (isset($gf['err'])) {
+                    $secret['warn'][] = ['op' => 'grantAbility', 'ids' => [], 'msg' => $gf['err']];
+                    break;
+                }
+                $ts = $gf['seat']; $ids = $gf['ids'];
+                $mode = $gf['mode']; $kind = $gf['kind']; $name = $gf['name']; $dur = $gf['dur']; $raw = $gf['raw'];
+                $want = array_fill_keys($ids, true);
+                foreach ($r['zones'][$ts]['field'] as $k => $c) {
+                    $ci = (int)($c['i'] ?? 0);
+                    if (!isset($want[$ci])) continue;
+                    $list = (isset($r['zones'][$ts]['field'][$k]['gr']) && is_array($r['zones'][$ts]['field'][$k]['gr']))
+                        ? $r['zones'][$ts]['field'][$k]['gr'] : [];
+                    $dup = false;
+                    foreach ($list as $ex) {
+                        if (is_array($ex)
+                            && sstr($ex['m'] ?? '') === $mode
+                            && sstr($ex['k'] ?? '') === $kind
+                            && sstr($ex['n'] ?? '') === $name
+                            && sstr($ex['d'] ?? '') === $dur) { $dup = true; break; }
+                    }
+                    if (!$dup) $list[] = ['m' => $mode, 'k' => $kind, 'n' => $name, 'd' => $dur, 'raw' => $raw];
+                    if ($list) $r['zones'][$ts]['field'][$k]['gr'] = $list;
+                    else unset($r['zones'][$ts]['field'][$k]['gr']);
+                }
+                $actTxt = ($mode === 'grant') ? '获得能力' : '失去能力';
+                $grpTxt = ['basic' => '基本', 'special' => '特殊', 'allBasic' => '全部基本', 'allSpecial' => '全部特殊'][$kind];
+                $durTxt = ($dur === 'turn') ? '至回合结束' : '离场前';
+                addLog($r, $seat, $actTxt . '（' . $grpTxt . ($name !== '' ? '「' . $name . '」' : '')
+                    . '，' . $durTxt . '）：P' . $ts . ' 卡 ' . implode('、', $ids));
+                break;
+            }
+            case 'forbidEffect': {
+                $gf = grantForbidPrecheck($r, $seat, $op);
+                if (isset($gf['err'])) {
+                    $secret['warn'][] = ['op' => 'forbidEffect', 'ids' => [], 'msg' => $gf['err']];
+                    break;
+                }
+                $ts = $gf['seat']; $ids = $gf['ids'];
+                $flag = $gf['flag']; $dur = $gf['dur'];
+                $want = array_fill_keys($ids, true);
+                foreach ($r['zones'][$ts]['field'] as $k => $c) {
+                    $ci = (int)($c['i'] ?? 0);
+                    if (!isset($want[$ci])) continue;
+                    $list = (isset($r['zones'][$ts]['field'][$k]['fb']) && is_array($r['zones'][$ts]['field'][$k]['fb']))
+                        ? $r['zones'][$ts]['field'][$k]['fb'] : [];
+                    $foundIdx = null;
+                    foreach ($list as $idx => $ex) {
+                        if (is_array($ex) && sstr($ex['f'] ?? '') === $flag) { $foundIdx = $idx; break; }
+                    }
+                    if ($foundIdx === null) {
+                        $list[] = ['f' => $flag, 'd' => $dur];
+                    } elseif ($dur === 'perm' && sstr($list[$foundIdx]['d'] ?? '') === 'turn') {
+                        $list[$foundIdx]['d'] = 'perm';
+                    }
+                    if ($list) $r['zones'][$ts]['field'][$k]['fb'] = $list;
+                    else unset($r['zones'][$ts]['field'][$k]['fb']);
+                }
+                $flagTxt = [
+                    'noBattle' => '不能指定为战斗参加角色',
+                    'noTargetOpp' => '不能成为对方事件/特殊能力的目标',
+                    'noWakeup' => 'ウェイクアップ不回未行动',
+                    'noMove' => '不能被移动',
+                ][$flag];
+                $durTxt = ($dur === 'turn') ? '至回合结束' : '离场前';
+                addLog($r, $seat, '禁止标记（' . $flagTxt . '，' . $durTxt . '）：P' . $ts . ' 卡 ' . implode('、', $ids));
                 break;
             }
             case 'marker': { // 卡实例加计数标记 m:{text:count}，count 归零时移除（仅限自己的卡）
@@ -6061,6 +6302,8 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 // 旧 TP 的回合结束时机（docs/43 T7-D5）
                 $nTurnEnd = triggerOnTurnTiming($r, $tp, 'turn_end', ['ターン終了時', '自ターン終了時']);
                 if ($nTurnEnd > 0) triggerResolveAll($r, $tp, 'immediate');
+                // S2a：必须在 turn_end 诱发解决之后、TP 切换之前清除双方场上 dur='turn' 的 gr/fb。
+                clearTurnGrFb($r);
                 $r['turn']['no'] = $no + 1;
                 $r['turn']['tp'] = ($tp === '1') ? '2' : '1';
                 $r['turn']['phase'] = 'start';
@@ -6214,6 +6457,10 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     }
                     if ($k === null) continue;
                     $slot = sstr($r['zones'][$seat]['field'][$k]['slot'] ?? '');
+                    if (hasForbid($r['zones'][$seat]['field'][$k], 'noWakeup')) {
+                        addLog($r, $seat, '跳过唤醒：卡 ' . $cid . '（格 ' . $slot . '）带有禁止标记（ウェイクアップ不回未行动）');
+                        continue;
+                    }
                     $r['zones'][$seat]['field'][$k]['r'] = 0;
                     if (!isset($r['wakeup'][$seat]) || !is_array($r['wakeup'][$seat])) $r['wakeup'][$seat] = [];
                     if (!in_array($cid, array_map('intval', $r['wakeup'][$seat]), true)) $r['wakeup'][$seat][] = $cid;
@@ -6237,7 +6484,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                    为什么不能一次性无脑置 r=0：那样「已经摇过一次、后来又付了 [T] 再变 r=1」的角色
                    会被二次唤醒 = 规则 997 的漏网（且玩家看不出自己被多摇了一次）。 */
                 $used = array_map('intval', (array)($r['wakeup'][$seat] ?? []));
-                $done = 0; $skip = [];
+                $done = 0; $skip = []; $skipNoWake = [];
                 foreach (($r['zones'][$seat]['field'] ?? []) as $k => $c) {
                     if ((int)($c['r'] ?? 0) !== 1) continue;      // 只有已行动角色需要立回
                     $cid = (int)($c['i'] ?? 0);
@@ -6245,6 +6492,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     if ($layer === '') $layer = cardLayer(sstr($c['c'] ?? ''));
                     if ($layer !== 'char') continue;              // 道具 / 场地没有「已行动」状态
                     if (in_array($cid, $used, true)) { $skip[] = $cid; continue; }   // 997：本回合已摇过
+                    if (hasForbid($c, 'noWakeup')) { $skipNoWake[] = $cid; continue; } // 禁止标记：不回未行动
                     $r['zones'][$seat]['field'][$k]['r'] = 0;
                     if (!isset($r['wakeup'][$seat]) || !is_array($r['wakeup'][$seat])) $r['wakeup'][$seat] = [];
                     $r['wakeup'][$seat][] = $cid;
@@ -6252,7 +6500,9 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 }
                 addLog($r, $seat, '重置（全部）：唤醒 ' . $done . ' 个角色'
                     . ($skip ? '（跳过 ' . count($skip) . ' 个本回合已唤醒过的：卡 '
-                        . implode('、卡 ', $skip) . '）' : ''));
+                        . implode('、卡 ', $skip) . '）' : '')
+                    . ($skipNoWake ? '（跳过 ' . count($skipNoWake) . ' 个禁止唤醒的：卡 '
+                        . implode('、卡 ', $skipNoWake) . '）' : ''));
                 // 重置完 → 进主要阶段（与 op 'phaseNext' 的 start→main 共用 startPhaseToMain()）
                 startPhaseToMain($r, $seat);
                 $r['turn']['pending'] = null;

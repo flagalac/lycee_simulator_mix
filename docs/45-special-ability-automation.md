@@ -68,7 +68,7 @@
 | 分类 | 项 |
 |---|---|
 | 已具备 | 牌库顶/底操作与洗牌（`draw`/`recover`/`move where=top,bottom`/`shuffle`/`see`） |
-| 部分具备 | 永久数值修正（`modify` 只改 ap/dp 无 SP、只增量）· 定向除外（`move zone:exile` 但无原子理由）· 换位（`move→field` 到空格，无两卡原子交换）· 条件求值（`triggerCondEval` ~10 句式，chain resolve 不求值）· 时机状态机（6 类固定 hook，无自定义时点） |
+| 部分具备 | 永久数值修正（`modify` 改 ap/dp/sp，只增量；⚠️ 2026-12-27 实测 `case 'modify'` 已支持 sp，旧表述「无 SP」已过期）· 定向除外（`move zone:exile` 但无原子理由）· 换位（`move→field` 到空格，无两卡原子交换）· 条件求值（`triggerCondEval` ~10 句式，chain resolve 不求值）· 时机状态机（6 类固定 hook，无自定义时点） |
 | 完全缺失 | **能力授予/丧失** · **禁止效果** |
 
 **架构要点**：新 `$r['selection']` 容器（进 hist 快照键 `sl`，undo 同步恢复）+ 新 op `selectTarget`；合法性只在服务端 `selectionPrecheck()` 校验；sanitize 必须显式决定下发范围（候选含私密区要 hideCard）；once 键登记时已消耗，玩家不答会永久丢失，需回合末清理；`triggerResolveOne` 的 `$backup` 只适合同一请求原子回滚，跨 op 要改幂等键。
@@ -191,6 +191,6 @@
 ## 7. S2 待办（Master 裁决「继续推进」的下一阶段）
 
 - 能力授予/丧失、禁止效果两类 op **完全缺失**——属「长而完整的代码块」，按 Master 2026-12-16 指示派 Gemini Web 发包（GitHub 镜像 + `site=gemini`，产出主控复验后合入）。
-- 5 类部分具备（永久数值修正无 SP、定向除外无原子理由、换位无两卡交换、条件求值 chain 不求值、时机状态机无自定义时点）逐个评估，只做有真实卡调用方的，避免死代码。
+- 5 类部分具备（永久数值修正只增量、定向除外无原子理由、换位无两卡交换、条件求值 chain 不求值、时机状态机无自定义时点）逐个评估，只做有真实卡调用方的，避免死代码。
 - 需选目标的**具体卡效果执行**：S1 闭环已通，选完目标后 choice/unknown AST 仍降级——S2 按卡逐张补执行，不猜。
 - `sex` 数据（T7-D1）已回填（2026-12-17）→ AR-0147 / IT-0126 可进入 S2 复评。

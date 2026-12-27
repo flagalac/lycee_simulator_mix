@@ -82,7 +82,7 @@
 响应 = 操作者视角的完整 state（rev 递增）。其他玩家靠 `?act=state&rev=N` 轮询；
 rev 相同返回 `{same:true}` 空荷，省流量。
 
-### 已实现 ops 全集（**53 个**，v4.0 口径）
+### 已实现 ops 全集（**55 个**，v4.0 口径）
 
 > **计数真源**：`server/api.php` 的 `applyOps()` switch 的实际 `case` 分支名（去重）= **53**（无 `default` 分支）。
 > 早期文档写的「19 个」（v0.8 前）、「21 个」（v0.9）、「29 个」（v3.2）、「34 个」「46 个」「50 个」均已过时。
@@ -164,7 +164,18 @@ rev 相同返回 `{same:true}` 空荷，省流量。
 {"op":"wakeupAll"}                                 // 全部重置：把己方场上 r=1 的角色**逐张**立回（逐张过规则 997 名单）→ 进 main
 {"op":"wakeupSkip"}                                // 部分重置：pending.type 改 'partial'，**不改任何 r**、不进 main（玩家自己选哪些不重置）
 {"op":"wakeupDone"}                                // 重置完毕：只进 main、**不改任何 r**；两种 pending.type 都接受（= 直接跳过重置）
+
+// —— 2026-12-27 S2a（T-039 / docs/46 §7.3）：实例级能力获得/丧失 与 禁止标记 ——
+{"op":"grantAbility","seat":"1","ids":[12],"mode":"grant","kind":"basic","name":"アグレッシブ","dur":"turn","raw":""}
+//   mode=grant|lose · kind=basic|special|allBasic|allSpecial · dur=turn|perm · raw **只存不执行**
+{"op":"forbidEffect","seat":"2","ids":[7],"flag":"noBattle","dur":"turn"}
+//   flag 白名单 noBattle|noTargetOpp|noWakeup|noMove（noMove 暂只存不读）
 ```
+
+> `grantAbility`/`forbidEffect` 写卡实例字段 `gr[]` / `fb[]`（空则 unset 键）；`hideCard()` 剥离；
+> `dur=turn` 在 `turnPass` 的 turn_end 诱发之后清除；离场清键；4 个读口 = `hasAggressive()` /
+> `battleAttackCheck`·`battleDefendCheck`（noBattle）/ `abilityTargetSelection`·`selectionPrecheck`（noTargetOpp）/
+> `wakeup`·`wakeupAll`（noWakeup）。字段白名单校验在 `grantForbidPrecheck()`（压快照前，非法不改 state）。
 
 > 三个重置 op 都要求 `turn.pending` 存在且 `pending.seat` 是自己；否则拒绝并给出明确文案。
 > `turn.pending` = `{type:'wakeup'|'partial', seat:'1'|'2', ts:<毫秒>}`，无待决策时为 `null`。
@@ -172,7 +183,7 @@ rev 相同返回 `{same:true}` 空荷，省流量。
 > 详见 `docs/46 §3.4`。
 
 **分组计数**：基础 12 + v0.3 扩展 6 + 回合/阶段 7 + 宣言区 4 + 连锁 5 = 34；
-战斗/基本能力/予約/回復/マリガン/能力值修正 12 + battlePrio·battleDamage·setMode 3 + selectTarget 1 + 重置确认 3 = **53**。
+战斗/基本能力/予約/回復/マリガン/能力值修正 12 + battlePrio·battleDamage·setMode 3 + selectTarget 1 + 重置确认 3 + S2a 能力标记 2 = **55**。
 自动结算关闭时走的是前 29 个（旧手动桌面路径），两条路不交叉。
 
 ### undo 语义（重要，v0.3 修订）
