@@ -8894,6 +8894,178 @@ echo json_encode([
     }
   }
 
+  /* ---------- GJ. S2b-4 宣言型能力自动结算（T-044）：CH-4231 系「イカサマ」授 noTargetOpp ----------
+     卡文：「このキャラと同列のキャラ全ては、ターン終了時まで相手のイベント・特殊能力の対象に指定できない。」
+     🚨「同列」= **跨座位 4 格**（「ＡＤＧＪ，ＢＥＨＫ，ＣＦＩＬ はそれぞれ同列」，列の指定は相手の場も含む）——
+        不是同座位 2 格，也不是 battleSameCol()（那是攻击者 AF ↔ 自己 DF 的战斗列配对）。
+        所以断言里必须钉住「对方座位那两格也拿到 fb」：只按同座 2 格算的实现会在这里翻红。
+     ⚠️ 白名单唯一真源 = abilityForbidSpec（CH-4231 / CH-4231A / CH-4231C 的 **n=3**）；
+        n=1 サイドステップ 与别的卡的能力必须仍走原三档 —— GJ-05 守门。
+     ⚠️ 这一轮是**落盘 fb**（d='turn'），与 GC/GI/GA 的读时派生不同 → turnPass 时由 clearTurnGrFb 清掉（GJ-04）。 */
+  section('GJ · S2b-4 宣言型能力自动结算：CH-4231 系「イカサマ」授 noTargetOpp（同列＝跨座位 4 格）');
+  {
+    const DECK_GJ = ['CH-4231', 'CH-4630', 'CH-0067', 'CH-0062', 'CH-0009', 'CH-1729',
+      'CH-4231A', 'CH-2041', 'CH-3045', 'CH-4630', 'CH-0062', 'CH-0009'];
+    const mkGJ = async (name) => {
+      const rm = await mkRoom(name, '');
+      const j2 = await srvPost('join', { player: 'P2gj', room: rm.room, pass: '' });
+      const t1 = rm.token, t2 = j2.json.token;
+      await op(rm.room, t1, '', [{ op: 'init', open: 0, cards: DECK_GJ, noshuffle: 1 }, { op: 'draw', n: 12 }]);
+      await op(rm.room, t2, '', [{ op: 'init', open: 0, cards: DECK_GJ, noshuffle: 1 }, { op: 'draw', n: 12 }]);
+      await op(rm.room, t1, '', [{ op: 'janken', choice: 1 }]);
+      await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]); // P1 胜 = TP
+      const s = await state(rm.room, t1, '', 0);
+      if (s.turn && s.turn.phase === 'start') await op(rm.room, t1, '', [{ op: 'phaseNext' }]);
+      return { room: rm.room, t1, t2 };
+    };
+    const tokGJ = (c, seat) => (seat === '1' ? c.t1 : c.t2);
+    const placeGJ = async (c, seat, cid, slot) => {
+      const s = await state(c.room, tokGJ(c, seat), '', 0);
+      const h = (s.zones[seat].hand || []).find(x => x.c === cid);
+      if (!h) return null;
+      await op(c.room, tokGJ(c, seat), '', [{ op: 'move', ids: [h.i], zone: 'field', slot }]);
+      return h.i;
+    };
+    const findGJ = (st, seat, id) => ((st.zones[seat] || {}).field || []).find(x => x.i === id) || null;
+    const warnsGJ = (res) => ((res && res.secret && res.secret.warn) || []).map(x => x.msg || '');
+    const logTailGJ = (st, n) => ((st && st.log) || []).slice(-(n || 10)).map(l => l.m);
+    const fbHas = (f, flag, dur) => !!(f && Array.isArray(f.fb)
+      && f.fb.some(x => x && x.f === flag && x.d === dur));
+    const NO_FB = (f) => !!f && !('fb' in f);
+
+    // GJ-01/02/03 同一房间：P1 G 的イカサマ → 同列 = {2:L, 2:I, 1:G, 1:J}（跨座位 4 格）
+    {
+      const c = await mkGJ('gj-01');
+      const owner = await placeGJ(c, '1', 'CH-4231', 'G');     // イカサマ 持有者（P1 左列 AF）
+      const ownCol = await placeGJ(c, '1', 'CH-4630', 'J');    // 同列·自己座位 DF
+      const ownOther = await placeGJ(c, '1', 'CH-0067', 'H');  // 不同列（中列 AF）
+      const oppColA = await placeGJ(c, '2', 'CH-0062', 'I');   // 同列·对方座位（2:I）
+      const oppColB = await placeGJ(c, '2', 'CH-0009', 'L');   // 同列·对方座位（2:L）
+      const oppOther = await placeGJ(c, '2', 'CH-4630', 'G');  // 不同列（2:G 与 P1 的 I/L 同列，不含 P1 的 G）
+
+      await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: owner, n: 3 } }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const st = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const fOwner = findGJ(st, '1', owner), fOwnCol = findGJ(st, '1', ownCol);
+      const fOppA = findGJ(st, '2', oppColA), fOppB = findGJ(st, '2', oppColB);
+      const fOwnOther = findGJ(st, '1', ownOther), fOppOther = findGJ(st, '2', oppOther);
+      const logs = logTailGJ(st, 6);
+
+      chk('GJ-01', '宣言型能力自动结算：CH-4231 n=3「イカサマ」给同列 4 格正面角色写 noTargetOpp/turn（含自己）',
+        'declare ability{i,n:3} → pass → pass → resolve 后：SAME 列 4 张（1:G 持有者 / 1:J / 2:I / 2:L）都带 fb 且含 {f:noTargetOpp,d:turn}',
+        `fb=${JSON.stringify([fOwner && fOwner.fb, fOwnCol && fOwnCol.fb, fOppA && fOppA.fb, fOppB && fOppB.fb])}；logs=${JSON.stringify(logs)}`,
+        !!owner && !!ownCol && !!oppColA && !!oppColB
+        && fbHas(fOwner, 'noTargetOpp', 'turn') && fbHas(fOwnCol, 'noTargetOpp', 'turn')
+        && fbHas(fOppA, 'noTargetOpp', 'turn') && fbHas(fOppB, 'noTargetOpp', 'turn'),
+        'abilityForbidSpec(CH-4231,3)=noTargetOpp/turn；若白名单缺失，本段会退回「请手动处理能力效果」而一张 fb 都没有');
+
+      chk('GJ-02', '「同列」= 跨座位 4 格：对方座位的 2:I / 2:L 也拿到 fb，且日志写「能力自动结算」',
+        '对方座位两格（2:I、2:L）的 fb 含 {f:noTargetOpp,d:turn}；日志含「能力自动结算」「同列 4 名角色」与能力原文',
+        `2:I.fb=${JSON.stringify(fOppA && fOppA.fb)}；2:L.fb=${JSON.stringify(fOppB && fOppB.fb)}；logs=${JSON.stringify(logs)}`,
+        fbHas(fOppA, 'noTargetOpp', 'turn') && fbHas(fOppB, 'noTargetOpp', 'turn')
+        && logs.some(m => m.includes('能力自动结算'))
+        && logs.some(m => m.includes('同列 4 名角色'))
+        && logs.some(m => m.includes('能力原文：このキャラと同列のキャラ全ては')),
+        '只按同座位 2 格算（battleSameCol / 同座 2 格）时 2:I·2:L 拿不到 fb → 本断言翻红');
+
+      chk('GJ-03', '范围不放大：不同列的角色（1:H、2:G）没有 fb 键',
+        '1:H（中列 AF）与 2:G（右列 AF，其同列为 2:J/2:G/1:I/1:L）实例上都没有 fb 键',
+        `1:H=${JSON.stringify(fOwnOther && fOwnOther.fb)}（hasFb=${fOwnOther ? ('fb' in fOwnOther) : 'missing'}）；`
+        + `2:G=${JSON.stringify(fOppOther && fOppOther.fb)}（hasFb=${fOppOther ? ('fb' in fOppOther) : 'missing'}）`,
+        NO_FB(fOwnOther) && NO_FB(fOppOther),
+        '目标枚举严格 = sameColSlots(4 格) ∩（角色层 ∩ 正面）；多给一格就红');
+
+      // GJ-07（可选）１ターンに１回まで使用可能：同回合二次宣言被拒
+      const revBefore = st.rev;
+      const again = await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: owner, n: 3 } }]);
+      const wAgain = warnsGJ(again);
+      const fOwnerAgain = findGJ(again, '1', owner);
+      chk('GJ-07', '１ターンに１回：同一回合第二次宣言「イカサマ」被拒（既有 abilityTurnLimit 不变）',
+        '第二次 declare 被拒（warn 含「本回合已经用过」）、rev 不变、持有者 fb 仍在',
+        `warns=${JSON.stringify(wAgain)}；rev ${revBefore}→${again.rev}；fb=${JSON.stringify(fOwnerAgain && fOwnerAgain.fb)}`,
+        wAgain.some(m => m.includes('本回合已经用过')) && again.rev === revBefore
+        && fbHas(fOwnerAgain, 'noTargetOpp', 'turn'),
+        'abilityTurnLimit(「１ターンに１回まで使用可能」)=1，本轮未改动这条链路');
+
+      // GJ-04 turnPass 后 fb 消失（clearTurnGrFb），下一回合不残留
+      const stPass = await op(c.room, c.t1, '', [{ op: 'turnPass' }]);
+      const afterPass = [findGJ(stPass, '1', owner), findGJ(stPass, '1', ownCol),
+        findGJ(stPass, '2', oppColA), findGJ(stPass, '2', oppColB)];
+      const stBack = await op(c.room, c.t2, '', [{ op: 'turnPass' }]);
+      const nextTurn = [findGJ(stBack, '1', owner), findGJ(stBack, '1', ownCol),
+        findGJ(stBack, '2', oppColA), findGJ(stBack, '2', oppColB)];
+      chk('GJ-04', 'turnPass 后同列 4 张的 fb 全部消失（clearTurnGrFb），下一回合不残留',
+        'P1 turnPass 后 4 张实例都没有 fb 键；P2 再 turnPass 回到 P1 回合后仍无 fb 键',
+        `turnPass 后 hasFb=${JSON.stringify(afterPass.map(f => (f ? ('fb' in f) : 'missing')))}；`
+        + `下一回合 hasFb=${JSON.stringify(nextTurn.map(f => (f ? ('fb' in f) : 'missing')))}`,
+        afterPass.every(NO_FB) && nextTurn.every(NO_FB),
+        "d='turn' 的 fb 由 turnPass 里的 clearTurnGrFb 清；若写成 dur='perm'，本断言翻红");
+    }
+
+    // GJ-05 白名单守门：n=1 サイドステップ 与非白名单卡的能力仍走原三档，绝不发 fb
+    {
+      const c = await mkGJ('gj-05');
+      const owner = await placeGJ(c, '1', 'CH-4231', 'G');     // n=1 = サイドステップ（declarable, 空文本）
+      const actor = await placeGJ(c, '1', 'CH-1729', 'H');     // n=1 = 「相手キャラ１体…」→ 原三档②（selection）
+      const oppI = await placeGJ(c, '2', 'CH-0062', 'I');      // 与 P1 的 G 同列
+      const oppG = await placeGJ(c, '2', 'CH-0067', 'G');
+
+      await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: owner, n: 1 } }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const stA = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const logsA = logTailGJ(stA, 5);
+      const fA = [findGJ(stA, '1', owner), findGJ(stA, '1', actor),
+        findGJ(stA, '2', oppI), findGJ(stA, '2', oppG)];
+
+      await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: actor, n: 1 } }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const stB = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const cands = ((stB.selection || {}).candidates || []).map(x => x.i);
+      const fB = [findGJ(stB, '1', owner), findGJ(stB, '1', actor),
+        findGJ(stB, '2', oppI), findGJ(stB, '2', oppG)];
+
+      chk('GJ-05', '白名单守门：CH-4231 的 n=1（サイドステップ）不当 forbid 自动结算；非白名单卡（CH-1729 n=1）仍走原三档',
+        '① n=1 结算只有「请手动处理能力效果」、日志无「能力自动结算」、四张实例无 fb 键；'
+        + '② CH-1729 n=1 仍产出 selection（候选含 P2 两张角色）且不写 fb',
+        `A.logs=${JSON.stringify(logsA)}；A.hasFb=${JSON.stringify(fA.map(f => (f ? ('fb' in f) : 'missing')))}；`
+        + `B.cands=${JSON.stringify(cands)}（oppI=${oppI},oppG=${oppG}）；B.hasFb=${JSON.stringify(fB.map(f => (f ? ('fb' in f) : 'missing')))}`,
+        !!owner && !!actor && !!oppI && !!oppG
+        && logsA.some(m => m.includes('请手动处理能力效果'))
+        && !logsA.some(m => m.includes('能力自动结算'))
+        && fA.every(NO_FB)
+        && cands.includes(oppI) && cands.includes(oppG)
+        && fB.every(NO_FB),
+        'abilityForbidSpec 只认三张卡的 n=3；若按卡号泛化（同卡任意 n 都自动结算）或正则匹配，本断言翻红');
+    }
+
+    // GJ-06 回归：forbidEffect op 路径（改调 forbidApply 之后）文案与行为一字不变
+    {
+      const c = await mkGJ('gj-06');
+      const id = await placeGJ(c, '1', 'CH-4630', 'G');
+      await op(c.room, c.t1, '', [{ op: 'pay', ids: [id] }]);         // r = 1（已行动）
+      const stF = await op(c.room, c.t1, '', [
+        { op: 'forbidEffect', seat: '1', ids: [id], flag: 'noWakeup', dur: 'turn' },
+      ]);
+      const fF = findGJ(stF, '1', id);
+      const logsF = logTailGJ(stF, 4);
+      const stWk = await op(c.room, c.t1, '', [{ op: 'wakeup', ids: [id] }]);
+      const fWk = findGJ(stWk, '1', id);
+      const logsWk = logTailGJ(stWk, 4);
+      chk('GJ-06', '回归：forbidEffect op 路径（改为调 forbidApply 之后）行为与文案一字不变',
+        'forbidEffect noWakeup/turn 写入 fb，日志含「禁止标记（ウェイクアップ不回未行动，至回合结束）」；随后 wakeup 被跳过（r 保持 1，日志含「跳过唤醒」）',
+        `fb=${JSON.stringify(fF && fF.fb)}；logs=${JSON.stringify(logsF)}；wakeup.r=${fWk && fWk.r}；wakeLogs=${JSON.stringify(logsWk)}`,
+        !!id && fbHas(fF, 'noWakeup', 'turn')
+        && logsF.some(m => m.includes('禁止标记（ウェイクアップ不回未行动，至回合结束）'))
+        && logsF.some(m => m.includes('P1 卡 ' + id))
+        && !!fWk && Number(fWk.r) === 1
+        && logsWk.some(m => m.includes('跳过唤醒')),
+        '把逐卡写 fb 的循环抽成 forbidApply() 时，判据/日志/拒绝文案都不许变（GB/GC/GI/GA 段同源）');
+    }
+  }
+
   /* ---------- 汇总 ---------- */
   console.log('\n══════════ 汇总 ══════════');
   const pass = R.filter(x => x.ok).length, fail = R.filter(x => !x.ok);

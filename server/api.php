@@ -1210,6 +1210,35 @@ function fieldNeighbors(string $seat, string $slot): array {
 }
 
 /**
+ * 同列 4 格（含自己那一格）——规则 640-658：「縦方向に並んだ４つの相手と自分のフィールドを列と呼称します」
+ * 「列の指定は相手の場のフィールドも含みます」「ＡＤＧＪ，ＢＥＨＫ，ＣＦＩＬ はそれぞれ同列」。
+ * ⚠️ 这不是 battleSameCol()（那是「攻击者 AF ↔ 自己 DF」的战斗列配对，只有 2 格），也不是同座位 2 格：
+ *    卡文的「列」跨座位，一共 4 格。
+ * 与 fieldNeighbors() 和 web/engine/geom.js 的 sameCol() 同源：固定 me='1' 的物理坐标，
+ * x = (seat==='1') ? col : (2-col)；y=0..3 依次是「相手DF → 相手AF → 自分AF → 自分DF」，
+ * 再反查回 (座位, 格位)（= geom.js 的 fromRR，rr 升序）。
+ * 例：座位 1 的 G 格 → [2:L, 2:I, 1:G, 1:J]。未知 seat/slot → []（不猜）。
+ * @return array<int,array{seat:string,slot:string}>
+ */
+function sameColSlots(string $seat, string $slot): array {
+    static $pos = ['G' => [0, 0], 'H' => [1, 0], 'I' => [2, 0], 'J' => [0, 1], 'K' => [1, 1], 'L' => [2, 1]];
+    if (!isset($pos[$slot]) || !in_array($seat, ['1', '2'], true)) return [];
+    [$col] = $pos[$slot];
+    $x = ($seat === '1') ? $col : (2 - $col);
+    $out = [];
+    for ($y = 0; $y <= 3; $y++) {
+        $mine  = ($y >= 2);                        // y>=2 = 座位1 半场
+        $tSeat = $mine ? '1' : '2';
+        $tRow  = $mine ? ($y - 2) : (1 - $y);      // 对方要翻回它自己的 row
+        $tCol  = $mine ? $x : (2 - $x);            // 对方要翻回它自己的 col
+        foreach ($pos as $s => [$c, $r2]) {
+            if ($c === $tCol && $r2 === $tRow) { $out[] = ['seat' => $tSeat, 'slot' => $s]; break; }
+        }
+    }
+    return $out;
+}
+
+/**
  * 群体 continuous 的目标选择器：把 cont 条目的 to（数组）求值成 [[座位, 实例id], ...]。
  * 严格白名单——未知 side/geo/where 字段一律返回 null（整条不产出 = 不猜）。
  * 只数「场上正面角色实例 + 卡属性/orig 等静态字段」，不读 battleStat 派生值（防自引用/不动点）。
@@ -3270,6 +3299,39 @@ function grantForbidPrecheck(array $r, string $seat, array $op): array
     return ['seat' => $targetSeat, 'ids' => $ids, 'flag' => $op['flag'], 'dur' => $dur];
 }
 
+/* 禁止标记「逐卡写 fb」的唯一落地点（S2b-4 抽出）。
+   两个调用方共用同一段判据，绝不许各写一份（写两份必然有一份漂移）：
+     · case 'forbidEffect'（玩家手动下标记的 op 路径）
+     · case 'resolve' 的宣言型能力自动结算（CH-4231 系「イカサマ」）
+   判据（由原 case 'forbidEffect' 原样搬来）：同 flag 去重 / dur==='perm' 可把已有 turn 升级
+   （反向不降级）/ 结果为空则 unset 键（保持 state 干净）。
+   $ids 必须是**已去重**的整数数组（去重是调用方的事，这里不猜）；$ts 是目标座位。
+   返回命中的卡数（= 实际写入或已存在的卡数；找不到卡就是 0）。 */
+function forbidApply(array &$r, string $ts, array $ids, string $flag, string $dur): int
+{
+    $want = array_fill_keys($ids, true);
+    $hit = 0;
+    foreach (($r['zones'][$ts]['field'] ?? []) as $k => $c) {
+        $ci = (int)($c['i'] ?? 0);
+        if (!isset($want[$ci])) continue;
+        $hit++;
+        $list = (isset($r['zones'][$ts]['field'][$k]['fb']) && is_array($r['zones'][$ts]['field'][$k]['fb']))
+            ? $r['zones'][$ts]['field'][$k]['fb'] : [];
+        $foundIdx = null;
+        foreach ($list as $idx => $ex) {
+            if (is_array($ex) && sstr($ex['f'] ?? '') === $flag) { $foundIdx = $idx; break; }
+        }
+        if ($foundIdx === null) {
+            $list[] = ['f' => $flag, 'd' => $dur];
+        } elseif ($dur === 'perm' && sstr($list[$foundIdx]['d'] ?? '') === 'turn') {
+            $list[$foundIdx]['d'] = 'perm';
+        }
+        if ($list) $r['zones'][$ts]['field'][$k]['fb'] = $list;
+        else unset($r['zones'][$ts]['field'][$k]['fb']);
+    }
+    return $hit;
+}
+
 function hasAggressive(array $card): bool
 {
     $granted = false;
@@ -3965,6 +4027,65 @@ function abilityTargetSelection(array $r, string $seat, array $item, array $ab, 
         'ctx' => ['ability' => array_merge($ab, ['seq' => (int)($item['seq'] ?? 0)]), 'ast' => $ast],
         'expiresRev' => (int)($r['rev'] ?? 0) + 1,
     ];
+}
+
+/* ── S2b-4：宣言型能力的「禁止标记自动结算」白名单 ──────────────────────────
+   唯一真源：只有这三张卡的第 3 条能力。**不许泛化到其他卡号、不许写正则**——
+   自动结算的每一步都必须是「一眼定死」的，认不出的宁可维持原文提示（AGENTS §0）。
+   イカサマ（CH-4231 / CH-4231A / CH-4231C 印刷同一条）：
+     このキャラと同列のキャラ全ては、ターン終了時まで相手のイベント・特殊能力の対象に指定できない。
+     （１ターンに１回まで使用可能）
+   → targets = 同列 4 格（跨座位，见 sameColSlots）里**正面**的角色（含持有者自己），
+     flag = noTargetOpp（相手のイベント・特殊能力の対象に指定できない），dur = turn（ターン終了時まで）。
+   n 的含义：lycee_card_abilities() 的序号（0=アグレッシブ/1=サイドステップ/2=ペナルティ/3=イカサマ）。 */
+function abilityForbidSpec(string $cid, int $n): ?array
+{
+    static $map = [
+        'CH-4231'  => [3 => ['flag' => 'noTargetOpp', 'dur' => 'turn']],
+        'CH-4231A' => [3 => ['flag' => 'noTargetOpp', 'dur' => 'turn']],
+        'CH-4231C' => [3 => ['flag' => 'noTargetOpp', 'dur' => 'turn']],
+    ];
+    return $map[$cid][$n] ?? null;
+}
+
+/**
+ * 白名单能力的**目标枚举**（S2b-4）。$srcCard = 该能力的持有角色实例（调用方从
+ * $r['zones'][$seat]['field'] 用 $ab['i'] 找到后传进来）。
+ * 取它的 slot → sameColSlots() 拿同列 4 格 → 每格找「角色层 + 正面」的卡。
+ *   · 盖伏卡不产出（与 contSelectTargets 同纪律：往盖伏卡写 fb 会变成对手看不见的标记）
+ *   · 含自己（原文「このキャラと同列のキャラ全て」）
+ *   · 按 seat:i 去重；找不到源卡 / slot 非法 → []（不猜）
+ * @return array<int,array{seat:string,i:int}>
+ */
+function abilityForbidTargets(array $r, string $seat, array $srcCard, array $spec): array
+{
+    // spec 只做防御性校验：未知 flag / dur 一律不产出，绝不往卡上写非法标记
+    if (!in_array(sstr($spec['flag'] ?? ''), ['noBattle', 'noTargetOpp', 'noWakeup', 'noMove'], true)) return [];
+    if (!in_array(sstr($spec['dur'] ?? ''), ['turn', 'perm'], true)) return [];
+    $slot = sstr($srcCard['slot'] ?? '');
+    if ($slot === '') return [];
+
+    $seen = [];
+    $out = [];
+    foreach (sameColSlots($seat, $slot) as $p) {
+        $s = sstr($p['seat'] ?? '');
+        $sl = sstr($p['slot'] ?? '');
+        foreach (($r['zones'][$s]['field'] ?? []) as $c) {
+            if (!is_array($c)) continue;
+            if (sstr($c['slot'] ?? '') !== $sl) continue;
+            $lay = sstr($c['layer'] ?? '');
+            if ($lay === '') $lay = cardLayer(sstr($c['c'] ?? ''));
+            if ($lay !== 'char') continue;                 // 「キャラ」只给角色
+            if (empty($c['f'])) continue;                  // 盖伏卡不产出
+            $i = (int)($c['i'] ?? 0);
+            if ($i <= 0) continue;
+            $k = $s . ':' . $i;
+            if (isset($seen[$k])) continue;
+            $seen[$k] = true;
+            $out[] = ['seat' => $s, 'i' => $i];
+        }
+    }
+    return $out;
 }
 
 // 「１ゲームに N 回まで使用可能」→ N；没有该措辞返回 0（= 不限次）。
@@ -6110,24 +6231,8 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 }
                 $ts = $gf['seat']; $ids = $gf['ids'];
                 $flag = $gf['flag']; $dur = $gf['dur'];
-                $want = array_fill_keys($ids, true);
-                foreach ($r['zones'][$ts]['field'] as $k => $c) {
-                    $ci = (int)($c['i'] ?? 0);
-                    if (!isset($want[$ci])) continue;
-                    $list = (isset($r['zones'][$ts]['field'][$k]['fb']) && is_array($r['zones'][$ts]['field'][$k]['fb']))
-                        ? $r['zones'][$ts]['field'][$k]['fb'] : [];
-                    $foundIdx = null;
-                    foreach ($list as $idx => $ex) {
-                        if (is_array($ex) && sstr($ex['f'] ?? '') === $flag) { $foundIdx = $idx; break; }
-                    }
-                    if ($foundIdx === null) {
-                        $list[] = ['f' => $flag, 'd' => $dur];
-                    } elseif ($dur === 'perm' && sstr($list[$foundIdx]['d'] ?? '') === 'turn') {
-                        $list[$foundIdx]['d'] = 'perm';
-                    }
-                    if ($list) $r['zones'][$ts]['field'][$k]['fb'] = $list;
-                    else unset($r['zones'][$ts]['field'][$k]['fb']);
-                }
+                // 逐卡写 fb 的那段循环已抽成 forbidApply()（S2b-4 起与宣言型能力自动结算共用）
+                forbidApply($r, $ts, $ids, $flag, $dur);
                 $flagTxt = [
                     'noBattle' => '不能指定为战斗参加角色',
                     'noTargetOpp' => '不能成为对方事件/特殊能力的目标',
@@ -6970,11 +7075,33 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     $at = sstr($ab['text'] ?? '');
                     $ast = ($at !== '') ? lycee_ast_parse_text($at) : ['type' => 'unknown', 'raw' => ''];
                     $zeroSteps = abilityZeroChoiceAst($ast);      // null = 需选目标/有代价/没解析完
+                    // S2b-4：宣言型能力的「禁止标记自动结算」白名单（目前只有 CH-4231 系 n=3「イカサマ」）。
+                    // 命中时走这条，下面三档（① 零选择 / ② 选目标 / ③ 原文提示）整段进 else 一字不动。
+                    $fSpec = abilityForbidSpec(sstr($ab['cid'] ?? ''), (int)($ab['n'] ?? 0));
                     $sel = null;
-                    if ($zeroSteps === null && $at !== '' && ($r['selection'] ?? null) === null) {
+                    if ($fSpec === null && $zeroSteps === null && $at !== '' && ($r['selection'] ?? null) === null) {
                         $sel = abilityTargetSelection($r, $ownSeat, $item, $ab, $at, $ast);
                     }
-                    if ($zeroSteps !== null) {
+                    if ($fSpec !== null) {
+                        // 源卡 = 能力持有角色；找不到就什么都不做（不猜「大概在这格」）
+                        $srcCard = null;
+                        foreach (($r['zones'][$ownSeat]['field'] ?? []) as $fc)
+                            if ((int)($fc['i'] ?? 0) === (int)($ab['i'] ?? 0)) { $srcCard = $fc; break; }
+                        $fTargets = ($srcCard !== null)
+                            ? abilityForbidTargets($r, $ownSeat, $srcCard, $fSpec) : [];
+                        if (!$fTargets) {
+                            // 同列没有任何正面角色 / 源卡不在场上 → 不执行，只把原文照抄给玩家
+                            if ($at !== '') addLog($r, $ownSeat, '能力原文：' . $at, 'activation');
+                        } else {
+                            // 目标跨座位 → 必须按 seat 分开调（forbidApply 一次只写一个座位）
+                            foreach ($fTargets as $t) {
+                                forbidApply($r, sstr($t['seat']), [(int)$t['i']], $fSpec['flag'], $fSpec['dur']);
+                            }
+                            addLog($r, $ownSeat, '能力自动结算「' . $an . '」：同列 ' . count($fTargets)
+                                . ' 名角色获得「不能成为对方事件/特殊能力的目标」（至回合结束）', 'activation');
+                            addLog($r, $ownSeat, '能力原文：' . $at, 'activation');
+                        }
+                    } elseif ($zeroSteps !== null) {
                         // ① 零选择能力：用现场解析的 ast 覆盖 chainAbilityItem 写死的 unknown，
                         //    真正交给 applyEffect 执行（ast 只在本请求内生效，不改链上快照）。
                         $execItem = $item;
