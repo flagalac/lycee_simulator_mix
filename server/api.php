@@ -4029,31 +4029,61 @@ function abilityTargetSelection(array $r, string $seat, array $item, array $ab, 
     ];
 }
 
-/* ── S2b-4：宣言型能力的「禁止标记自动结算」白名单 ──────────────────────────
-   唯一真源：只有这三张卡的第 3 条能力。**不许泛化到其他卡号、不许写正则**——
-   自动结算的每一步都必须是「一眼定死」的，认不出的宁可维持原文提示（AGENTS §0）。
-   イカサマ（CH-4231 / CH-4231A / CH-4231C 印刷同一条）：
-     このキャラと同列のキャラ全ては、ターン終了時まで相手のイベント・特殊能力の対象に指定できない。
-     （１ターンに１回まで使用可能）
-   → targets = 同列 4 格（跨座位，见 sameColSlots）里**正面**的角色（含持有者自己），
-     flag = noTargetOpp（相手のイベント・特殊能力の対象に指定できない），dur = turn（ターン終了時まで）。
-   n 的含义：lycee_card_abilities() 的序号（0=アグレッシブ/1=サイドステップ/2=ペナルティ/3=イカサマ）。 */
+/* ── S2b-4 / S2b-5：宣言型能力的「禁止标记自动结算」白名单 ──────────────────
+   唯一真源：只有下面这两组（イカサマ 3 张 n=3 / 精密射撃 2 张 n=0）。
+   **不许泛化到其他卡号、不许写正则** —— 自动结算的每一步都必须是「一眼定死」的，
+   认不出的宁可维持原文提示（AGENTS §0）。
+   ① イカサマ（CH-4231 / CH-4231A / CH-4231C 印刷同一条，n=3）：
+        このキャラと同列のキャラ全ては、ターン終了時まで相手のイベント・特殊能力の対象に指定できない。
+        （１ターンに１回まで使用可能）
+      → who = selfCol：targets = 同列 4 格（跨座位，见 sameColSlots）里**正面**的角色（含持有者自己），
+        flag = noTargetOpp（相手のイベント・特殊能力の対象に指定できない），dur = turn（ターン終了時まで）。
+   ② 精密射撃（CH-1071 / CH-1071A 印刷同一条，n=0）：
+        相手ターン中に使用する。
+        相手キャラ全てはターン終了時までバトル参加キャラに指定できない。（１ゲームに１回まで使用可能）
+      → who = oppAll：对手全场角色 noBattle / 至回合结束 / 仅对方回合可用（timing=oppTurn）/ 每局 1 次
+        （每局 1 次由既有 abilityGameLimit 判，不在这里重复实现）。
+   字段含义：flag = 禁止标记（fb.f）/ dur = 持续时间（fb.d）/ who = 目标范围 /
+             timing = 使用时机限制（缺省 = 无限制）。
+   n 的含义：lycee_card_abilities() 的该卡能力序号（逐卡不同：イカサマ=3、精密射撃=0）。 */
 function abilityForbidSpec(string $cid, int $n): ?array
 {
     static $map = [
-        'CH-4231'  => [3 => ['flag' => 'noTargetOpp', 'dur' => 'turn']],
-        'CH-4231A' => [3 => ['flag' => 'noTargetOpp', 'dur' => 'turn']],
-        'CH-4231C' => [3 => ['flag' => 'noTargetOpp', 'dur' => 'turn']],
+        'CH-4231'  => [3 => ['flag' => 'noTargetOpp', 'dur' => 'turn', 'who' => 'selfCol']],
+        'CH-4231A' => [3 => ['flag' => 'noTargetOpp', 'dur' => 'turn', 'who' => 'selfCol']],
+        'CH-4231C' => [3 => ['flag' => 'noTargetOpp', 'dur' => 'turn', 'who' => 'selfCol']],
+        'CH-1071'  => [0 => ['flag' => 'noBattle', 'dur' => 'turn', 'who' => 'oppAll', 'timing' => 'oppTurn']],
+        'CH-1071A' => [0 => ['flag' => 'noBattle', 'dur' => 'turn', 'who' => 'oppAll', 'timing' => 'oppTurn']],
     ];
     return $map[$cid][$n] ?? null;
 }
 
 /**
- * 白名单能力的**目标枚举**（S2b-4）。$srcCard = 该能力的持有角色实例（调用方从
+ * 使用时机白名单（S2b-5）：「相手ターン中に使用する」= 只能在**对方的回合**宣言。
+ * 判据只认 abilityForbidSpec 里的 'timing' 字段 —— 不扫描卡文、不做泛化：
+ * 白名单外的能力（含其他卡上同样写着「相手ターン中に使用する」但未收录的）一律返回 true，
+ * 行为一字不变（少拦不误拦，同 abilityTurnLimit / abilityGameLimit 的口径）。
+ * ⚠️ 唯一调用点在 chainAbilityEntry 的 ⑧（declare 与 respond 两条路共用同一份判据）。
+ */
+function abilityOppTurnOnly(array $r, string $seat, string $cid, int $n): bool
+{
+    $sp = abilityForbidSpec($cid, $n);
+    if (!is_array($sp) || sstr($sp['timing'] ?? '') !== 'oppTurn') return true;
+    // 当前回合玩家（turn.tp）= 自己 ⇒ 现在不是「对方的回合」
+    return sstr($r['turn']['tp'] ?? '') !== $seat;
+}
+
+/**
+ * 白名单能力的**目标枚举**（S2b-4 / S2b-5）。$srcCard = 该能力的持有角色实例（调用方从
  * $r['zones'][$seat]['field'] 用 $ab['i'] 找到后传进来）。
- * 取它的 slot → sameColSlots() 拿同列 4 格 → 每格找「角色层 + 正面」的卡。
+ * 目标范围由 spec['who'] 决定（缺省 selfCol = T-044 原行为，一字不动）：
+ *   · selfCol：取源卡 slot → sameColSlots() 拿同列 4 格 → 每格找「角色层 + 正面」的卡。
+ *       含自己（原文「このキャラと同列のキャラ全て」）、跨座位。
+ *   · oppAll ：对手座位 field 上**全部**「角色层 + 正面」的卡（不含自己座位）。
+ *       精密射撃「相手キャラ全ては…バトル参加キャラに指定できない」。
+ *   · 未知 who → []（不猜，绝不把范围随手放大到全场）
+ * 两条支路共同的纪律：
  *   · 盖伏卡不产出（与 contSelectTargets 同纪律：往盖伏卡写 fb 会变成对手看不见的标记）
- *   · 含自己（原文「このキャラと同列のキャラ全て」）
  *   · 按 seat:i 去重；找不到源卡 / slot 非法 → []（不猜）
  * @return array<int,array{seat:string,i:int}>
  */
@@ -4062,6 +4092,30 @@ function abilityForbidTargets(array $r, string $seat, array $srcCard, array $spe
     // spec 只做防御性校验：未知 flag / dur 一律不产出，绝不往卡上写非法标记
     if (!in_array(sstr($spec['flag'] ?? ''), ['noBattle', 'noTargetOpp', 'noWakeup', 'noMove'], true)) return [];
     if (!in_array(sstr($spec['dur'] ?? ''), ['turn', 'perm'], true)) return [];
+    $who = sstr($spec['who'] ?? 'selfCol');
+
+    // ── 对手全场（S2b-5）：不做 slot 判定（与源卡在哪一格无关）──
+    if ($who === 'oppAll') {
+        $opp = chainSeat($seat);
+        $seen = [];
+        $out = [];
+        foreach (($r['zones'][$opp]['field'] ?? []) as $c) {
+            if (!is_array($c)) continue;
+            $lay = sstr($c['layer'] ?? '');
+            if ($lay === '') $lay = cardLayer(sstr($c['c'] ?? ''));
+            if ($lay !== 'char') continue;                 // 「キャラ」只给角色
+            if (empty($c['f'])) continue;                  // 盖伏卡不产出
+            $i = (int)($c['i'] ?? 0);
+            if ($i <= 0) continue;
+            $k = $opp . ':' . $i;
+            if (isset($seen[$k])) continue;
+            $seen[$k] = true;
+            $out[] = ['seat' => $opp, 'i' => $i];
+        }
+        return $out;
+    }
+    if ($who !== 'selfCol') return [];
+
     $slot = sstr($srcCard['slot'] ?? '');
     if ($slot === '') return [];
 
@@ -4282,6 +4336,12 @@ function chainAbilityEntry(array $r, string $seat, int $i, int $n): array {
         if ($gUsed >= $gLimit)
             return ['ok' => false, 'msg' => '这条能力本局已经用过 ' . $gUsed . ' 次（上限 ' . $gLimit . ' 次）'];
     }
+
+    // ⑧ 使用时机（S2b-5）：「相手ターン中に使用する」= 只能在**对方的回合**使用。
+    //    判据来自 abilityForbidSpec 白名单的 timing 字段（唯一真源），**不扫描卡文、不泛化**：
+    //    白名单外的能力一律放行，行为一字不变。declare 与 respond 两条路共用这一处判据。
+    if (!abilityOppTurnOnly($r, $seat, $cid, $n))
+        return ['ok' => false, 'msg' => '这条能力只能在对方的回合使用'];
 
     return ['ok' => true, 'i' => $i, 'n' => $n, 'cid' => $cid,
             // cost 一并回传：原子支付（tapIds）要判「这条能力是否要求 [T]」，
@@ -7075,7 +7135,8 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     $at = sstr($ab['text'] ?? '');
                     $ast = ($at !== '') ? lycee_ast_parse_text($at) : ['type' => 'unknown', 'raw' => ''];
                     $zeroSteps = abilityZeroChoiceAst($ast);      // null = 需选目标/有代价/没解析完
-                    // S2b-4：宣言型能力的「禁止标记自动结算」白名单（目前只有 CH-4231 系 n=3「イカサマ」）。
+                    // S2b-4 / S2b-5：宣言型能力的「禁止标记自动结算」白名单（CH-4231 系 n=3「イカサマ」
+                    // 同列 noTargetOpp / CH-1071 系 n=0「精密射撃」对手全场 noBattle）。
                     // 命中时走这条，下面三档（① 零选择 / ② 选目标 / ③ 原文提示）整段进 else 一字不动。
                     $fSpec = abilityForbidSpec(sstr($ab['cid'] ?? ''), (int)($ab['n'] ?? 0));
                     $sel = null;
@@ -7090,15 +7151,23 @@ function applyOps(array &$r, string $seat, array $ops): array {
                         $fTargets = ($srcCard !== null)
                             ? abilityForbidTargets($r, $ownSeat, $srcCard, $fSpec) : [];
                         if (!$fTargets) {
-                            // 同列没有任何正面角色 / 源卡不在场上 → 不执行，只把原文照抄给玩家
+                            // 目标范围里没有任何正面角色（selfCol=同列 / oppAll=对手全场）/ 源卡不在场上
+                            // → 不执行，只把原文照抄给玩家
                             if ($at !== '') addLog($r, $ownSeat, '能力原文：' . $at, 'activation');
                         } else {
                             // 目标跨座位 → 必须按 seat 分开调（forbidApply 一次只写一个座位）
                             foreach ($fTargets as $t) {
                                 forbidApply($r, sstr($t['seat']), [(int)$t['i']], $fSpec['flag'], $fSpec['dur']);
                             }
-                            addLog($r, $ownSeat, '能力自动结算「' . $an . '」：同列 ' . count($fTargets)
-                                . ' 名角色获得「不能成为对方事件/特殊能力的目标」（至回合结束）', 'activation');
+                            // 日志按 who 分两文案：selfCol 保持 T-044 原句一字不改（GJ-02 断言依赖它）；
+                            // oppAll 说「对方 N 名角色」（原文「相手キャラ全ては…」）。
+                            if (sstr($fSpec['who'] ?? 'selfCol') === 'oppAll') {
+                                addLog($r, $ownSeat, '能力自动结算「' . $an . '」：对方 ' . count($fTargets)
+                                    . ' 名角色获得「不能指定为战斗参加角色」（至回合结束）', 'activation');
+                            } else {
+                                addLog($r, $ownSeat, '能力自动结算「' . $an . '」：同列 ' . count($fTargets)
+                                    . ' 名角色获得「不能成为对方事件/特殊能力的目标」（至回合结束）', 'activation');
+                            }
                             addLog($r, $ownSeat, '能力原文：' . $at, 'activation');
                         }
                     } elseif ($zeroSteps !== null) {

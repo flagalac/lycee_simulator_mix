@@ -9066,6 +9066,204 @@ echo json_encode([
     }
   }
 
+  /* ---------- GK. S2b-5 精密射撃（CH-1071／CH-1071A）：相手ターン中に使用する 时机制限 + 对方全场 noBattle ----------
+     卡文：「相手ターン中に使用する。／相手キャラ全てはターン終了時までバトル参加キャラに指定できない。
+            （１ゲームに１回まで使用可能）」／代償 [宙][宙]（abilities n=0 · cost=["Sky","Sky"]）
+     三层实现（都在 server/api.php）：
+       ① abilityForbidSpec 白名单加两行 → who='oppAll' + timing='oppTurn'（原有 3 行补 who='selfCol'）
+       ② chainAbilityEntry ⑧：timing==='oppTurn' 且 turn.tp === 自己 → 拒绝「只能在对方的回合使用」
+       ③ abilityForbidTargets 支持 who：'oppAll' = 对手座位 field 上全部正面角色（不含自己座位）
+     ⚠️「１ゲームに１回」已由既有 abilityGameLimit 覆盖，本轮不碰（GK-03 守门它没被改坏）。
+     ⚠️ 时机守门**只认白名单的 timing 字段**，不扫描卡文：卡池里 190+ 张写着
+        「相手ターン中に使用する」的能力一个都不许被牵连 → GK-06 用 CH-1299 n=1（卡文同样以
+        「相手ターン中に使用する。」开头，但不在白名单）在自己回合宣言必须照常成立。 */
+  section('GK · S2b-5 精密射撃（CH-1071／CH-1071A）：相手ターン中に使用する 时机制限 + 对方全场 noBattle');
+  {
+    const DECK_GK = ['CH-1071', 'CH-3045', 'CH-3045', 'CH-1071A', 'CH-4630', 'CH-0009',
+      'CH-0062', 'CH-0067', 'CH-4231', 'CH-1299', 'CH-2041', 'CH-1729'];
+    const mkGK = async (name) => {
+      const rm = await mkRoom(name, '');
+      const j2 = await srvPost('join', { player: 'P2gk', room: rm.room, pass: '' });
+      const t1 = rm.token, t2 = j2.json.token;
+      await op(rm.room, t1, '', [{ op: 'init', open: 0, cards: DECK_GK, noshuffle: 1 }, { op: 'draw', n: 12 }]);
+      await op(rm.room, t2, '', [{ op: 'init', open: 0, cards: DECK_GK, noshuffle: 1 }, { op: 'draw', n: 12 }]);
+      await op(rm.room, t1, '', [{ op: 'janken', choice: 1 }]);
+      await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]); // P1 胜 = TP
+      const s = await state(rm.room, t1, '', 0);
+      if (s.turn && s.turn.phase === 'start') await op(rm.room, t1, '', [{ op: 'phaseNext' }]);
+      return { room: rm.room, t1, t2 };
+    };
+    const tokGK = (c, seat) => (seat === '1' ? c.t1 : c.t2);
+    const placeGK = async (c, seat, cid, slot) => {
+      const s = await state(c.room, tokGK(c, seat), '', 0);
+      const h = (s.zones[seat].hand || []).find(x => x.c === cid);
+      if (!h) return null;
+      await op(c.room, tokGK(c, seat), '', [{ op: 'move', ids: [h.i], zone: 'field', slot }]);
+      return h.i;
+    };
+    const findGK = (st, seat, id) => ((st.zones[seat] || {}).field || []).find(x => x.i === id) || null;
+    const warnsGK = (res) => ((res && res.secret && res.secret.warn) || []).map(x => x.msg || '');
+    const logTailGK = (st, n) => ((st && st.log) || []).slice(-(n || 10)).map(l => l.m);
+    const fbHas = (f, flag, dur) => !!(f && Array.isArray(f.fb)
+      && f.fb.some(x => x && x.f === flag && x.d === dur));
+    const NO_FB = (f) => !!f && !('fb' in f);
+    const chainCount = (st) => ((st && st.chain && Array.isArray(st.chain.items)) ? st.chain.items.length : 0);
+
+    // ── GK-01 / GK-07 / GK-02 / GK-04 / GK-03 同一房间：自己回合被拒 → 交棒 → 代偿不足被拒
+    //    → 正当代偿宣言+自动结算 → turnPass 清 fb → 再交棒 → １ゲームに１回被拒 ──
+    {
+      const c = await mkGK('gk-01');
+      const owner = await placeGK(c, '1', 'CH-1071', 'G');   // 精密射撃 持有者（P1）
+      const ownJ = await placeGK(c, '1', 'CH-4630', 'J');    // P1 自己的另一名角色（不该拿到 fb）
+      const oppI = await placeGK(c, '2', 'CH-0062', 'I');    // P2 角色
+      const oppL = await placeGK(c, '2', 'CH-0009', 'L');    // P2 角色
+
+      // GK-01 时机制限：turn.tp === '1'（P1 自己回合）→ 拒绝，且不产生 chain、rev 不动
+      const st0 = await state(c.room, c.t1, '', 0);
+      const tp0 = (st0.turn || {}).tp;
+      const d1 = await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: owner, n: 0 } }]);
+      const w1 = warnsGK(d1);
+      chk('GK-01', '时机制限：「相手ターン中に使用する」的能力在自己回合被拒（chainAbilityEntry ⑧）',
+        'P1 回合（turn.tp==="1"）declare ability{i:CH-1071 实例, n:0} 被拒，warn 含「只能在对方的回合使用」、'
+        + 'chain 为空（不产生条目）、rev 不变',
+        `tp=${tp0}；warns=${JSON.stringify(w1)}；chain=${chainCount(d1)}；rev ${st0.rev}→${d1.rev}`,
+        tp0 === '1' && !!owner
+        && w1.some(m => m.includes('只能在对方的回合使用'))
+        && chainCount(d1) === 0 && d1.rev === st0.rev,
+        '去掉 chainAbilityEntry ⑧ 之后这条 declare 会照常开链（时机制限缺失即翻红）');
+
+      // 交棒到 P2 回合（turn.tp === '2'）
+      const stT2 = await op(c.room, c.t1, '', [{ op: 'turnPass' }]);
+      const tp1 = (stT2.turn || {}).tp;
+      const hand1 = (stT2.zones['1'] || {}).hand || [];
+      const sky = hand1.filter(x => x.c === 'CH-3045').map(x => x.i);   // 带 Sky 的代偿卡（EX=1）
+
+      // GK-07 代偿仍走 EX 口径：1 张 EX=1 的 Sky 卡只给 1 点，付不齐 [宙][宙] → 被拒
+      const d7 = await op(c.room, c.t1, '', [
+        { op: 'declare', ability: { i: owner, n: 0 }, costIds: [sky[0]] },
+      ]);
+      const w7 = warnsGK(d7);
+      chk('GK-07', '代偿 [宙][宙] 走 EX 口径：1 张 EX=1 的 Sky 卡只算 1 点，付不齐 → 被拒（既有 chainCostIdsError）',
+        'P2 回合（合法时机）用 1 张 CH-3045（Sky/EX=1）付 [Sky][Sky] → warn 含「支付的属性不足」、chain 为空、'
+        + '且费用卡没被扣（仍在自己手牌）',
+        `tp=${tp1}；warns=${JSON.stringify(w7)}；chain=${chainCount(d7)}；`
+        + `hand=${((d7.zones || {})['1'] || {}).hand ? (((d7.zones || {})['1'] || {}).hand || []).length : '?'}`,
+        tp1 === '2' && sky.length >= 2
+        && w7.some(m => m.includes('支付的属性不足'))
+        && chainCount(d7) === 0
+        && (((d7.zones || {})['1'] || {}).hand || []).some(x => x.i === sky[0]),
+        '属性代偿的点数口径未改动（chainCostIdsError / costMatchError 原样）；拒付时绝不能顺手扣掉费用卡');
+
+      // GK-02 对方回合可宣言 + 自动结算：付 2 张 Sky 手牌 → pass×2 → resolve
+      const d2 = await op(c.room, c.t1, '', [
+        { op: 'declare', ability: { i: owner, n: 0 }, costIds: sky.slice(0, 2) },
+      ]);
+      const w2 = warnsGK(d2);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const st = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const fOwner = findGK(st, '1', owner), fOwnJ = findGK(st, '1', ownJ);
+      const fOppI = findGK(st, '2', oppI), fOppL = findGK(st, '2', oppL);
+      const logs = logTailGK(st, 8);
+      const handAfter = ((st.zones || {})['1'] || {}).hand || [];
+      const paidGone = handAfter.every(x => x.i !== sky[0] && x.i !== sky[1]);
+      const paidTrash = (((st.zones || {})['1'] || {}).trash || [])
+        .filter(x => x.i === sky[0] || x.i === sky[1]).length;
+      chk('GK-02', '对方回合宣言 + 自动结算：P2 场上全部正面角色获 fb{noBattle,turn}；P1 自己角色没有 fb；日志含「能力自动结算」「精密射撃」',
+        'P2 回合 declare CH-1071 n=0（costIds=2 张 Sky 手牌）无 warn → pass×2 → resolve 后：'
+        + 'P2 的 2:I / 2:L 都带 fb 含 {f:noBattle,d:turn}；P1 的 1:G / 1:J 没有 fb 键；'
+        + '日志含「能力自动结算」「精密射撃」「对方 2 名角色获得」；费用卡 2 张已进墓地',
+        `warns=${JSON.stringify(w2)}；2:I.fb=${JSON.stringify(fOppI && fOppI.fb)}；2:L.fb=${JSON.stringify(fOppL && fOppL.fb)}；`
+        + `1:G.hasFb=${fOwner ? ('fb' in fOwner) : 'missing'}；1:J.hasFb=${fOwnJ ? ('fb' in fOwnJ) : 'missing'}；`
+        + `paidGone=${paidGone}；paidTrash=${paidTrash}；logs=${JSON.stringify(logs)}`,
+        !!owner && !!oppI && !!oppL && w2.length === 0
+        && fbHas(fOppI, 'noBattle', 'turn') && fbHas(fOppL, 'noBattle', 'turn')
+        && NO_FB(fOwner) && NO_FB(fOwnJ)
+        && logs.some(m => m.includes('能力自动结算'))
+        && logs.some(m => m.includes('精密射撃'))
+        && logs.some(m => m.includes('对方 2 名角色获得'))
+        && paidGone && paidTrash === 2,
+        'who=oppAll 未实现时（只认 selfCol）此处一格 fb 都不会有；若把范围写成 selfCol 的 sameColSlots，'
+        + '拿到的会是 1:G/1:J/2:I/2:L 四格（P1 自己两张也带 fb）→ 本断言翻红');
+
+      // GK-04 turnPass 后 P2 角色的 fb 全部消失（clearTurnGrFb）
+      const stP = await op(c.room, c.t2, '', [{ op: 'turnPass' }]);   // TP=P2 交棒 → tp='1'
+      const after = [findGK(stP, '2', oppI), findGK(stP, '2', oppL)];
+      chk('GK-04', 'turnPass 后 P2 角色（2:I / 2:L）的 fb 全部消失（clearTurnGrFb），下一回合不残留',
+        'P2 交棒后 turn.tp 回到 "1"，2:I 与 2:L 实例上都没有 fb 键',
+        `tp=${(stP.turn || {}).tp}；hasFb=${JSON.stringify(after.map(f => (f ? ('fb' in f) : 'missing')))}`,
+        (stP.turn || {}).tp === '1' && after.every(NO_FB),
+        "dur='turn' 的 fb 由 turnPass 里的 clearTurnGrFb 清；写成 dur='perm' 就翻红");
+
+      // GK-03 １ゲームに１回：再交棒到 P2 回合，同一实例的 n=0 二次宣言被拒（既有 abilityGameLimit）
+      await op(c.room, c.t1, '', [{ op: 'turnPass' }]);               // tp='1' → '2'
+      const stR = await state(c.room, c.t1, '', 0);
+      const d3 = await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: owner, n: 0 } }]);
+      const w3 = warnsGK(d3);
+      chk('GK-03', '１ゲームに１回：再次回到 P2 回合后，同一实例的「精密射撃」二次宣言被拒（既有 abilityGameLimit 不变）',
+        'turn.tp 回到 "2" 后 declare 同一实例 n=0 → warn 含「本局已经用过」、chain 为空、rev 不变',
+        `tp=${(stR.turn || {}).tp}；warns=${JSON.stringify(w3)}；chain=${chainCount(d3)}；rev ${stR.rev}→${d3.rev}`,
+        (stR.turn || {}).tp === '2'
+        && w3.some(m => m.includes('本局已经用过'))
+        && chainCount(d3) === 0 && d3.rev === stR.rev,
+        '时机合法（对方回合）却被局数上限挡住 —— 判据仍在 ⑦ abilityGameLimit，本轮未改动它');
+    }
+
+    // GK-05 回归：CH-4231 n=3「イカサマ」仍按 who=selfCol（同列跨座 4 格）走，范围不因 who 分叉而变
+    {
+      const c = await mkGK('gk-05');
+      const owner = await placeGK(c, '1', 'CH-4231', 'G');   // 同列 = {2:L, 2:I, 1:G, 1:J}
+      const ownJ = await placeGK(c, '1', 'CH-4630', 'J');    // 同列·自己座位
+      const oppI = await placeGK(c, '2', 'CH-0062', 'I');    // 同列·对方座位
+      const oppOther = await placeGK(c, '2', 'CH-0067', 'G'); // 不同列（其同列为 2:J/2:G/1:I/1:L）
+
+      await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: owner, n: 3 } }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const st = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const fOwner = findGK(st, '1', owner), fOwnJ = findGK(st, '1', ownJ);
+      const fOppI = findGK(st, '2', oppI), fOppOther = findGK(st, '2', oppOther);
+      const logs = logTailGK(st, 6);
+      chk('GK-05', '回归：CH-4231 n=3「イカサマ」仍按 who=selfCol（同列跨座 4 格）走，不同列一格都不给',
+        '同列的 1:G / 1:J / 2:I 三张带 fb{noTargetOpp,turn}；不同列的 2:G 没有 fb 键；日志含「同列 3 名角色」',
+        `1:G.fb=${JSON.stringify(fOwner && fOwner.fb)}；1:J.fb=${JSON.stringify(fOwnJ && fOwnJ.fb)}；`
+        + `2:I.fb=${JSON.stringify(fOppI && fOppI.fb)}；2:G.hasFb=${fOppOther ? ('fb' in fOppOther) : 'missing'}；`
+        + `logs=${JSON.stringify(logs)}`,
+        !!owner && !!ownJ && !!oppI && !!oppOther
+        && fbHas(fOwner, 'noTargetOpp', 'turn') && fbHas(fOwnJ, 'noTargetOpp', 'turn')
+        && fbHas(fOppI, 'noTargetOpp', 'turn') && NO_FB(fOppOther)
+        && logs.some(m => m.includes('同列 3 名角色')),
+        '给 abilityForbidTargets 加 who 分支时把 selfCol 那半改坏即翻红（GJ 段守着同一件事）');
+    }
+
+    // GK-06 不泛化：卡文同样以「相手ターン中に使用する。」开头、但不在白名单的能力，自己回合照常宣言
+    {
+      const c = await mkGK('gk-06');
+      const actor = await placeGK(c, '1', 'CH-1299', 'G');   // n=1「天才科学者」cost=[]，不在白名单
+      const st0 = await state(c.room, c.t1, '', 0);
+      const d6 = await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: actor, n: 1 } }]);
+      const w6 = warnsGK(d6);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const st6 = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const logs6 = logTailGK(st6, 6);
+      const fbAny = ['1', '2'].reduce((acc, s) => acc.concat(((st6.zones[s] || {}).field || [])
+        .filter(x => 'fb' in x).map(x => s + ':' + x.slot)), []);
+      chk('GK-06', '不泛化：时机制限只认白名单的 timing 字段，卡文里同样写着「相手ターン中に使用する。」的其他能力在自己回合照常宣言',
+        'P1 回合（turn.tp==="1"）declare CH-1299 n=1（非白名单）→ 无 warn、链上有 1 条；'
+        + 'resolve 后双方场上没有任何 fb 键、日志无「名角色获得」（不走 forbid 自动结算那条路）',
+        `tp=${(st0.turn || {}).tp}；warns=${JSON.stringify(w6)}；chain=${chainCount(d6)}；`
+        + `fbAny=${JSON.stringify(fbAny)}；logs=${JSON.stringify(logs6)}`,
+        (st0.turn || {}).tp === '1' && !!actor
+        && !w6.some(m => m.includes('对方的回合'))
+        && chainCount(d6) === 1
+        && fbAny.length === 0
+        && !logs6.some(m => m.includes('名角色获得')),
+        '若按卡文扫描「相手ターン中に使用する」泛化（或把 timing 判据写成「所有带该措辞的能力」），'
+        + '这条 declare 会被拒 → 翻红；改成按卡号泛化自动结算也会让 fbAny 非空 → 翻红');
+    }
+  }
+
   /* ---------- 汇总 ---------- */
   console.log('\n══════════ 汇总 ══════════');
   const pass = R.filter(x => x.ok).length, fail = R.filter(x => !x.ok);

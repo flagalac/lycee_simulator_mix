@@ -485,7 +485,13 @@ v4.0 起默认开启自动结算（`AGENTS.md §0`），但前端仍保留大量
   `forbidApply()` 从 `case 'forbidEffect'` 抽出的唯一写入口，op 与能力两侧共用（op 文案逐字不变）；resolve 分支在现有三档前插入 elseif 支路。
   e2e 新增 `GJ-01~GJ-07`（同列 4 格含跨座 / 不放大范围 / 1ターン1回 / turnPass 清理 / 白名单守门 / forbidEffect 回归），基线 393→**400**。
   ⚠️ 已知残留：`noTargetOpp` 只在「能力选目标」两处守（事件无目标选择通道）· 桶⑤ 其余卡（相手ターン中/选列/１体/跨回合）需时机制/selection 等，未做。
-  **下一步 S2b-5**：`CH-1071`/`CH-1071A`「精密射撃」（相手キャラ全て noBattle；需补「相手ターン中に使用する」时机制限）或 `CH-0321` 选列（selection slot）——均需先补前提，另立调研/契约。
+  **S2b-5「精密射撃」已落地（T-045，2026-12-27）**：`abilityForbidSpec` 扩 `CH-1071`/`CH-1071A` n=0 → `noBattle` + `dur=turn` +
+  `who='oppAll'` + `timing='oppTurn'`；新增 `abilityOppTurnOnly()` 并在 `chainAbilityEntry()` 加 **⑧ 时机制限**（只在白名单且 `timing='oppTurn'`
+  时判 `turn.tp !== $seat`，白名单外一律放行，不扫卡文）；`abilityForbidTargets()` 支持 `who='selfCol'`（原逻辑）/`oppAll`（对手全场正面角色，
+  `chainSeat()` 翻座位），未知 who → `[]`；日志按 who 分句（selfCol 原句不动）。e2e 新增 `GK-01~GK-07`（时机守门 / 对方回合可宣言并自动结算 /
+  1ゲーム1回 / turnPass 清 / selfCol 回归 / 不泛化 / 代償不足被拒），基线 400→**407**。
+  **下一步 S2b-6**：`CH-0321` 选列（需 `selection.kind='slot'`，docs/45 §4.5 明写不在 S1）或 `CH-0673` 隣接味方（且原文无「相手の」→ 语义未定）·
+  `CH-0067` 男性キャラ全て（`sex` 已有但 `contSelectTargets` 无 sex 过滤）· 授予句 `IT-0054` 一族（能力授予执行器）。
 
 **已同步项**：`AGENTS.md §3`（js 25 · e2e 357 · ui_flow 176 · op 53）· `docs/03` op 全集 50→53 ·
 `docs/32 §3.1 ②` 标注被 1-A 推翻 · `docs/46 §7`（本节）· `docs/README.md` 索引 ·
