@@ -3088,17 +3088,17 @@ function hasForbid(array $card, string $flag): bool
     return in_array($flag, staticForbidOf(sstr($card['c'] ?? '')), true);
 }
 
-/* 道具宿主派生禁止标记（T-041 S2b-2）：白名单仅 3 张已逐张核对「守门句无条件、主语就是宿主角色」的道具。
+/* 道具宿主派生禁止标记（T-041 S2b-2 / T-042 S2b-3）：白名单 6 张已逐张核对「守门句无条件、主语就是宿主角色」的道具。
    白名单以外的道具一律不派生（宁可不拦，也不猜）。
    读取路径 —— 每次现查「装备在该角色上的道具」，**绝不落盘、绝不写实例 fb**：
    道具是动态装备/卸下/离场的，一旦写进 fb，卸下装备时就得记得删，删漏了就是永不消失的幽灵标记。
    查装备走既有 slotItems()（field + 横置区两个区、layer==='item' 且 host===角色实例 id），不另写一套扫描。
 
-   ⚠️ 只收「守门句」本身无条件的三张；带条件或带「授予句」的一律不做，等授予/条件执行器（S2b-3）：
-     · IT-0104 マグダラの聖骸布 —— 需「男性」装備条件（sex 全库缺失）
-     · IT-0054 / IT-0054B 木登り、IT-0166 被害者 —— 含「次の特殊能力を得る」授予句
-     · 所有 AR-* エリア —— 作用范围不是「自身」，属下一批
+   ⚠️ 只收「守门句」本身无条件的；带条件或带「授予句」的一律不做，等授予/条件执行器：
+     · IT-0104 マグダラの聖骸布 —— 守门句 noWakeup 本身无条件，但装備条件「男性キャラ」**服务端从不校验**
+       （全系统 IT 通病）→ 本轮不收录，留待装備条件执行器
      · 所有 CH-* —— 已在 staticForbidOf() 白名单或带条件（T-040 已分桶）
+     · 所有 AR-* エリア —— 作用范围不是「自身」，走 areaForbidTags()（T-042 S2b-3，同座位·同格）
    ❌ 绝不做「运行时正则匹配卡文」；❌ 绝不写实例 fb 字段。 */
 function itemForbidTags(array $r, string $seat, int $charI): array
 {
@@ -3107,6 +3107,12 @@ function itemForbidTags(array $r, string $seat, int $charI): array
         'IT-0036' => ['noWakeup'],      // 封印：このキャラはウェイクアップで未行動状態に戻らない
         'IT-0231' => ['noBattle'],      // 植物状態：このキャラはバトル参加キャラに指定できない
                                         // ⚠️ 第二句「このキャラが移動したとき、このキャラを破棄する」不执行
+        'IT-0054'  => ['noWakeup'],     // 木登り：このキャラはウェイクアップで未行動状態に戻らない
+                                        // ⚠️ 授予句「次の特殊能力を得る。木登り…」不执行
+        'IT-0054B' => ['noWakeup'],     // 木登り（另一绘）：同上，授予句不执行
+        'IT-0166'  => ['noWakeup'],     // 被害者：このキャラはウェイクアップで未行動状態に戻らない
+                                        // ⚠️ 授予句「次の特殊能力を得る。被害者…」不执行；
+                                        //    「このアイテムは味方キャラに装備する」装備条件服务端从不校验
     ];
     if ($charI <= 0) return [];
     $out = [];
@@ -3118,12 +3124,36 @@ function itemForbidTags(array $r, string $seat, int $charI): array
     return $out;
 }
 
-/* 角色最终禁止标记判定（只读）：实例 fb OR 静态白名单 OR 装备在该角色上的道具。
-   4 个读口（攻击/防御/noTargetOpp 两处/唤醒两处）统一走这里，不要各自拼一份判据。 */
+/* エリア（AR）同格派生禁止标记（T-042 S2b-3）：白名单仅 2 张已核对「守门句无条件」的エリア。
+   范围 = 规则 NOTES「エリアと同じフィールドに配置されているキャラ」= 同座位·同 slot（与 cont to='slot' 同源：
+   recomputeContinuous 里就是 battleCharAt($r, $seat, $src['slot']) —— 座位 = エリア持有者，格位 = slot）。
+   读时派生、**绝不落盘、绝不写 fb**。
+   ⚠️ 白名单只有这两张；AR-0012 已在 continuous 白名单，不碰；其余 AR-* 带条件或含未实现句，一律不派生。 */
+function areaForbidTags(array $r, string $seat, string $slot): array
+{
+    static $map = [
+        'AR-0011' => ['noBattle'],                // 安眠；⚠️ サポート宣言不可 / 自ターン開始時诱発 不执行
+        'AR-0061' => ['noWakeup', 'noBattle'],    // 氷結；⚠️ 「イベント・特殊能力の対象に指定できない」(双方) / [T]支払不可 不执行
+    ];
+    if ($slot === '') return [];
+    $area = null;
+    foreach (($r['zones'][$seat]['field'] ?? []) as $c) {
+        if (!is_array($c)) continue;
+        $lay = sstr($c['layer'] ?? '');
+        if ($lay === '') $lay = cardLayer(sstr($c['c'] ?? ''));
+        if ($lay === 'area' && sstr($c['slot'] ?? '') === $slot) { $area = $c; break; }
+    }
+    if ($area === null) return [];
+    return $map[sstr($area['c'] ?? '')] ?? [];
+}
+
+/* 角色最终禁止标记判定（只读）：实例 fb OR 静态白名单 OR 装备在该角色上的道具 OR 同座位·同格エリア。
+   6 个读口（攻击/防御/noTargetOpp 两处/唤醒两处）统一走这里，不要各自拼一份判据。 */
 function charHasForbid(array $r, string $seat, array $card, string $flag): bool
 {
     if (hasForbid($card, $flag)) return true;
-    return in_array($flag, itemForbidTags($r, $seat, (int)($card['i'] ?? 0)), true);
+    if (in_array($flag, itemForbidTags($r, $seat, (int)($card['i'] ?? 0)), true)) return true;
+    return in_array($flag, areaForbidTags($r, $seat, sstr($card['slot'] ?? '')), true);
 }
 
 /* 回合结束清理双方场上 d==='turn' 的 gr / fb 项（空则 unset 键，保持 state 干净）。

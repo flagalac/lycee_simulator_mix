@@ -8701,6 +8701,199 @@ echo json_encode([
     }
   }
 
+  /* ---------- GA. S2b-3 エリア同格派生守门（T-042，AR 2 张 + IT 3 张，读时派生不落盘） ----------
+     エリア的作用范围（规则 NOTES）：「このキャラ」等の文言はエリアと**同じフィールド**に
+     配置されているキャラクターを指す —— 即**同座位·同格位**，与服务端 cont 的 to='slot'
+     （recomputeContinuous 里 battleCharAt($r, $seat, $src['slot'])）同源。
+     ⚠️ エリア怎么落场：move op 对 area 只查「该格是否已有エリア」（fieldPlacement），
+     允许与角色同格 —— 所以 `move + slot` 直接把エリア摆到角色那一格即可（同 GC-05 口径）。
+     ⚠️ 所有断言都钉「角色/エリア实例上**没有** fb 键」：本轮是读时现算（areaForbidTags），
+     谁把派生结果写成 fb，这些断言立刻翻红；同理「エリア离场后立刻恢复」那条也会翻红。
+     ⚠️ 未执行句（已在 api.php 注释登记，这里不验）：AR-0011 サポート宣言不可 / 自ターン開始時诱発；
+     AR-0061「イベント・特殊能力の対象に指定できない」（**无「相手の」→ 双方**，绝不映射 noTargetOpp）/
+     [T]支払不可；IT-0054/IT-0054B/IT-0166 的「次の特殊能力を得る」授予句；IT-0166 装備条件。 */
+  section('GA · S2b-3 エリア同格派生守门（AR-0011 / AR-0061）+ 剩余 IT 守门句（IT-0054 / IT-0054B / IT-0166）');
+  {
+    const DECK_GA = ['CH-4630', 'CH-0062', 'CH-0009', 'CH-0067', 'CH-1729', 'CH-2041',
+      'AR-0011', 'AR-0061', 'IT-0054', 'IT-0054B', 'IT-0166', 'IT-0231'];
+    const mkGA = async (name) => {
+      const rm = await mkRoom(name, '');
+      const j2 = await srvPost('join', { player: 'P2ga', room: rm.room, pass: '' });
+      const t1 = rm.token, t2 = j2.json.token;
+      await op(rm.room, t1, '', [{ op: 'init', open: 0, cards: DECK_GA, noshuffle: 1 }, { op: 'draw', n: 12 }]);
+      await op(rm.room, t2, '', [{ op: 'init', open: 0, cards: DECK_GA, noshuffle: 1 }, { op: 'draw', n: 12 }]);
+      await op(rm.room, t1, '', [{ op: 'janken', choice: 1 }]);
+      await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]); // P1 胜 = TP
+      const s = await state(rm.room, t1, '', 0);
+      if (s.turn && s.turn.phase === 'start') await op(rm.room, t1, '', [{ op: 'phaseNext' }]);
+      return { room: rm.room, t1, t2 };
+    };
+    const tokGA = (c, seat) => (seat === '1' ? c.t1 : c.t2);
+    const placeGA = async (c, seat, cid, slot) => {
+      const s = await state(c.room, tokGA(c, seat), '', 0);
+      const h = (s.zones[seat].hand || []).find(x => x.c === cid);
+      if (!h) return null;
+      await op(c.room, tokGA(c, seat), '', [{ op: 'move', ids: [h.i], zone: 'field', slot }]);
+      return h.i;
+    };
+    const findFG = (st, seat, id) => ((st.zones[seat] || {}).field || []).find(x => x.i === id) || null;
+    const warnsGA = (res) => ((res && res.secret && res.secret.warn) || []).map(x => x.msg);
+    const logTailGA = (st, n) => ((st && st.log) || []).slice(-(n || 8)).map(l => l.m);
+    const NO_BATTLE_MSG = 'バトル参加キャラに指定できない';
+
+    // GA-01 AR-0011（安眠）与角色同格 → 该格角色 attack 被拒 + 不落盘 fb
+    {
+      const c = await mkGA('ga-01');
+      const ch = await placeGA(c, '1', 'CH-4630', 'G');
+      const ar = await placeGA(c, '1', 'AR-0011', 'G');   // 同座位·同格摆エリア
+      const atk = await op(c.room, c.t1, '', [{ op: 'attack', ids: [ch] }]);
+      const w = warnsGA(atk);
+      const fCh = findFG(atk, '1', ch);
+      const fAr = findFG(atk, '1', ar);
+      chk('GA-01', 'AR-0011（安眠）同格派生 noBattle：该格角色 attack 被拒且不落盘 fb',
+        'AR-0011 落在同座位 G 格（layer=area, slot=G）；CH-4630 attack 被拒（含「バトル参加キャラに指定できない」）、无 battle，角色与エリア实例均无 fb 键',
+        `ar=${fAr ? (fAr.layer + '@' + fAr.slot) : 'missing'}；battle=${!!atk.battle}；warns=${JSON.stringify(w)}；fb=${JSON.stringify([fCh && ('fb' in fCh), fAr && ('fb' in fAr)])}`,
+        !!ch && !!ar && !!fCh && !!fAr && fAr.layer === 'area' && fAr.slot === 'G'
+        && !('fb' in fCh) && !('fb' in fAr)
+        && !atk.battle && w.some(m => m.includes(NO_BATTLE_MSG)),
+        'areaForbidTags(AR-0011)=noBattle 经 charHasForbid 在 battleAttackCheck 派生生效');
+    }
+
+    // GA-02 AR-0061（氷結）同格 → wakeup 跳过（r 保持 1）且 attack 被拒（两个 flag 都验）
+    {
+      const c = await mkGA('ga-02');
+      const ch = await placeGA(c, '1', 'CH-4630', 'G');
+      const ar = await placeGA(c, '1', 'AR-0061', 'G');
+      await op(c.room, c.t1, '', [{ op: 'pay', ids: [ch] }]);            // r = 1（已行动）
+      const stWk = await op(c.room, c.t1, '', [{ op: 'wakeup', ids: [ch] }]);
+      const fWk = findFG(stWk, '1', ch);
+      const logsWk = logTailGA(stWk, 4);
+      const atk = await op(c.room, c.t1, '', [{ op: 'attack', ids: [ch] }]);
+      const wAtk = warnsGA(atk);
+      const fAtk = findFG(atk, '1', ch);
+      const fAr = findFG(atk, '1', ar);
+      chk('GA-02', 'AR-0061（氷結）同格派生 noWakeup + noBattle：唤醒跳过且攻击被拒',
+        '① wakeup 后 r 仍为 1 且日志含「跳过唤醒」；② attack 被拒（含「バトル参加キャラに指定できない」）、无 battle；③ 角色与エリア实例均无 fb 键',
+        `wakeup.r=${fWk && fWk.r}，logs=${JSON.stringify(logsWk)}；battle=${!!atk.battle}，warns=${JSON.stringify(wAtk)}；fb=${JSON.stringify([fAtk && ('fb' in fAtk), fAr && ('fb' in fAr)])}`,
+        !!ch && !!ar && !!fWk && Number(fWk.r) === 1
+        && logsWk.some(m => m.includes('跳过唤醒'))
+        && !!fAtk && !!fAr && !('fb' in fAtk) && !('fb' in fAr)
+        && !atk.battle && wAtk.some(m => m.includes(NO_BATTLE_MSG)),
+        'areaForbidTags(AR-0061)=[noWakeup,noBattle]：两个 flag 分别在 wakeup 读口与 attack 读口生效');
+    }
+
+    // GA-03 エリア离场（move → trash）→ 同一角色立刻可唤醒 / 可攻击（证明是读时派生而非落盘）
+    {
+      const c = await mkGA('ga-03');
+      const ch = await placeGA(c, '1', 'CH-4630', 'H');
+      const ar = await placeGA(c, '1', 'AR-0061', 'H');
+      await op(c.room, c.t1, '', [{ op: 'pay', ids: [ch] }]);
+      const st1 = await op(c.room, c.t1, '', [{ op: 'wakeup', ids: [ch] }]);
+      const r1 = (findFG(st1, '1', ch) || {}).r;
+      await op(c.room, c.t1, '', [{ op: 'move', ids: [ar], zone: 'trash' }]);
+      const st2 = await op(c.room, c.t1, '', [{ op: 'wakeup', ids: [ch] }]);
+      const fCh2 = findFG(st2, '1', ch);
+      const atk = await op(c.room, c.t1, '', [{ op: 'attack', ids: [ch] }]);
+      const w = warnsGA(atk);
+      chk('GA-03', 'エリア离场后同一角色立刻可唤醒 / 可攻击 —— 守门是读时派生而非落盘',
+        '① AR-0061 在场时 wakeup 被跳过（r=1）；② 把它 move 到 trash 后同一张 wakeup → r=0；③ 紧接着 attack 成功（battle 建立、无 warn）',
+        `在场时 wakeup.r=${r1}；离场后 wakeup.r=${fCh2 && fCh2.r}；battle=${!!atk.battle}；warns=${JSON.stringify(w)}；fb=${fCh2 ? ('fb' in fCh2) : 'missing'}`,
+        !!ch && !!ar && Number(r1) === 1 && !!fCh2 && Number(fCh2.r) === 0
+        && !('fb' in fCh2) && !!atk.battle && w.length === 0,
+        '派生只读「此刻同格有没有エリア」；若落盘成 fb，离场后标记残留 → 本断言翻红');
+    }
+
+    // GA-04 不跨格：AR 在 G 格、同座位 H 格角色不受影响
+    {
+      const c = await mkGA('ga-04');
+      const ar = await placeGA(c, '1', 'AR-0011', 'G');   // エリア在 G 格（该格无角色）
+      const ch = await placeGA(c, '1', 'CH-4630', 'H');   // 同座位、不同格
+      const atk = await op(c.room, c.t1, '', [{ op: 'attack', ids: [ch] }]);
+      const w = warnsGA(atk);
+      const fAr = findFG(atk, '1', ar);
+      const fCh = findFG(atk, '1', ch);
+      chk('GA-04', '范围不放大：AR-0011 在 G 格时同座位 H 格角色照常可攻击',
+        'AR-0011（slot=G）与 CH-4630（slot=H）同座位不同格 → attack 成功（battle 建立、无 warn），两者均无 fb 键',
+        `ar=${fAr ? (fAr.layer + '@' + fAr.slot) : 'missing'}；ch=${fCh ? ('slot=' + fCh.slot) : 'missing'}；battle=${!!atk.battle}；warns=${JSON.stringify(w)}`,
+        !!ar && !!ch && !!fAr && !!fCh && fAr.slot === 'G' && fCh.slot === 'H'
+        && !('fb' in fAr) && !('fb' in fCh)
+        && !!atk.battle && w.length === 0,
+        "作用范围严格 = 同座位·同 slot（与 cont to='slot' 同源），一个字都不许放大成全场");
+    }
+
+    // GA-05 AR-0061 的「イベント・特殊能力の対象に指定できない」（双方）不得映射到 noTargetOpp
+    {
+      const c = await mkGA('ga-05');
+      const actor = await placeGA(c, '1', 'CH-1729', 'G');   // 能力 n=1：相手キャラ１体…
+      const host = await placeGA(c, '2', 'CH-0062', 'G');    // 与 AR-0061 同格的对方角色
+      const ar = await placeGA(c, '2', 'AR-0061', 'G');
+      await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: actor, n: 1 } }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const stSel = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const cands = ((stSel.selection || {}).candidates || []).map(x => x.i);
+      const fHost = findFG(stSel, '2', host);
+      const fAr = findFG(stSel, '2', ar);
+      chk('GA-05', 'AR-0061 的双方目标句不得映射 noTargetOpp：对方选目标时候选仍含该同格角色',
+        'CH-1729 能力 n=1 的候选中仍含被 AR-0061 罩住的 CH-0062（AR-0061 本身是 area，不进候选），两者均无 fb 键',
+        `cands=${JSON.stringify(cands)}（host=${host},ar=${ar}）；fb=${JSON.stringify([fHost && ('fb' in fHost), fAr && ('fb' in fAr)])}`,
+        !!actor && !!host && !!ar && !!fHost && !!fAr
+        && !('fb' in fHost) && !('fb' in fAr)
+        && cands.includes(host) && !cands.includes(ar),
+        '该句无「相手の」→ 语义为双方，绝不映射 noTargetOpp；areaForbidTags(AR-0061) 只含 noWakeup/noBattle');
+    }
+
+    // GA-06 IT-0054 / IT-0054B / IT-0166 宿主 noWakeup（三张都验）+ 对照：无道具角色照常唤醒
+    {
+      const c = await mkGA('ga-06');
+      const hA = await placeGA(c, '1', 'CH-4630', 'G');
+      const itA = await placeGA(c, '1', 'IT-0054', 'G');
+      const hB = await placeGA(c, '1', 'CH-0062', 'H');
+      const itB = await placeGA(c, '1', 'IT-0054B', 'H');
+      const hC = await placeGA(c, '1', 'CH-0009', 'J');
+      const itC = await placeGA(c, '1', 'IT-0166', 'J');
+      const hD = await placeGA(c, '1', 'CH-0067', 'K');   // 对照：无道具
+      await op(c.room, c.t1, '', [{ op: 'pay', ids: [hA, hB, hC, hD] }]);
+      const stWk = await op(c.room, c.t1, '', [{ op: 'wakeup', ids: [hA, hB, hC, hD] }]);
+      const fA = findFG(stWk, '1', hA), fB = findFG(stWk, '1', hB);
+      const fC = findFG(stWk, '1', hC), fD = findFG(stWk, '1', hD);
+      const fIA = findFG(stWk, '1', itA), fIB = findFG(stWk, '1', itB), fIC = findFG(stWk, '1', itC);
+      const logs = logTailGA(stWk, 8);
+      const nSkip = logs.filter(m => m.includes('跳过唤醒')).length;
+      chk('GA-06', '剩余 IT 守门句：IT-0054 / IT-0054B / IT-0166 的宿主 wakeup 全部被跳过',
+        '① 三个宿主 r 均为 1 且日志含 3 条「跳过唤醒」；② 对照卡 CH-0067（无道具）r=0 正常唤醒；③ 三个宿主与三张道具实例均无 fb 键',
+        `r=[${fA && fA.r},${fB && fB.r},${fC && fC.r}] 对照 r=${fD && fD.r}；跳过唤醒条数=${nSkip}；fb=${JSON.stringify([fA && ('fb' in fA), fB && ('fb' in fB), fC && ('fb' in fC), fIA && ('fb' in fIA), fIB && ('fb' in fIB), fIC && ('fb' in fIC)])}`,
+        !!hA && !!hB && !!hC && !!itA && !!itB && !!itC && !!hD
+        && !!fA && !!fB && !!fC && !!fD && !!fIA && !!fIB && !!fIC
+        && Number(fA.r) === 1 && Number(fB.r) === 1 && Number(fC.r) === 1
+        && Number(fD.r) === 0 && nSkip === 3
+        && !('fb' in fA) && !('fb' in fB) && !('fb' in fC)
+        && !('fb' in fIA) && !('fb' in fIB) && !('fb' in fIC),
+        'itemForbidTags() 三张新表项（IT-0054 / IT-0054B / IT-0166）= noWakeup；授予句不执行');
+    }
+
+    // GA-07 回归：静态白名单（GC 的 CH-2041）与道具派生（GI 的 IT-0231）路径一字不变
+    {
+      const c = await mkGA('ga-07');
+      const nb = await placeGA(c, '1', 'CH-2041', 'G');      // 静态 noBattle（GC）
+      const host = await placeGA(c, '1', 'CH-0062', 'H');    // 道具宿主（GI）
+      const it31 = await placeGA(c, '1', 'IT-0231', 'H');
+      const atk1 = await op(c.room, c.t1, '', [{ op: 'attack', ids: [nb] }]);
+      const w1 = warnsGA(atk1);
+      const atk2 = await op(c.room, c.t1, '', [{ op: 'attack', ids: [host] }]);
+      const w2 = warnsGA(atk2);
+      const fNb = findFG(atk2, '1', nb), fHost = findFG(atk2, '1', host), fIt = findFG(atk2, '1', it31);
+      chk('GA-07', '回归：GC 静态 noBattle（CH-2041）与 GI 道具派生（IT-0231）路径不变',
+        '两张 attack 均被拒（各含「バトル参加キャラに指定できない」）、无 battle，三张实例均无 fb 键',
+        `w1=${JSON.stringify(w1)}；w2=${JSON.stringify(w2)}；battle=${JSON.stringify([!!atk1.battle, !!atk2.battle])}；fb=${JSON.stringify([fNb && ('fb' in fNb), fHost && ('fb' in fHost), fIt && ('fb' in fIt)])}`,
+        !!nb && !!host && !!it31 && !!fNb && !!fHost && !!fIt
+        && !('fb' in fNb) && !('fb' in fHost) && !('fb' in fIt)
+        && !atk1.battle && w1.some(m => m.includes(NO_BATTLE_MSG))
+        && !atk2.battle && w2.some(m => m.includes(NO_BATTLE_MSG)),
+        'charHasForbid 改成三级 OR 后，前两级（实例 fb/静态白名单、道具派生）行为一字未改');
+    }
+  }
+
   /* ---------- 汇总 ---------- */
   console.log('\n══════════ 汇总 ══════════');
   const pass = R.filter(x => x.ok).length, fail = R.filter(x => !x.ok);
