@@ -461,7 +461,14 @@ v4.0 起默认开启自动结算（`AGENTS.md §0`），但前端仍保留大量
   `turnPass` 的 turn_end 之后 `clearTurnGrFb()`、离场清键、4 个读口（`hasAggressive` / `battleAttackCheck`·
   `battleDefendCheck` / `abilityTargetSelection`·`selectionPrecheck` / `wakeup`·`wakeupAll`）。
   `noMove` 只存不读。e2e 新增 `GB-01~GB-10`（基线 362→**372**）；`docs/03` op 全集 53→55。
-  **下一步 S2b**：首批 5~10 张真实卡接入（`CH-1372`/`CH-0623`/`CH-1071A`/`CH-2041`/`CH-3045`/`IT-0166`…）。
+  **S2b-1 常时守门白名单已落地（T-040，2026-12-27）**：`staticForbidOf($cid)` 写死表仅 5 张「已逐张核对为无条件·自身·常时」的卡
+  （`CH-2041`/`CH-4920`/`CH-4920B`/`CH-1201` → `noBattle`；`CH-3045` → `noTargetOpp`），
+  `hasForbid()` 合并「实例 `fb` + 静态表」，**静态守门不落盘**（state 里不得多出 `fb` 键）；
+  e2e 新增 `GC-01~GC-06`（静态拦截生效 / 不污染 `fb` / 与 `forbidEffect` 共存 / 5 张对照卡不被静态化 / 普通卡回归），基线 372→**378**。
+  筛查报告 `.collab/tasks/T-040-screen.md`（按原因 5 桶 + 建议下一批）。
+  未静态化（有意留在表外）：`CH-0260`（需装備「プリンセスカード」）· `CH-5225`（局面失能）· `CH-3235`（复合/多句）·
+  道具 IT（宿主作用，`IT-0076` 等）· エリア AR（`AR-0061`）。
+  **下一步 S2b-2**：按筛查报告取零选择/无跨回合定时的 IT（`IT-0076`/`IT-0036`/`IT-0104`/`IT-0231`）或主动效果小批（`CH-1071`/`CH-1071A`/`CH-5329`）。
 
 **已同步项**：`AGENTS.md §3`（js 25 · e2e 357 · ui_flow 176 · op 53）· `docs/03` op 全集 50→53 ·
 `docs/32 §3.1 ②` 标注被 1-A 推翻 · `docs/46 §7`（本节）· `docs/README.md` 索引 ·

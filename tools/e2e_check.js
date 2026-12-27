@@ -8297,6 +8297,186 @@ echo json_encode([
     }
   }
 
+  /* ---------- GC. S2b-1 常时守门静态白名单（T-040） ---------- */
+  section('GC · S2b-1 常时守门静态白名单（5 张已核对卡）');
+  {
+    const DECK_GC = ['CH-2041', 'CH-3045', 'CH-4630', 'CH-0062', 'CH-1729', 'CH-0260',
+      'CH-5225', 'CH-3235', 'IT-0076', 'AR-0061', 'CH-0009', 'CH-0067'];
+    const mkGC = async (name) => {
+      const rm = await mkRoom(name, '');
+      const j2 = await srvPost('join', { player: 'P2gc', room: rm.room, pass: '' });
+      const t1 = rm.token, t2 = j2.json.token;
+      await op(rm.room, t1, '', [{ op: 'init', open: 0, cards: DECK_GC, noshuffle: 1 }, { op: 'draw', n: 12 }]);
+      await op(rm.room, t2, '', [{ op: 'init', open: 0, cards: DECK_GC, noshuffle: 1 }, { op: 'draw', n: 12 }]);
+      await op(rm.room, t1, '', [{ op: 'janken', choice: 1 }]);
+      await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]); // P1 胜
+      const s = await state(rm.room, t1, '', 0);
+      if (s.turn && s.turn.phase === 'start') await op(rm.room, t1, '', [{ op: 'phaseNext' }]);
+      return { room: rm.room, t1, t2 };
+    };
+    const tokOf = (c, seat) => (seat === '1' ? c.t1 : c.t2);
+    const placeGC = async (c, seat, cid, slot, extra = {}) => {
+      const s = await state(c.room, tokOf(c, seat), '', 0);
+      const h = (s.zones[seat].hand || []).find(x => x.c === cid);
+      if (!h) return null;
+      await op(c.room, tokOf(c, seat), '', [{ op: 'move', ids: [h.i], zone: 'field', slot, ...extra }]);
+      return h.i;
+    };
+    const findFC = (st, seat, id) => ((st.zones[seat] || {}).field || []).find(x => x.i === id) || null;
+    const warnsOf = (res) => ((res && res.secret && res.secret.warn) || []).map(x => x.msg);
+
+    // GC-01 CH-2041 在场上：attack 被拒且不含 fb 键
+    {
+      const c = await mkGC('gc-01');
+      const id = await placeGC(c, '1', 'CH-2041', 'G');
+      const atk = await op(c.room, c.t1, '', [{ op: 'attack', ids: [id] }]);
+      const w = warnsOf(atk);
+      const fc = findFC(atk, '1', id);
+      chk('GC-01', '静态 noBattle：CH-2041 攻击被拒且 state 不落盘 fb',
+        'attack 被拒（含「バトル参加キャラに指定できない」），无 battle，且实例无 fb 键',
+        `warns=${JSON.stringify(w)}；battle=${!!atk.battle}；hasFb=${fc ? ('fb' in fc) : 'missing'}`,
+        !!id && !!fc && !('fb' in fc) && !atk.battle
+        && w.some(m => m.includes('バトル参加キャラに指定できない')),
+        'staticForbidOf(CH-2041) 派生生效，不污染卡实例 fb');
+    }
+
+    // GC-02 CH-2041 作为防御者：defend 被拒
+    {
+      const c = await mkGC('gc-02');
+      const atkId = await placeGC(c, '1', 'CH-4630', 'G');
+      const defId = await placeGC(c, '2', 'CH-2041', 'J'); // P1 的 G 与 P2 的 J 同列
+      const rAtk = await op(c.room, c.t1, '', [{ op: 'attack', ids: [atkId] }]);
+      const rDef = await op(c.room, c.t2, '', [{ op: 'defend', ids: [defId] }]);
+      const w = warnsOf(rDef);
+      const fc = findFC(rDef, '2', defId);
+      chk('GC-02', '静态 noBattle：CH-2041 防御被拒且 state 不落盘 fb',
+        'P1 正常开战后，P2 同列 DF 未行动 CH-2041 defend 被拒（含「バトル参加キャラに指定できない」）且无 fb 键',
+        `atk=${!!rAtk.battle}；warns=${JSON.stringify(w)}；def=${rDef.battle && rDef.battle.d}；hasFb=${fc ? ('fb' in fc) : 'missing'}`,
+        !!rAtk.battle && !!defId && !!fc && !('fb' in fc)
+        && (!rDef.battle || rDef.battle.d !== defId)
+        && w.some(m => m.includes('バトル参加キャラに指定できない')),
+        '防御侧唯一拦截原因为静态 noBattle');
+    }
+
+    // GC-03 CH-3045 在对方场地：我方能力选目标候选不含它（仍含普通卡）且无 fb 键
+    {
+      const c = await mkGC('gc-03');
+      const actor = await placeGC(c, '1', 'CH-1729', 'G');
+      const prot = await placeGC(c, '2', 'CH-3045', 'G'); // poslimit RRR/wRw，G 可放
+      const open = await placeGC(c, '2', 'CH-0062', 'H');
+      await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: actor, n: 1 } }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const stSel = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const cands = ((stSel.selection || {}).candidates || []).map(x => x.i);
+      const fcProt = findFC(stSel, '2', prot);
+      chk('GC-03', '静态 noTargetOpp：CH-3045 从对方能力选目标候选剔除且无 fb 键',
+        '候选含普通卡 CH-0062、不含 CH-3045，且 CH-3045 实例无 fb 键',
+        `cands=${JSON.stringify(cands)}（prot=${prot},open=${open}）；hasFb=${fcProt ? ('fb' in fcProt) : 'missing'}`,
+        !!prot && !!open && !!fcProt && !('fb' in fcProt)
+        && cands.includes(open) && !cands.includes(prot),
+        'staticForbidOf(CH-3045) 仅在对方座位候选过滤时生效，不写入 fb');
+    }
+
+    // GC-04 静态守门与 forbidEffect 不冲突：noWakeup dur=turn 消失后 noBattle 仍在
+    {
+      const c = await mkGC('gc-04');
+      const id = await placeGC(c, '1', 'CH-2041', 'G');
+      await op(c.room, c.t1, '', [
+        { op: 'pay', ids: [id] },
+        { op: 'forbidEffect', seat: '1', ids: [id], flag: 'noWakeup', dur: 'turn' },
+      ]);
+      const stWk1 = await op(c.room, c.t1, '', [{ op: 'wakeup', ids: [id] }]);
+      const fc1 = findFC(stWk1, '1', id);
+      const atk1 = await op(c.room, c.t1, '', [{ op: 'attack', ids: [id] }]);
+      const wAtk1 = warnsOf(atk1);
+
+      const stPass = await op(c.room, c.t1, '', [{ op: 'turnPass' }]);
+      const fcPass = findFC(stPass, '1', id);
+      // 切回 P1 回合，确保 attack 唯一拒绝原因是静态 noBattle（而不是非自己回合）
+      await op(c.room, c.t2, '', [{ op: 'turnPass' }]);
+      const stP1 = await op(c.room, c.t1, '', [{ op: 'phaseNext' }]);
+      const stWk2 = await op(c.room, c.t1, '', [{ op: 'wakeup', ids: [id] }]);
+      const fcWk2 = findFC(stWk2, '1', id);
+      const atk2 = await op(c.room, c.t1, '', [{ op: 'attack', ids: [id] }]);
+      const wAtk2 = warnsOf(atk2);
+      chk('GC-04', '静态 noBattle 与实例 forbidEffect(noWakeup,turn) 共存且互不干扰',
+        'turnPass 前 noWakeup 跳过唤醒且 noBattle 拒攻；turnPass 后 fb 消失可唤醒，但静态 noBattle 仍拒攻',
+        `before.r=${fc1 && fc1.r},fb=${JSON.stringify(fc1 && fc1.fb)},atk=${JSON.stringify(wAtk1)}；afterPass.hasFb=${fcPass ? ('fb' in fcPass) : 'missing'}；afterWk.r=${fcWk2 && fcWk2.r},atk=${JSON.stringify(wAtk2)}`,
+        fc1 && Number(fc1.r) === 1 && Array.isArray(fc1.fb) && fc1.fb.some(x => x.f === 'noWakeup' && x.d === 'turn')
+        && wAtk1.some(m => m.includes('バトル参加キャラに指定できない'))
+        && fcPass && !('fb' in fcPass)
+        && stP1.turn && stP1.turn.phase === 'main'
+        && fcWk2 && Number(fcWk2.r) === 0
+        && !atk2.battle && wAtk2.some(m => m.includes('バトル参加キャラに指定できない')),
+        'clearTurnGrFb 只清实例 fb，派生静态白名单不受影响');
+    }
+
+    // GC-05 台账对照：其余 5 张不该被静态化的卡不被静态拦截
+    {
+      const c = await mkGC('gc-05');
+      const id0260 = await placeGC(c, '1', 'CH-0260', 'G'); // poslimit RwR/RwR
+      const id5225 = await placeGC(c, '1', 'CH-5225', 'I'); // poslimit RRR/RRR
+      const id3235 = await placeGC(c, '1', 'CH-3235', 'H'); // poslimit wRw/wRw
+      const idOppOk = await placeGC(c, '2', 'CH-0062', 'G');
+      const idIT = await placeGC(c, '2', 'IT-0076', 'G'); // 装备到同格 CH-0062 上，避免无宿主进墓
+      const idAR = await placeGC(c, '2', 'AR-0061', 'H');
+      const idActor = await placeGC(c, '1', 'CH-1729', 'K'); // poslimit RRR/wRw，K 可放
+
+      // CH-0260 / CH-5225 / CH-3235 逐一攻击测试（打完一场直接 pass/resolve 结束或先用 CH-0260 测开战再 cancel）
+      const atk0260 = await op(c.room, c.t1, '', [{ op: 'attack', ids: [id0260] }]);
+      await op(c.room, c.t1, '', [{ op: 'undo' }]);
+      const atk5225 = await op(c.room, c.t1, '', [{ op: 'attack', ids: [id5225] }]);
+      await op(c.room, c.t1, '', [{ op: 'undo' }]);
+      const atk3235 = await op(c.room, c.t1, '', [{ op: 'attack', ids: [id3235] }]);
+      await op(c.room, c.t1, '', [{ op: 'undo' }]);
+
+      // 确认 IT-0076 与 AR-0061 也不带 fb 且不误拦对方角色选目标
+      await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: idActor, n: 1 } }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const stSel = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const cands = ((stSel.selection || {}).candidates || []).map(x => x.i);
+      const allNoFb = [
+        findFC(stSel, '1', id0260),
+        findFC(stSel, '1', id5225),
+        findFC(stSel, '1', id3235),
+        findFC(stSel, '2', idIT),
+        findFC(stSel, '2', idAR),
+      ].every(x => !!x && !('fb' in x));
+      chk('GC-05', '台账对照：条件/复合/IT/AR 5 张卡不被静态化误拦',
+        'CH-0260/CH-5225/CH-3235 均可正常 attack；IT-0076/AR-0061 无 fb 且不误过滤同场角色',
+        `atk=${JSON.stringify([!!atk0260.battle, !!atk5225.battle, !!atk3235.battle])}；oppOkInCands=${cands.includes(idOppOk)}；allNoFb=${allNoFb}`,
+        !!id0260 && !!id5225 && !!id3235 && !!idIT && !!idAR && !!idOppOk
+        && !!atk0260.battle && !!atk5225.battle && !!atk3235.battle
+        && cands.includes(idOppOk) && allNoFb,
+        '严格白名单：未核准为无条件自身常时的 5 张对照卡绝不被 staticForbidOf 拦截');
+    }
+
+    // GC-06 回归：普通卡 CH-4630 无任何静态守门
+    {
+      const c = await mkGC('gc-06');
+      const id = await placeGC(c, '1', 'CH-4630', 'G');
+      const idActor = await placeGC(c, '1', 'CH-1729', 'H');
+      const idOpp = await placeGC(c, '2', 'CH-4630', 'G');
+      const atk = await op(c.room, c.t1, '', [{ op: 'attack', ids: [id] }]);
+      await op(c.room, c.t1, '', [{ op: 'undo' }]);
+      await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: idActor, n: 1 } }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const stSel = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const cands = ((stSel.selection || {}).candidates || []).map(x => x.i);
+      const fc1 = findFC(stSel, '1', id);
+      const fc2 = findFC(stSel, '2', idOpp);
+      chk('GC-06', '回归：普通卡 CH-4630 无任何静态守门',
+        'CH-4630 双方均无 fb 键、可攻击、且可被对方能力选为目标',
+        `atk=${!!atk.battle}；inCands=${cands.includes(idOpp)}；fb=${JSON.stringify([fc1 && fc1.fb, fc2 && fc2.fb])}`,
+        !!fc1 && !('fb' in fc1) && !!fc2 && !('fb' in fc2)
+        && !!atk.battle && warnsOf(atk).length === 0 && cands.includes(idOpp),
+        '未知卡号在 staticForbidOf() 返回 []');
+    }
+  }
+
   /* ---------- 汇总 ---------- */
   console.log('\n══════════ 汇总 ══════════');
   const pass = R.filter(x => x.ok).length, fail = R.filter(x => !x.ok);

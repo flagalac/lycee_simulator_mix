@@ -3064,13 +3064,28 @@ function posLimitSlots(string $cardNo): ?array {
 
    `アグレッシブ` 是常時型效果「このキャラの得ている『登場ターン制限』の情報を失う」
    → 带这个基本能力的角色登场时**不拿**这个标记。 */
-/* 判断卡实例上是否存在指定禁止标记（noBattle / noTargetOpp / noWakeup / noMove）。 */
+/* 常时守门静态白名单（T-040 S2b-1）：仅收录已逐张核对为「无条件、自身、常时」的 5 张卡。
+   派生读取，不写入实例 fb 字段，绝不做运行时卡文正则匹配。 */
+function staticForbidOf(string $cid): array
+{
+    static $map = [
+        'CH-2041'  => ['noBattle'],     // 羽純・フラメル
+        'CH-4920'  => ['noBattle'],     // ミュリアル
+        'CH-4920B' => ['noBattle'],     // ミュリアル
+        'CH-1201'  => ['noBattle'],     // 渡部 風子
+        'CH-3045'  => ['noTargetOpp'],  // 大鳥 獅子吼
+    ];
+    return $map[$cid] ?? [];
+}
+
+/* 判断卡实例上是否存在指定禁止标记（noBattle / noTargetOpp / noWakeup / noMove）。
+   实例字段 fb 命中 OR 静态白名单命中。 */
 function hasForbid(array $card, string $flag): bool
 {
     foreach (($card['fb'] ?? []) as $fb) {
         if (is_array($fb) && sstr($fb['f'] ?? '') === $flag) return true;
     }
-    return false;
+    return in_array($flag, staticForbidOf(sstr($card['c'] ?? '')), true);
 }
 
 /* 回合结束清理双方场上 d==='turn' 的 gr / fb 项（空则 unset 键，保持 state 干净）。
