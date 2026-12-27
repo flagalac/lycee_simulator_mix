@@ -368,6 +368,7 @@ function actualCount(kind, out) {
     ast: /PASS\s*(\d+)\s*\/\s*FAIL\s*(\d+)/,
     storeparity: /通过\s*(\d+)\s*\/\s*总数\s*(\d+)/,
     docsclaims: /通过\s*(\d+)\s*\/\s*总数\s*(\d+)/,
+    docsstruct: /通过\s*(\d+)\s*\/\s*总数\s*(\d+)/,
   };
   const re = pats[kind];
   if (!re) return null;
@@ -497,6 +498,25 @@ async function cmdVerify(opt) {
       console.log('  ✗ 文档声明与卡池实测不符');
       for (const line of out.split('\n')) if (line.startsWith('✗') || line.includes('决策依据失效')) console.log('    ' + line.trim());
       fails.push('docs_claims_check');
+    }
+  }
+
+  /* 文档结构守门：README 覆盖 / 无重复数字前缀 / 编号文件名无下划线（docs/README.md 批次 3）。
+     防的是目录结构再次退化（曾出现两个 41- 与 40_ 下划线）。纯读文件系统，很快。 */
+  console.log('\n═══ 5b. 文档结构守门 (docs_structure_check.js) ═══');
+  const dsc = path.join(ROOT, 'tools', 'docs_structure_check.js');
+  if (!fs.existsSync(dsc)) { console.log('  - 跳过（脚本不存在）'); }
+  else {
+    const r = runNode(dsc, [], 60000);
+    const out = String(r.out || '');
+    const tail = out.trim().split('\n').slice(-1).join('');
+    if (r.code === 0) {
+      console.log('  ✓ 通过\n    ' + tail);
+      checkBaseline('docsstruct', 'docs_structure_check.js', out, fails);
+    } else {
+      console.log('  ✗ docs 结构守门失败');
+      for (const line of out.split('\n')) if (line.startsWith('✗')) console.log('    ' + line.trim());
+      fails.push('docs_structure_check');
     }
   }
 

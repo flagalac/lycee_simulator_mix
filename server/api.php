@@ -3496,7 +3496,7 @@ function movePosDeny(array $r, string $seat, array $op): string {
     }
     return '';
 }
-// 规则模式下的搬运收敛（docs/41 §4.2）：auto 模式下「手牌 → 场上」必须走宣言（declare），
+// 规则模式下的搬运收敛（docs/41b §4）：auto 模式下「手牌 → 场上」必须走宣言（declare），
 // 不许用无校验的 move 把角色/事件直接摆上场 —— 那等于绕开同名、站位、登场回合限制与费用。
 // ⚠️ 只拦 hand→field；其余搬运（场内换位、进墓地/横置区/除外、交付给对手）一律照旧：
 //    那是纯手动桌面必须保留的自由度，全拦会把界面变成死键。

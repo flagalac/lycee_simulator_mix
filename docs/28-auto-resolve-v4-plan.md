@@ -88,7 +88,7 @@
 > **auto 模式**下它也把费用卡直接送墓；**manual 模式**下维持上表原行为（进 decl + `pd=1`）。
 > auto 模式下「要费用却不带 `costIds`」直接拒绝；`resolve` 仍要求所有条目 `paid===true`。
 > `tapIds` 目前用于能力宣言/对应的 `[T]` 代偿（`abilities.php` 的 `cost` 含 `'T'` 时要求恰好 1 个）。
-> 详见 `docs/41-rule-engine-diff-fixes.md`。
+> 详见 `docs/41b-rule-engine-diff-fixes.md`。
 
 | op | body | 前置校验 | 效果 |
 |---|---|---|---|

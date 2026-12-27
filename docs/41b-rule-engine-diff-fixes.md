@@ -1,4 +1,6 @@
-# docs/41 — 规则引擎差异修正（2026-12-10）
+# docs/41b — 规则引擎差异修正（2026-12-10）
+
+> 原文件名 `41-rule-engine-diff-fixes.md`，2026-12-27 改名以解决与 `docs/41`（效果解析覆盖率专项）的重号；正文内容未改。
 
 > 来源：`rule_engine_fix_suggestions.md`（外部审计意见，4 组差异）。
 > 落地范围：`server/api.php`、`web/app.js`、`web/rules.js`、`tools/e2e_check.js`。

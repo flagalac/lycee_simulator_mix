@@ -15,7 +15,7 @@ v3.1 / v3.2 续开发轮已交付并入库：`a7c678a` ~ `2368bc1` 共 9 笔 `[c
   本会话在 workspace-write 沙箱下直跑：`ui_flow 165/165`、`e2e 302/316`、`docs_claims 24/25`，
   失败项全部是 `spawnSync curl/php EPERM` 环境假红（真实失败 0）；同轮全量验收记录见提交 `983961b`（`e2e 316/316`，223.4s）。
 
-**2026-12-10 规则引擎差异修正（`rule_engine_fix_suggestions.md`，`docs/41`）**：
+**2026-12-10 规则引擎差异修正（`rule_engine_fix_suggestions.md`，`docs/41b`）**：
 - 新增房间级 `mode = auto|manual`（老房间/测试脚本缺键 → manual，行为与修正前逐字一致）；
   生产前端建房按顶栏开关传 `auto`，切开关时发 `setMode`。
 - 宣言与支付原子化（规则 0603/1197）：`declare/respond` 接受 `costIds`/`tapIds`，费用卡当场进墓地；
@@ -29,7 +29,7 @@ v3.1 / v3.2 续开发轮已交付并入库：`a7c678a` ~ `2368bc1` 共 9 笔 `[c
 
 **2026-12-11 规则引擎修正 review 补强**：
 - `優先` 字段改名 `battle.prioInfo`/`card.prioInfo`（与宣言优先权 `battle.pri` 只差两字母，防混读）；
-  `docs/41 §2.0~2.2` 补齐规则书里「優先」的七类语义与完整手顺。
+  `docs/41b §2.0~2.2` 补齐规则书里「優先」的七类语义与完整手顺。
 - 同名登场改为**两种模式都判**，且**不再按 `f=false` 跳过**（场上角色没有裏向き，翻面不能绕开 1406）。
 - 新增**房间级卡缓存** `cardData`：第一次需要卡数据的 op 把本局出现的卡整条记录缓存进房间，
   并装填进程级 override；`cardRecord`/效果解析全部命中，不再每个请求读 5.4MB `cards.json`。

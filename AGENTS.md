@@ -100,11 +100,12 @@ node tools/docs_claims_check.js # 26 条（卡池数字 + 契约结构），纯�
                                 #   决策的根据就失效，而文档不会自己变红 —— 所以要锁进代码。已挂进 collab verify
                                 #   另有 12 条**契约结构**检查（docs/28 的 chain.window 取值 / 条目 card+cards 并存 /
                                 #   单张宣言（多张同批已废止）是否还在），专门防「文档字段名与实现漂移」这类会写出死分支的错
+node tools/docs_structure_check.js # 3 条，纯 Node：docs 目录结构守门（DS-01 README 覆盖全部 *.md / DS-02 无重复数字前缀 / DS-03 编号文件名不含下划线）；**已进 collab verify**
 node tools/ast_check.js         # 496 条，纯 Node + php CLI，零服务器（AST v1 定档与守门断言，docs/29；含 AST v2 结构切分/trigger/数量句式 + continuous 桶守门 + 分类器「自我使用限制句」守门；**已进 collab verify**）
 node tools/e2e_autoround_check.js # 13 条，需要 8642 在跑（2026-12-24 回合自动抽牌 + 重置确认：AR-01 自动抽牌+日志 / AR-02 pending 结构 / AR-03 pending 存在时 phaseNext 被拒 / AR-04~AR-06 wakeupAll·Skip·Done / AR-07 规则 997 名单 / AR-08 manual 模式一字不变 / AR-09 座位守门 / AR-10 第 1 回合开局启动 / AR-11 wakeupDone 双 type / AR-12 partial 模式守门 / AR-13 restart 重新触发）
 ```
 
-- 语法基线：`node --check` 全 **25** 个 js
+- 语法基线：`node --check` 全 **26** 个 js
 - 三个脚本全部依赖 `node --check` 全通过的 js
 - 🚨 **测试残留房间会污染房间列表，必须先清理**（2026-12-09 实证，最坑的一条）：
   `server/rooms/` 累积到 **525 个**后，`ui_flow` 的 H 段（建房/加入）会**按列表找错房间** ——
