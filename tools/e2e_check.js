@@ -8419,7 +8419,11 @@ echo json_encode([
       const id5225 = await placeGC(c, '1', 'CH-5225', 'I'); // poslimit RRR/RRR
       const id3235 = await placeGC(c, '1', 'CH-3235', 'H'); // poslimit wRw/wRw
       const idOppOk = await placeGC(c, '2', 'CH-0062', 'G');
-      const idIT = await placeGC(c, '2', 'IT-0076', 'G'); // 装备到同格 CH-0062 上，避免无宿主进墓
+      // ⚠️ T-041（S2b-2）起 IT-0076 的**宿主角色**会被道具派生剔除（见 GI 段），
+      //    所以本条的「不误过滤」对照角色 CH-0062 与 IT-0076 的宿主必须分开放：
+      //    IT-0076 挂到 I 格的 CH-4630 上（同格＝装备），CH-0062 保持无道具。
+      const idITHost = await placeGC(c, '2', 'CH-4630', 'I');
+      const idIT = await placeGC(c, '2', 'IT-0076', 'I'); // 装备到同格宿主上，避免无宿主进墓
       const idAR = await placeGC(c, '2', 'AR-0061', 'H');
       const idActor = await placeGC(c, '1', 'CH-1729', 'K'); // poslimit RRR/wRw，K 可放
 
@@ -8445,12 +8449,13 @@ echo json_encode([
         findFC(stSel, '2', idAR),
       ].every(x => !!x && !('fb' in x));
       chk('GC-05', '台账对照：条件/复合/IT/AR 5 张卡不被静态化误拦',
-        'CH-0260/CH-5225/CH-3235 均可正常 attack；IT-0076/AR-0061 无 fb 且不误过滤同场角色',
+        'CH-0260/CH-5225/CH-3235 均可正常 attack；IT-0076/AR-0061 无 fb，且无道具的对照角色 CH-0062 仍在候选内',
         `atk=${JSON.stringify([!!atk0260.battle, !!atk5225.battle, !!atk3235.battle])}；oppOkInCands=${cands.includes(idOppOk)}；allNoFb=${allNoFb}`,
-        !!id0260 && !!id5225 && !!id3235 && !!idIT && !!idAR && !!idOppOk
+        !!id0260 && !!id5225 && !!id3235 && !!idIT && !!idAR && !!idOppOk && !!idITHost
         && !!atk0260.battle && !!atk5225.battle && !!atk3235.battle
         && cands.includes(idOppOk) && allNoFb,
-        '严格白名单：未核准为无条件自身常时的 5 张对照卡绝不被 staticForbidOf 拦截');
+        '严格白名单：未核准为无条件自身常时的 5 张对照卡绝不被 staticForbidOf 拦截'
+        + '（IT-0076 的宿主由 S2b-2 的道具派生另路剔除，见 GI-01/GI-01b）');
     }
 
     // GC-06 回归：普通卡 CH-4630 无任何静态守门
@@ -8474,6 +8479,225 @@ echo json_encode([
         !!fc1 && !('fb' in fc1) && !!fc2 && !('fb' in fc2)
         && !!atk.battle && warnsOf(atk).length === 0 && cands.includes(idOpp),
         '未知卡号在 staticForbidOf() 返回 []');
+    }
+  }
+
+  /* ---------- GI. S2b-2 道具宿主派生守门（T-041，IT 白名单 3 张，不落盘） ----------
+     ⚠️ 道具「装备」怎么做：move op **不认 host 键** —— fieldPlacement() 的注释写明
+     「手动搬运（move）没有 host 参数：一如既往按格反查宿主，前端给的 host 一律不认」。
+     所以本轮一律用 `move + slot`（把道具移到宿主角色所在的那一格）装备，服务端自己
+     把 host 写成那一格的角色实例 id（GC-05 同口径，已在用例里跑通）。
+     ⚠️ 全部断言都钉着「宿主/道具实例上**没有** fb 键」：本轮是**读时现算**，
+     一旦谁把派生结果落盘成 fb，这些断言立刻翻红。 */
+  section('GI · S2b-2 道具宿主派生守门（IT-0076 / IT-0036 / IT-0231，读时派生）');
+  {
+    const DECK_GI = ['CH-1729', 'CH-0062', 'CH-4630', 'IT-0076', 'IT-0036', 'IT-0231', 'IT-0016',
+      'CH-2041', 'CH-0260', 'CH-5225', 'CH-3235', 'CH-0009'];
+    const mkGI = async (name, drawN, deck) => {
+      const cards = deck || DECK_GI;
+      const rm = await mkRoom(name, '');
+      const j2 = await srvPost('join', { player: 'P2gi', room: rm.room, pass: '' });
+      const t1 = rm.token, t2 = j2.json.token;
+      await op(rm.room, t1, '', [{ op: 'init', open: 0, cards, noshuffle: 1 }, { op: 'draw', n: drawN || 12 }]);
+      await op(rm.room, t2, '', [{ op: 'init', open: 0, cards, noshuffle: 1 }, { op: 'draw', n: drawN || 12 }]);
+      await op(rm.room, t1, '', [{ op: 'janken', choice: 1 }]);
+      await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]); // P1 胜 = TP
+      const s = await state(rm.room, t1, '', 0);
+      if (s.turn && s.turn.phase === 'start') await op(rm.room, t1, '', [{ op: 'phaseNext' }]);
+      return { room: rm.room, t1, t2 };
+    };
+    const tokGI = (c, seat) => (seat === '1' ? c.t1 : c.t2);
+    const placeGI = async (c, seat, cid, slot, extra = {}) => {
+      const s = await state(c.room, tokGI(c, seat), '', 0);
+      const h = (s.zones[seat].hand || []).find(x => x.c === cid);
+      if (!h) return null;
+      await op(c.room, tokGI(c, seat), '', [{ op: 'move', ids: [h.i], zone: 'field', slot, ...extra }]);
+      return h.i;
+    };
+    const findFG = (st, seat, id) => ((st.zones[seat] || {}).field || []).find(x => x.i === id) || null;
+    const warnsGI = (res) => ((res && res.secret && res.secret.warn) || []).map(x => x.msg);
+    const logTailGI = (st, n) => ((st && st.log) || []).slice(-(n || 6)).map(l => l.m);
+
+    // GI-01 IT-0076 装备到对方角色 → 我方能力选目标候选不含该宿主（仍含对方另一张普通角色）+ 3 读口复检
+    {
+      const c = await mkGI('gi-01');
+      const actor = await placeGI(c, '1', 'CH-1729', 'G');   // 能力 n=1：相手キャラ１体…
+      const hostC = await placeGI(c, '2', 'CH-0062', 'G');   // 会被 IT-0076 罩住的宿主
+      const openC = await placeGI(c, '2', 'CH-4630', 'H');   // 对照组：普通角色
+      const it76 = await placeGI(c, '2', 'IT-0076', 'G');    // 移到宿主所在格 = 装备到它身上
+      await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: actor, n: 1 } }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const stSel = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const cands = ((stSel.selection || {}).candidates || []).map(x => x.i);
+      const fHost = findFG(stSel, '2', hostC);
+      const fIt = findFG(stSel, '2', it76);
+      chk('GI-01', 'IT-0076 宿主从对方选目标候选中剔除（候选集）且不落盘 fb',
+        '候选含普通角色 CH-4630、不含被 IT-0076 装备的 CH-0062；宿主与道具实例均无 fb 键',
+        `cands=${JSON.stringify(cands)}（host=${hostC},open=${openC}）；hostFb=${fHost ? ('fb' in fHost) : 'missing'}；itFb=${fIt ? ('fb' in fIt) : 'missing'}`,
+        !!actor && !!hostC && !!openC && !!it76 && !!fHost && !!fIt
+        && !('fb' in fHost) && !('fb' in fIt)
+        && cands.includes(openC) && !cands.includes(hostC),
+        'itemForbidTags(IT-0076)=noTargetOpp 在 abilityTargetSelection 里派生生效，绝不写 fb');
+    }
+
+    // GI-02 IT-0036 装备到已行动角色 → wakeup 与 wakeupAll 都跳过（r 保持 1），无 fb 键
+    {
+      // 只抽 4 张：auto 模式下 turnPass 要求手牌 ≤ 7，剩下 6 张留给回合开始的自动抽牌
+      const DECK2 = ['CH-4630', 'IT-0036', 'CH-0062', 'CH-1729',
+        'CH-0260', 'CH-5225', 'CH-3235', 'CH-0009', 'CH-2041', 'IT-0016'];
+      const c = await mkGI('gi-02', 4, DECK2);
+      const host = await placeGI(c, '1', 'CH-4630', 'G');
+      const it36 = await placeGI(c, '1', 'IT-0036', 'G');
+      await op(c.room, c.t1, '', [{ op: 'pay', ids: [host] }]);          // r = 1（已行动）
+      const stWk = await op(c.room, c.t1, '', [{ op: 'wakeup', ids: [host] }]);
+      const fWk = findFG(stWk, '1', host);
+      const logsWk = logTailGI(stWk, 4);
+      // wakeupAll 只在 auto 模式有 pending 时才被接受：切 auto → 交棒两轮 → 回到 P1 回合开始
+      await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'auto' }]);
+      await op(c.room, c.t1, '', [{ op: 'turnPass' }]);                  // → P2 的 pending
+      await op(c.room, c.t2, '', [{ op: 'wakeupAll' }]);                 // P2 自己收尾进 main
+      await op(c.room, c.t2, '', [{ op: 'turnPass' }]);                  // → P1 的 pending
+      const stAll = await op(c.room, c.t1, '', [{ op: 'wakeupAll' }]);
+      const fAll = findFG(stAll, '1', host);
+      const fItAll = findFG(stAll, '1', it36);
+      const logsAll = logTailGI(stAll, 5);
+      chk('GI-02', 'IT-0036 宿主在 wakeup 与 wakeupAll 下都被跳过（r 保持 1）且不落盘 fb',
+        '① 单张 wakeup 后 r 仍为 1 且日志含「跳过唤醒」；② wakeupAll 后 r 仍为 1 且日志含「跳过 1 个禁止唤醒的」；③ 宿主与道具均无 fb 键',
+        `wakeup.r=${fWk && fWk.r}，logs=${JSON.stringify(logsWk)}；wakeupAll.r=${fAll && fAll.r}，logs=${JSON.stringify(logsAll)}；fb=${JSON.stringify([fAll && ('fb' in fAll), fItAll && ('fb' in fItAll)])}`,
+        !!host && !!it36 && !!fWk && Number(fWk.r) === 1
+        && logsWk.some(m => m.includes('跳过唤醒'))
+        && !!fAll && Number(fAll.r) === 1
+        && logsAll.some(m => m.includes('跳过 1 个禁止唤醒的'))
+        && !('fb' in fAll) && !!fItAll && !('fb' in fItAll),
+        'itemForbidTags(IT-0036)=noWakeup 在两个唤醒读口都生效');
+    }
+
+    // GI-03 IT-0231 装备到我方角色 → attack 被拒；GI-04 道具离场即失效（证明是派生不是落盘）
+    {
+      const c = await mkGI('gi-03');
+      const host = await placeGI(c, '1', 'CH-4630', 'G');
+      const it31 = await placeGI(c, '1', 'IT-0231', 'G');
+      const atk1 = await op(c.room, c.t1, '', [{ op: 'attack', ids: [host] }]);
+      const w1 = warnsGI(atk1);
+      const fHost = findFG(atk1, '1', host);
+      const fIt = findFG(atk1, '1', it31);
+      chk('GI-03', 'IT-0231 宿主 attack 被拒（文案含「バトル参加キャラに指定できない」）且不落盘 fb',
+        'attack 被拒、无 battle、warn 含「バトル参加キャラに指定できない」，宿主与道具实例均无 fb 键',
+        `warns=${JSON.stringify(w1)}；battle=${!!atk1.battle}；fb=${JSON.stringify([fHost && ('fb' in fHost), fIt && ('fb' in fIt)])}`,
+        !!host && !!it31 && !!fHost && !!fIt
+        && !('fb' in fHost) && !('fb' in fIt)
+        && !atk1.battle && w1.some(m => m.includes('バトル参加キャラに指定できない')),
+        'itemForbidTags(IT-0231)=noBattle 在 battleAttackCheck 里派生生效；⚠️ 第二句「移动时破弃」本轮不执行');
+
+      // GI-04 道具离场 → 同一角色立刻可以攻击（若把标记落盘，这里会因为 fb 还在而被拒）
+      await op(c.room, c.t1, '', [{ op: 'move', ids: [it31], zone: 'trash' }]);
+      const atk2 = await op(c.room, c.t1, '', [{ op: 'attack', ids: [host] }]);
+      const w2 = warnsGI(atk2);
+      const fHost2 = findFG(atk2, '1', host);
+      chk('GI-04', 'IT-0231 离场后同一角色立即可攻击 —— 守门是读时派生而非落盘',
+        '把 IT-0231 移回 trash 后 attack 成功（battle 建立、无 warn）',
+        `battle=${!!atk2.battle}；warns=${JSON.stringify(w2)}；hostFb=${fHost2 ? ('fb' in fHost2) : 'missing'}`,
+        !!fHost2 && !('fb' in fHost2) && !!atk2.battle && w2.length === 0,
+        '派生读取只看「此刻装备着哪些道具」；一旦改成写 fb，离场后标记会残留 → 本断言会翻红');
+    }
+
+    // GI-05 不误伤：普通道具 IT-0016（仙命樹）装备后宿主仍可攻击 / 可被对方选为目标 / wakeup 正常
+    {
+      const DECK5 = ['CH-1729', 'CH-4630', 'IT-0016', 'CH-0062', 'IT-0016', 'CH-2041',
+        'CH-0260', 'CH-5225', 'CH-3235', 'CH-0009', 'IT-0036', 'IT-0231'];
+      const c = await mkGI('gi-05', 12, DECK5);
+      const actor = await placeGI(c, '1', 'CH-1729', 'G');
+      const myHost = await placeGI(c, '1', 'CH-4630', 'H');  // 我方宿主（被 IT-0016 装备）
+      const it16a = await placeGI(c, '1', 'IT-0016', 'H');
+      const oppHost = await placeGI(c, '2', 'CH-0062', 'G'); // 对方宿主（同样被 IT-0016 装备）
+      const it16b = await placeGI(c, '2', 'IT-0016', 'G');
+      const atk = await op(c.room, c.t1, '', [{ op: 'attack', ids: [myHost] }]);
+      const wAtk = warnsGI(atk);
+      await op(c.room, c.t1, '', [{ op: 'undo' }]);          // 撤回攻击（r 回到 0）
+      await op(c.room, c.t1, '', [{ op: 'pay', ids: [myHost] }]);
+      const stWk = await op(c.room, c.t1, '', [{ op: 'wakeup', ids: [myHost] }]);
+      const fWk = findFG(stWk, '1', myHost);
+      await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: actor, n: 1 } }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const stSel = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const cands = ((stSel.selection || {}).candidates || []).map(x => x.i);
+      const fOpp = findFG(stSel, '2', oppHost);
+      const fItB = findFG(stSel, '2', it16b);
+      chk('GI-05', '不误伤：普通道具 IT-0016 装备后宿主仍可攻击 / 可被选为目标 / wakeup 正常',
+        '① myHost attack 成功且无 warn；② pay+wakeup 后 r=0；③ 对方 IT-0016 宿主仍在选目标候选内；④ 四张实例都无 fb 键',
+        `atk=${!!atk.battle},warns=${JSON.stringify(wAtk)}；r=${fWk && fWk.r}；oppInCands=${cands.includes(oppHost)}；fb=${JSON.stringify([fWk && ('fb' in fWk), fOpp && ('fb' in fOpp), fItB && ('fb' in fItB)])}`,
+        !!myHost && !!oppHost && !!it16a && !!it16b && !!fWk && !!fOpp && !!fItB
+        && !!atk.battle && wAtk.length === 0 && Number(fWk.r) === 0
+        && cands.includes(oppHost)
+        && !('fb' in fWk) && !('fb' in fOpp) && !('fb' in fItB),
+        'itemForbidTags() 白名单只有 3 张：IT-0016 不在表内 → 返回 []，一律不拦');
+    }
+
+    // GI-06 回归：hasForbid 原有两条路径不变（静态白名单 CH-2041 / 实例 fb forbidEffect）
+    {
+      const c = await mkGI('gi-06');
+      const nb = await placeGI(c, '1', 'CH-2041', 'G');   // 静态 noBattle（T-040）
+      const nw = await placeGI(c, '1', 'CH-4630', 'H');   // 实例 fb noWakeup（S2a forbidEffect）
+      await op(c.room, c.t1, '', [
+        { op: 'pay', ids: [nw] },
+        { op: 'forbidEffect', seat: '1', ids: [nw], flag: 'noWakeup', dur: 'perm' },
+      ]);
+      const atk = await op(c.room, c.t1, '', [{ op: 'attack', ids: [nb] }]);
+      const wAtk = warnsGI(atk);
+      const stWk = await op(c.room, c.t1, '', [{ op: 'wakeup', ids: [nw] }]);
+      const fNb = findFG(stWk, '1', nb);
+      const fNw = findFG(stWk, '1', nw);
+      chk('GI-06', '回归：静态 noBattle（CH-2041）与实例 fb noWakeup 仍照旧生效',
+        'CH-2041 attack 被拒且无 fb 键；CH-4630 的 r 仍为 1 且 fb 里带 noWakeup',
+        `warns=${JSON.stringify(wAtk)}；nbFb=${fNb ? ('fb' in fNb) : 'missing'}；nw.r=${fNw && fNw.r}，nwFb=${JSON.stringify(fNw && fNw.fb)}`,
+        !!nb && !!nw && !!fNb && !!fNw && !('fb' in fNb)
+        && !atk.battle && wAtk.some(m => m.includes('バトル参加キャラに指定できない'))
+        && Number(fNw.r) === 1 && Array.isArray(fNw.fb)
+        && fNw.fb.some(x => x.f === 'noWakeup'),
+        'charHasForbid = hasForbid(实例 fb OR 静态白名单) OR 道具派生，原有两条路径一字未改');
+    }
+
+    // GI-07 IT-0231 宿主作为防御者也被拒（battleDefendCheck 那个读口）
+    {
+      const c = await mkGI('gi-07');
+      const atk = await placeGI(c, '1', 'CH-4630', 'G');   // P1 的 G 与 P2 的 J 同列
+      const dfn = await placeGI(c, '2', 'CH-0062', 'J');   // 守方 DF 角色
+      const it31 = await placeGI(c, '2', 'IT-0231', 'J');  // 装备到同格 DF 角色上
+      const rAtk = await op(c.room, c.t1, '', [{ op: 'attack', ids: [atk] }]);
+      const rDef = await op(c.room, c.t2, '', [{ op: 'defend', ids: [dfn] }]);
+      const w = warnsGI(rDef);
+      const fDfn = findFG(rDef, '2', dfn);
+      const fIt = findFG(rDef, '2', it31);
+      chk('GI-07', 'IT-0231 宿主被指定为防御者也被拒（battleDefendCheck 读口）',
+        'P1 正常开战后，P2 同列 DF 未行动的宿主 defend 被拒（含「バトル参加キャラに指定できない」）且无 fb 键',
+        `atk=${!!rAtk.battle}；warns=${JSON.stringify(w)}；def=${rDef.battle && rDef.battle.d}；fb=${JSON.stringify([fDfn && ('fb' in fDfn), fIt && ('fb' in fIt)])}`,
+        !!atk && !!dfn && !!it31 && !!rAtk.battle && !!fDfn && !!fIt
+        && !('fb' in fDfn) && !('fb' in fIt)
+        && (!rDef.battle || rDef.battle.d !== dfn)
+        && w.some(m => m.includes('バトル参加キャラに指定できない')),
+        '攻守两个 noBattle 读口都走 charHasForbid，道具派生在防侧同样生效');
+    }
+
+    /* GI-08 读口逐个守门（源码级，与 W-01 / OPS-01 / TXT-01 同一手法）：
+       契约要求 6 个读口全部改调 charHasForbid、且 hasForbid() 本体不动。
+       ⚠️ 为什么必须有一条源码级断言：6 个读口里有一个（selectionPrecheck 的 noTargetOpp 复检）
+       在现有 op 集下**构造不出运行时可分辨的场景** —— selection 的 expiresRev = 建时 rev+1，
+       而「把道具装到对手角色上」只能由对手座位发起的另一次请求完成，等装备上身时选择已过期。
+       所以那个读口用「源码里必须是 charHasForbid(、裸 hasForbid( 只剩本体与 charHasForbid 内的那一次」
+       钉住。退回 hasForbid( → 裸的计数变 7 → 本断言立刻翻红。 */
+    {
+      const src = phpStripComments(fs.readFileSync(path.join(ROOT, 'server', 'api.php'), 'utf8'));
+      const bare = (src.match(/(?<![A-Za-z_])hasForbid\(/g) || []).length;   // 函数定义 + charHasForbid 内那一次
+      const wrapped = (src.match(/charHasForbid\(/g) || []).length;          // 函数定义 + 6 个读口
+      const itemFn = (src.match(/function itemForbidTags\(/g) || []).length;
+      const slotUse = /function itemForbidTags[\s\S]*?slotItems\(/.test(src); // 派生必须复用既有 slotItems
+      chk('GI-08', '读口逐个守门（源码级）：6 个读口全走 charHasForbid，hasForbid 本体未改',
+        '去注释后：裸 hasForbid( 恰 2 处（定义 + charHasForbid 内那一次）、charHasForbid( 恰 7 处（定义 + 6 读口）、itemForbidTags 存在且复用 slotItems()',
+        `bare=${bare}；charHasForbid=${wrapped}；itemForbidTags=${itemFn}；usesSlotItems=${slotUse}`,
+        bare === 2 && wrapped === 7 && itemFn === 1 && slotUse,
+        '任何一处读口退回 hasForbid( → 裸计数 > 2 → 本断言翻红');
     }
   }
 

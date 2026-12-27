@@ -1559,7 +1559,7 @@ function battleAttackCheck(array $r, string $seat, int $cidI): string {
     $lay = sstr($card['layer'] ?? '');
     if (!in_array($lay, ['char', 'area', 'item', 'other'], true)) $lay = cardLayer(sstr($card['c'] ?? ''));
     if ($lay !== 'char') return '只有角色可以攻击';
-    if (hasForbid($card, 'noBattle')) return '这个角色バトル参加キャラに指定できない，不能攻击';
+    if (charHasForbid($r, $seat, $card, 'noBattle')) return '这个角色バトル参加キャラに指定できない，不能攻击';
     $slot = sstr($card['slot'] ?? '');
     if (!battleIsAF($slot)) return '只有前卫（AF）的角色可以攻击';
     // 未行动才能攻击：攻击会把角色转成已行动（规则 1836 的「未行動状態」是防御侧条件，
@@ -1592,7 +1592,7 @@ function battleDefendCheck(array $r, array $b, string $seat, int $cidI): string 
     $lay = sstr($df['layer'] ?? '');
     if (!in_array($lay, ['char', 'area', 'item', 'other'], true)) $lay = cardLayer(sstr($df['c'] ?? ''));
     if ($lay !== 'char') return '只有角色可以防御';
-    if (hasForbid($df, 'noBattle')) return '这个角色バトル参加キャラに指定できない，不能作为防御者';
+    if (charHasForbid($r, $seat, $df, 'noBattle')) return '这个角色バトル参加キャラに指定できない，不能作为防御者';
     // 1841-1843 三个条件全都要满足
     if (sstr($df['slot'] ?? '') !== $col) return '防御者必须与攻击者同列';
     if (battleIsAF(sstr($df['slot'] ?? ''))) return '防御者必须在自己后卫（DF）';
@@ -3088,6 +3088,44 @@ function hasForbid(array $card, string $flag): bool
     return in_array($flag, staticForbidOf(sstr($card['c'] ?? '')), true);
 }
 
+/* 道具宿主派生禁止标记（T-041 S2b-2）：白名单仅 3 张已逐张核对「守门句无条件、主语就是宿主角色」的道具。
+   白名单以外的道具一律不派生（宁可不拦，也不猜）。
+   读取路径 —— 每次现查「装备在该角色上的道具」，**绝不落盘、绝不写实例 fb**：
+   道具是动态装备/卸下/离场的，一旦写进 fb，卸下装备时就得记得删，删漏了就是永不消失的幽灵标记。
+   查装备走既有 slotItems()（field + 横置区两个区、layer==='item' 且 host===角色实例 id），不另写一套扫描。
+
+   ⚠️ 只收「守门句」本身无条件的三张；带条件或带「授予句」的一律不做，等授予/条件执行器（S2b-3）：
+     · IT-0104 マグダラの聖骸布 —— 需「男性」装備条件（sex 全库缺失）
+     · IT-0054 / IT-0054B 木登り、IT-0166 被害者 —— 含「次の特殊能力を得る」授予句
+     · 所有 AR-* エリア —— 作用范围不是「自身」，属下一批
+     · 所有 CH-* —— 已在 staticForbidOf() 白名单或带条件（T-040 已分桶）
+   ❌ 绝不做「运行时正则匹配卡文」；❌ 绝不写实例 fb 字段。 */
+function itemForbidTags(array $r, string $seat, int $charI): array
+{
+    static $map = [
+        'IT-0076' => ['noTargetOpp'],   // 宝具・アヴァロン：このキャラは相手のイベント・特殊能力の対象に指定できない
+        'IT-0036' => ['noWakeup'],      // 封印：このキャラはウェイクアップで未行動状態に戻らない
+        'IT-0231' => ['noBattle'],      // 植物状態：このキャラはバトル参加キャラに指定できない
+                                        // ⚠️ 第二句「このキャラが移動したとき、このキャラを破棄する」不执行
+    ];
+    if ($charI <= 0) return [];
+    $out = [];
+    foreach (slotItems($r['zones'][$seat] ?? [], $charI) as $it) {
+        foreach ($map[sstr($it['c'] ?? '')] ?? [] as $f) {
+            if (!in_array($f, $out, true)) $out[] = $f;
+        }
+    }
+    return $out;
+}
+
+/* 角色最终禁止标记判定（只读）：实例 fb OR 静态白名单 OR 装备在该角色上的道具。
+   4 个读口（攻击/防御/noTargetOpp 两处/唤醒两处）统一走这里，不要各自拼一份判据。 */
+function charHasForbid(array $r, string $seat, array $card, string $flag): bool
+{
+    if (hasForbid($card, $flag)) return true;
+    return in_array($flag, itemForbidTags($r, $seat, (int)($card['i'] ?? 0)), true);
+}
+
 /* 回合结束清理双方场上 d==='turn' 的 gr / fb 项（空则 unset 键，保持 state 干净）。
    必须在 turn_end 诱发解决之后、TP 切换之前调用（先让ターン終了時看到加成，再消失）。 */
 function clearTurnGrFb(array &$r): void
@@ -3811,7 +3849,7 @@ function selectionPrecheck(array $r, string $seat, array $op): string {
             foreach (($r['zones'][$cs]['field'] ?? []) as $fc) {
                 if ((int)($fc['i'] ?? 0) === $ci) { $live = $fc; break; }
             }
-            if ($live !== null && hasForbid($live, 'noTargetOpp')) {
+            if ($live !== null && charHasForbid($r, $cs, $live, 'noTargetOpp')) {
                 $blockedNoTarget[$ci] = true;
                 continue;
             }
@@ -3878,7 +3916,7 @@ function abilityTargetSelection(array $r, string $seat, array $item, array $ab, 
     foreach (($r['zones'][$side]['field'] ?? []) as $c) {
         $layer = sstr($c['layer'] ?? '');
         if ($layer !== '' && $layer !== 'char') continue;
-        if ($side === $opp && hasForbid($c, 'noTargetOpp')) continue;   // 对方角色禁止成为我方事件/特殊能力目标
+        if ($side === $opp && charHasForbid($r, $side, $c, 'noTargetOpp')) continue;   // 对方角色禁止成为我方事件/特殊能力目标（含道具宿主派生）
         $cands[] = ['seat' => $side, 'zone' => 'field', 'i' => (int)($c['i'] ?? 0),
                     'c' => sstr($c['c'] ?? '')];
     }
@@ -6472,7 +6510,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     }
                     if ($k === null) continue;
                     $slot = sstr($r['zones'][$seat]['field'][$k]['slot'] ?? '');
-                    if (hasForbid($r['zones'][$seat]['field'][$k], 'noWakeup')) {
+                    if (charHasForbid($r, $seat, $r['zones'][$seat]['field'][$k], 'noWakeup')) {
                         addLog($r, $seat, '跳过唤醒：卡 ' . $cid . '（格 ' . $slot . '）带有禁止标记（ウェイクアップ不回未行动）');
                         continue;
                     }
@@ -6507,7 +6545,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     if ($layer === '') $layer = cardLayer(sstr($c['c'] ?? ''));
                     if ($layer !== 'char') continue;              // 道具 / 场地没有「已行动」状态
                     if (in_array($cid, $used, true)) { $skip[] = $cid; continue; }   // 997：本回合已摇过
-                    if (hasForbid($c, 'noWakeup')) { $skipNoWake[] = $cid; continue; } // 禁止标记：不回未行动
+                    if (charHasForbid($r, $seat, $c, 'noWakeup')) { $skipNoWake[] = $cid; continue; } // 禁止标记（含道具宿主派生）：不回未行动
                     $r['zones'][$seat]['field'][$k]['r'] = 0;
                     if (!isset($r['wakeup'][$seat]) || !is_array($r['wakeup'][$seat])) $r['wakeup'][$seat] = [];
                     $r['wakeup'][$seat][] = $cid;
