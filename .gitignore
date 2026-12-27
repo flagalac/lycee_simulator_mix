@@ -35,6 +35,8 @@ tools/e2e_last_run.log
 tools/e2e_last_report.json
 tools/ui_flow_report.json
 tools/engine_last_report.json
+# 🚨 逐条忽略（不要用整目录规则，见 AGENTS.md §5）：新脚本 tools/e2e_autoround_check.js 的运行产物
+tools/e2e_autoround_last_report.json
 
 # tools/shot.js 的截图产物（脚本入库 `tools/shot.js`，图不入库）：
 # 每张 300~600KB，一轮目视验收出 8~10 张，且里面是随机生成的临时房间，毫无留存价值。

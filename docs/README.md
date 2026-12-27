@@ -52,6 +52,8 @@
 | [31-auto-resolve-phase3-plan.md](31-auto-resolve-phase3-plan.md) | v4.0 第三期：`respond` 类型限制、`resolve` 校验 `paid`、宣言选 `slot`、同批挂道具、`ast.php` 接入 `effects.php` | 动 chain 契约前必读 |
 | [32-auto-resolve-phase4-plan.md](32-auto-resolve-phase4-plan.md) | v4.0 第四期：真人 UI 站位限制（`GET ?act=poslimit`，9827 条点阵）+ 剩余缺口清单与优先级 | 排 v4.0 后续优先级前必读 |
 | [35-rule-understanding-inferred-notes.md](35-rule-understanding-inferred-notes.md) | **推定级**规则理解笔记：个人博客 2 篇（門倉甲「～したとき」· コスト≠使用代償 · 鈴緒/輸血パック诱发**已被官方推翻** · 抽牌时机）| 规则理解旁证，不进引擎；升格须官方原文 |
+| [45-special-ability-automation.md](45-special-ability-automation.md) | v4.0 第五期立项：特殊能力自动化（玩家选目标 → 服务端按选择执行闭环） | 做能力自动化前必读 |
+| [46-known-issues-record.md](46-known-issues-record.md) | **2026-12-24 Master 三项问题的规则考古与落点记录**：①付费应按 EX 值而非属性张数（**已落地：最大流分配模型**）②隐藏手动触发按钮的边界（**已落地**）③回合开始自动抽牌 + 重置询问（**已落地**）| **改费用判据 / 改回合流程前必读** |
 | [../AGENTS.md](../AGENTS.md) | **双端协作规则唯一真源**（WB × CB 文件域划分、测试基线、协作协议） | **所有 agent 开工前必读** |
 | [../rule/lycee_verture_rule_text_all.txt](../rule/lycee_verture_rule_text_all.txt) | 官方 LYCEE OVERTURE ジャッジ用詳細ルール全文（编号 0001–1600） | 裁定基准 |
 

@@ -1079,10 +1079,15 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     //   setMode     —— 房间规则模式 auto/manual（服务端守门的总开关）
     'battlePrio', 'battleDamage', 'setMode',
     // docs/45 S1：玩家选目标 → 服务端执行的中间态回传（能力/誘発需选目标时用）
-    'selectTarget'];
+    'selectTarget',
+    // 2026-12-24 裁决（docs/46 §3.4）：回合开始的重置确认
+    //   wakeupAll  = 全部重置（把己方场上 r=1 的角色逐张立回）→ 进 main
+    //   wakeupSkip = 部分重置（挂起，玩家自己选哪些不重置）→ 进 partial 中间态
+    //   wakeupDone = 重置完毕（partial 收尾 / 直接跳过重置）→ 只进 main、不改任何 r
+    'wakeupAll', 'wakeupSkip', 'wakeupDone'];
   const missing = expectOps.filter(o => !opCases.includes(o));
   const extra = opCases.filter(o => !expectOps.includes(o));
-  chk('B-42', 'op 全集清点（docs/03 称 50 个 op）', '50 个 case 全部可用，且无清单外的多余 case',
+  chk('B-42', 'op 全集清点（docs/03 称 53 个 op）', '53 个 case 全部可用，且无清单外的多余 case',
     `实测 ${opCases.length} 个：[${opCases.join(',')}]；缺失=[${missing.join(',')}]；清单外=[${extra.join(',')}]`,
     missing.length === 0 && extra.length === 0 && opCases.length === expectOps.length,
     '清单与 server/api.php 的 applyOps switch 双向对齐（缺=代码少实现，多=文档漏登记）；'
@@ -2926,7 +2931,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
       chk('W-06', '旧房间兼容：turn 键缺失时懒补默认值，老键 warmup 的值被读入且唤醒计数不归零',
         '① act=state 返回干净 JSON（无 Notice 污染）；'
-        + '② turn 被懒补成 {no:1,tp:"1",phase:"start",drawn:false,mainPri:"1",mainPass:{1:false,2:false}}（drawn 是新键，老房间默认「本回合还没抽」；mainPri/mainPass 是 2026-12-10 的主阶段双边窗口状态）；'
+        + '② turn 被懒补成 {no:1,tp:"1",phase:"start",drawn:false,mainPri:"1",mainPass:{1:false,2:false},pending:null}'
+        + '（drawn 是新键，老房间默认「本回合还没抽」；mainPri/mainPass 是 2026-12-10 的主阶段双边窗口状态；'
+        + 'pending 是 2026-12-24 的重置确认中间态，老房间默认「无待决策」）；'
         + '③ wakeup 与 warmup 都不下发（私密）；'
         + '④ 老键 warmup 里已有的名单被读到（第一次唤醒即被拒，理由是「已唤醒过一次」），turnEnd 后唤醒成功、再支付后第二次唤醒仍被拒',
         `①clean=${cleanOK(raw6)}；②turn=${turnLazy}；`
@@ -2934,7 +2941,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         + `④老键读入=${oldKeyRead}（warn=${JSON.stringify(wB1.map(x => x.msg))}）；唤醒成功=${firstOK}；`
         + `第二次被拒=${secondBlocked}（warn=${JSON.stringify(wB2.map(x => x.msg))}）`,
         cleanOK(raw6) && turnLazy === JSON.stringify({ no: 1, tp: '1', phase: 'start', drawn: false,
-          mainPri: '1', mainPass: { '1': false, '2': false } })
+          mainPri: '1', mainPass: { '1': false, '2': false }, pending: null })
         && !Object.prototype.hasOwnProperty.call(v6, 'wakeup')
         && !Object.prototype.hasOwnProperty.call(v6, 'warmup')
         && oldKeyRead && firstOK && secondBlocked,
@@ -3503,7 +3510,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       //   CH-0006 RRR/RRR（cost 2，任意格）—— 原先的 CH-5004 RwR/RwR 在 H 是白点（CH-03/05 都摆 H）。
       // ast 与费用点数与被替换的卡一致（都是 cost>0 的角色），所以 needsCost/paid 那几条判据一字未改。
       // CH-5009 保留原样：它 RRR/RRR 之外其实是 RwR/RRR（G 与 J 都是红点），CH-12 摆 G 本来就合法。
-      // ⚠️ P1 费用属性匹配（docs/32 §3.1）：payCost 现在会校验 cost[] 的属性多重集。
+      // ⚠️ P1 费用匹配（**EX 口径**）：payCost 校验「点数 + 属性」——成本量 = 支付卡的 ex 值，
+      // 属性 = 该卡 a[] 的全部，点可拆分到各属性（旧的「每属性各 1 点」口径已被 T-033 推翻）。
       // 本段的宣言卡与它们的 cost：
       //   CH-0009 cost=[Snow,Snow] · CH-0006 cost=[Snow,Snow] · CH-5006/5008/5009 cost=[Flower,Flower]
       // 所以支付卡必须凑够**对应属性**的点数（以前随便拿花属性的卡付雪需求也能过，现在会被正当拒绝）：
@@ -3513,7 +3521,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       /* ⚠️ 卡数**不能改**：CH-01~CH-10 的多处断言依赖手牌张数（`draw n=DECK_CH.length` 全抽进手）。
          实测：多加 2 张垫卡 → CH-01/02/03/05/06 全红（280/288）。垫卡不足的问题要从
          payFlex 的**取卡优先级**解决，不要动卡组构成。 */
-      /* 垫卡必须**按属性备足**（一张 EX=2 的卡付 2 点）：
+      /* 垫卡必须**按属性备足**（一张 EX=2 的卡就能付 2 点）：
            雪：CH-2859A / CH-1532 / CH-5395 / CH-5224
            花：CH-4020 / CH-2041 + **CH-0736 / CH-1600A**
          ⚠️ 为什么花要 4 张（2026-12-09 实测）：本段有**三处**要吃花 ——
@@ -3523,7 +3531,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
            → resolve 被拒 → CH-12 假红（实测约 1/2）。
          **卡组张数必须保持 20**：CH-01~CH-09 的多处断言依赖手牌构成，改张数会让它们连环红
          （实测加 2 张 → 280/288）。所以把「只作白名单样本」的 CH-5002 / CH-5003 换成花垫卡，
-         张数不变、属性够用。CH-5002/5003 只在别段的 L1817 用到，不影响本段断言。 */
+         张数不变、属性够用。CH-5002/5003 只在别段的 L1817 用到，不影响本段断言。
+         ⚠️ 另一条同源的坑：**AR-0077 的 ex=0**（它 a 倒是 5 属性齐全）—— 挑费用卡时必须跳过
+         ex=0 的卡，否则第一次提交凑不够点数 → payFlex 退到「把手牌全补上」→ 一次性烧光手牌，
+         后面 CH-11/CH-12 再要付费就没牌了（症状：偶发红，看着像服务端坏了）。 */
       const DECK_CH = ['CH-0009', 'CH-0006', 'CH-5006', 'CH-5007', 'CH-5008', 'CH-5009',
         'CH-1126', 'EV-0639', 'AR-0077', 'EV-9101', 'EV-9102',
         'CH-2859A', 'CH-1532', 'CH-5395', 'CH-5224',
@@ -3569,11 +3580,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
            ① **不能用 CI 里的实例 id** —— 那是开局快照，前面的用例可能已把那张卡消耗掉，
               用旧 id 调 payCost 会静默失败 → resolve 被拒 → 断言假红。
            ② **必须一次传够点数**。服务端 `costMatchError()` 的口径是
-              「把每张卡的 `a` 属性数组逐项丢进 pool，再和 cost 多重集做包含匹配」——
-              **EX 完全不参与结算**。所以 `CH-4020`（a=["Flower"], ex=2）只算 **1 点**花，
-              而 CH-5006/5008/5009 的 cost 都是 [Flower,Flower] 需要 2 点。
-              原来一次只传一张卡 → 2 点需求永远付不满 →
+              「**EX 口径**（T-033 起）：成本量 = 该卡 ex 值，属性 = 该卡 a[] 全部，点可拆到各属性」。
+              所以 `CH-4020`（a=["Flower"], ex=2）能出 **2 点**花，
+              而 CH-5006/5008/5009 的 cost 都是 [Flower,Flower] 需要 2 点 ——
+              一次只传一张（旧的 1 点口径）就永远付不满 →
               报「支付的属性不足：还需要 1 点（Flower）」→ resolve 被拒 → CH-11/CH-12 假红。
+              ⚠️ 反过来也要注意：**ex=0 的卡一点都付不了**（AR-0077），挑卡时必须跳过。
          策略：读被宣言卡的 cost 多重集 → 从手牌里挑能覆盖它的最小卡组 → 一次 payCost 提交。
          受保护的卡（本段要断言的）绝不拿来当费用。 */
       const CARDS_CH = (() => {
@@ -3586,6 +3598,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       const costOfCh = cid => {
         const c = CARDS_CH[cid];
         return (c && Array.isArray(c.cost)) ? c.cost.map(String) : [];
+      };
+      /** 该卡破弃能产生的**成本点数**（EX 口径）。EX=0 / 缺 ex ⇒ 0 点（付不了任何成本）。 */
+      const exOfCh = cid => {
+        const c = CARDS_CH[cid];
+        const e = c && c.ex !== undefined && c.ex !== null && Number.isFinite(Number(c.ex))
+          ? Math.trunc(Number(c.ex)) : 0;
+        return e > 0 ? e : 0;
       };
       const payFlex = async (seq, st) => {
         const ch0 = chOf(st);
@@ -3610,8 +3629,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         need.forEach(a => { rem[a] = (rem[a] || 0) + 1; });
         const picked = [];
         const used = new Set();
+        /* ⚠️ 只挑**能出点**的卡（ex ≥ 1）：EX=0 的卡破弃产生 0 点，付不了任何成本。
+           本段牌组里的 AR-0077 就是 ex=0（a 倒是 5 属性齐全），不挡它就可能挑中它 →
+           第一次提交凑不够点数 → 走 ③ 的「把剩下的手牌全补上」→ 一次性烧光手牌，
+           后面 CH-11/CH-12 再要付费就没牌了（症状：偶发红，且看着像服务端的问题）。 */
         const take = (pred) => {
-          const cand = hand.find(h => !used.has(h.i) && pred(attrOfCh(String(h.c))));
+          const cand = hand.find(h => !used.has(h.i) && exOfCh(String(h.c)) > 0
+            && pred(attrOfCh(String(h.c))));
           if (!cand) return false;
           used.add(cand.i); picked.push(cand.i);
           return true;
@@ -4941,14 +4965,14 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       + '前端 POSLIMIT 与 AI allowedSlots() 都读它，字段名一改两边同时静默降级成「全部放行」');
   }
 
-  /* ---------- P. P1 费用属性匹配（docs/32 §3.1 定案口径） ----------
-     规则口径（考古已定案，见 docs/32 §3.1 与 .collab/STATE.md）：
-       · 判据是 cost[] 多重集的「数量 + 属性」包含（1216-1218 三步手顺 / 1240 / 1276）。
-       · 一张支付卡产生的是它自己 a[] 的属性各 1 点（1223-Ａ + 1271-1272；旁证 2151 アシスト）。
-       · `Star`（無属性）**不是万能支付**：规则 283 明写無属性卡不顶替其他属性；
-         规则 282/285 讲的是**需求侧**（無属性需求可被任意属性满足），方向相反。
-       · 余剰不得挪用（NOTES 1230/1235/1279）⇒ 逐条宣言独立结算。
-     本段不走前端，直接发真实 HTTP op —— 与 Z 段同一条纪律：服务端自己说了算。 */
+  /* ---------- P. P1 费用匹配（**EX 口径**：成本量 = 该卡 ex 值，点可拆到各属性） ----------
+     规则口径（2005 版规则 p12「使用代償：コスト」，Master 2026-12-24 裁决 1-A/1-B/1-C）：
+       · 「支払われるコストの量は破棄するカードのEXの値です」      ← 量 = 该卡 ex 值（不是「每属性各 1 点」）
+       · 「支払われるコストの属性は破棄するカードの属性全てです」  ← 质 = 该卡 a[] 全部
+       · 【NOTES】「支払われたコストは余剰しても、他の処理に使い回せません」⇒ 允许超额、余剰不得挪用
+       · 一张卡的点**可拆到多个属性**（FAQ「破棄ＥＸ２の…２コスト、可按不同属性分别支付」）
+       · `Star`（無属性）两个方向相反：需求侧通配（282/285）／支付侧不顶替其他属性（283）
+     ⇒ 服务端判据是**分配问题**（最大流），不是顺序贪心；本段断言必须能判别新旧两种口径。 */
 
   /* ---------- DAT. 卡池数据完整性（这类问题不会让别的断言变红，但会让对局算错）---------- */
   section('DAT · 卡池数据完整性（点阵覆盖 / dmg 口径 / 点阵字符集）');
@@ -4995,9 +5019,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       '长度或字符集一变，posLimitSlots 的位序假设就会静默失效（不会报错，只是开始放行/拦截错格）');
   }
 
-  section('P · P1 费用属性匹配（cost[] 多重集 vs 支付卡 a[]）');
+  section('P · P1 费用匹配（**EX 口径**：成本量 = 该卡 ex 值，点可拆到各属性）');
   {
-    const rmP = await mkRoom('QA-费用属性', '');
+    const rmP = await mkRoom('QA-费用EX', '');
     const jP = await srvPost('join', { player: 'P2p', room: rmP.room, pass: '' });
     const RP = rmP.room, TP2 = jP.json.token;
     const O1 = ops => op(RP, rmP.token, '', ops);
@@ -5007,94 +5031,168 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const declP = st => (((st.zones || {})['1'] || {}).decl) || [];
     const itemP = st => ((st.chain || {}).items || [])[0] || {};
 
-    // 牌组（全部真实卡号，属性已核对）：
-    //   CH-0009 cost=[Snow,Snow]     ← 需要 2 点雪（P-01/P-02 用）
-    //   CH-5008 cost=[Flower,Flower] ← 需要 2 点花（P-03 用，与 P-01 不抢同一张卡）
-    //   CH-1126 cost=[]（零费用）     ← P-04 的宣言本体
-    //   CH-2859A / CH-1532 / CH-5395 / CH-5224  a=[Snow]  ← 各产 1 点雪（前两张给 P-01，后两张给 P-02）
-    //   CH-4020 / CH-2041 a=[Flower] ← 各产 1 点花
-    //   CH-3814  a=[Star]（無属性）  ← 只能付無属性需求，不能顶替雪/花
-    // ⚠️ 每条断言都必须用**各自独立的卡**：宣言卡声明一次就离手，费用卡付一次就进宣言区，都不能复用。
-    const DECK_P = ['CH-0009', 'CH-5008', 'CH-1126', 'CH-2859A', 'CH-1532', 'CH-5395', 'CH-5224',
-      'CH-4020', 'CH-2041', 'CH-3814'];
+    /* 牌组：**全部卡号都现查过 web/cards.json**（卡号 / a[] / ex 三项逐个核对，2026-12-24）。
+       宣言卡（cost[] = 需求侧）：
+         CH-0009 cost=[Snow,Snow]        a=[Snow] ex=2   ← P-01 本体
+         CH-0011 cost=[Snow,Snow]        a=[Snow] ex=2   ← P-02 / P-03 本体
+         CH-0012 cost=[Snow,Snow]        a=[Snow] ex=2   ← P-04 / P-05 本体
+         CH-0116 cost=[Snow,Moon]        a=[Sky]  ex=2   ← P-06 本体（1 雪 + 1 月）
+         CH-5102 cost=[Sun]              a=[Sun]  ex=2   ← P-07 本体（1 点日）
+         CH-2855 cost=[Star]             a=[Star] ex=3   ← P-08 本体（1 点無属性）
+       支付卡（a[] = 能付的属性，ex = 能出的点数）：
+         CH-2859A a=[Snow]                ex=2  ← 2 点雪
+         CH-0072  a=[Snow]                ex=1  ← 1 点雪
+         CH-4354B a=[Snow,Flower]         ex=2  ← 双属性（2 个点可全给雪）
+         CH-5436B a=[Snow,Moon,Flower,Sky,Sun] ex=2 ← 5 属性（2 个点可拆成 1 雪 + 1 月）
+         IT-0205  a=[Snow]                ex=0  ← 0 点（付不了任何成本）
+         CH-3814  a=[Star]                ex=2  ← 無属性（不能顶替雪）
+         CH-1988  a=[Sun]                 ex=2  ← 2 点日
+       EV-9101 / EV-9102：不在 cards.json（占位号）→ 走「数据缺失」路径。
+       ⚠️ 每条断言用**各自独立的卡**：宣言卡声明一次就离手，费用卡付一次就进宣言区/墓地，都不能复用；
+          被**拒绝**的支付不消耗卡（零副作用），所以同一张卡可以先当反例、再当正例。 */
+    const DECK_P = ['CH-0009', 'CH-0011', 'CH-0012', 'CH-0116', 'CH-5102', 'CH-2855',
+      'CH-2859A', 'CH-0072', 'CH-4354B', 'CH-5436B', 'IT-0205', 'CH-3814', 'CH-1988'];
     let p = await O1([{ op: 'init', open: 0, cards: DECK_P }]);
     p = await O1([{ op: 'draw', n: DECK_P.length }]);
     const PI = {};
     for (const c of handP(p)) PI[c.c] = c.i;
 
-    /* P-01 属性对得上 → 通过（正向对照，防「一律拒绝」假绿） */
+    /* P-01 EX=2 单属性卡付「该属性 2 点」→ 付清（★ 判别点：旧口径只算 1 点 ⇒ 会拒） */
     let dd = await O1([{ op: 'declare', ids: [PI['CH-0009']], slot: 'H' }]);   // cost=[Snow,Snow]
-    dd = await O1([{ op: 'payCost', seq: 1, ids: [PI['CH-2859A'], PI['CH-1532']] }]);
+    dd = await O1([{ op: 'payCost', seq: 1, ids: [PI['CH-2859A']] }]);        // a=[Snow] ex=2
     const it01 = itemP(dd);
-    chk('P-01', '属性对得上：CH-0009（cost=[Snow,Snow]）用两张 a=[Snow] 的卡支付 → 付清',
-      'warn 里没有任何 payCost 拒绝；该条 paid===true；两张费用卡都进 decl（pd===1）且离开手牌',
+    chk('P-01', 'EX=2 单属性卡付「该属性 2 点」→ 付清：CH-0009（cost=[Snow,Snow]）用一张 a=[Snow] ex=2 的卡支付',
+      'warn 里没有任何 payCost 拒绝；该条 paid===true；费用卡进 decl（pd===1）且离开手牌',
       `warn=${JSON.stringify(warnP(dd).map(x => x.msg))}；paid=${JSON.stringify(it01.paid)}；`
       + `decl 费用卡=${JSON.stringify(declP(dd).map(c => ({ c: c.c, pd: c.pd })))}；`
-      + `仍在手牌=${[PI['CH-2859A'], PI['CH-1532']].some(i => handP(dd).some(c => c.i === i))}`,
+      + `仍在手牌=${handP(dd).some(c => c.i === PI['CH-2859A'])}`,
       !warnP(dd).some(x => x.op === 'payCost') && it01.paid === true
-      && declP(dd).filter(c => Number(c.pd) === 1).length >= 2
-      && ![PI['CH-2859A'], PI['CH-1532']].some(i => handP(dd).some(c => c.i === i)),
-      '一个把所有人都拒掉的阀会让 P-02 假绿，而玩家的正常付费全部变成死键 —— 正向对照必须同时存在');
+      && declP(dd).filter(c => Number(c.pd) === 1).length >= 1
+      && !handP(dd).some(c => c.i === PI['CH-2859A']),
+      '这是「EX 口径」的判别点：CH-2859A 的 ex=2 ⇒ 破弃产生 2 点雪 ⇒ 2 点需求一次付清。'
+      + '旧口径（每个属性符号各 1 点）只给 1 点 ⇒ 必拒。'
+      + '所以这条**不能**用「单属性 EX=1」的卡 —— 那种卡在两种口径下等价，测了等于没测');
 
-    /* P-02 属性对不上 → 拒绝（这是 P1 的核心判据）
-       清链后用 CH-5008（cost=[Flower,Flower]）申报新链，再拿**雪**属性的卡去付 → 属性不符。 */
+    /* P-02 EX=1 单属性卡付「该属性 2 点」→ 拒（点数不够；反向对照） */
     await O2([{ op: 'pass' }]); await O1([{ op: 'resolve' }]);      // 清链
-    dd = await O1([{ op: 'declare', ids: [PI['CH-5008']], slot: 'H' }]);   // 需要花×2
+    dd = await O1([{ op: 'declare', ids: [PI['CH-0011']], slot: 'H' }]);   // cost=[Snow,Snow]
     const rev02 = dd.rev;
-    const bad02 = await O1([{ op: 'payCost', seq: 1, ids: [PI['CH-5395'], PI['CH-5224']] }]);   // 付的是雪
+    const bad02 = await O1([{ op: 'payCost', seq: 1, ids: [PI['CH-0072']] }]);   // a=[Snow] ex=1
     const w02 = warnP(bad02);
-    chk('P-02', '属性对不上：CH-5008（需 Flower×2）拿两张 a=[Snow] 的卡支付 → 被拒',
-      'warn 含「支付的属性不足」；rev **不变**；该条 paid 仍不为 true；'
-      + '两张卡仍在手牌、**没有**进宣言区（拒绝必须零副作用）',
+    chk('P-02', 'EX=1 单属性卡付「该属性 2 点」→ 被拒：CH-0011（cost=[Snow,Snow]）只付一张 a=[Snow] ex=1 的卡',
+      'warn 含「支付的属性不足」且还差 1 点；rev **不变**；该条 paid 仍不为 true；'
+      + '那张卡仍在手牌、**没有**进宣言区（拒绝必须零副作用）',
       `warn=${JSON.stringify(w02.map(x => x.msg))}；rev ${rev02}→${bad02.rev}；`
-      + `paid=${JSON.stringify(itemP(bad02).paid)}；仍在手牌=${[PI['CH-5395'], PI['CH-5224']].every(i => handP(bad02).some(c => c.i === i))}；`
-      + `进宣言区=${[PI['CH-5395'], PI['CH-5224']].some(i => declP(bad02).some(c => c.i === i))}`,
-      w02.some(x => x.op === 'payCost' && /属性不足/.test(x.msg || ''))
-      && bad02.rev === rev02
-      && itemP(bad02).paid !== true
-      && [PI['CH-5395'], PI['CH-5224']].every(i => handP(bad02).some(c => c.i === i))
-      && ![PI['CH-5395'], PI['CH-5224']].some(i => declP(bad02).some(c => c.i === i)),
-      '这条就是 P1 的立项理由：以前只验「卡在自己手牌」，任意颜色的卡都能付任意需求，'
-      + '等于费用属性纸面存在；拒绝还必须在压快照前分流（rev 不变、卡不动），否则玩家白丢两张手牌还看不到变化');
+      + `paid=${JSON.stringify(itemP(bad02).paid)}；仍在手牌=${handP(bad02).some(c => c.i === PI['CH-0072'])}；`
+      + `进宣言区=${declP(bad02).some(c => c.i === PI['CH-0072'])}`,
+      w02.some(x => x.op === 'payCost' && /属性不足/.test(x.msg || '') && /1 点/.test(x.msg || ''))
+      && bad02.rev === rev02 && itemP(bad02).paid !== true
+      && handP(bad02).some(c => c.i === PI['CH-0072'])
+      && !declP(bad02).some(c => c.i === PI['CH-0072']),
+      'EX=1 的卡只出 1 点，付 2 点需求当然不够 —— 这条是「点数」与「属性」必须一起判的反向对照。'
+      + '拒绝还必须在压快照前分流（rev 不变、卡不动），否则玩家白丢一张手牌还看不到变化');
 
-    /* P-03 数量不足 → 拒绝（属性对但点数不够）：CH-5008 需花×2，只付 1 张花卡 */
-    const rev03 = bad02.rev;
-    const few03 = await O1([{ op: 'payCost', seq: 1, ids: [PI['CH-4020']] }]);
-    const w03 = warnP(few03);
-    chk('P-03', '数量不足：CH-5008 需要 2 点花，只付 1 张 a=[Flower] → 被拒',
-      'warn 含「支付的属性不足」且点数为 1；rev 不变；卡仍在手牌',
-      `warn=${JSON.stringify(w03.map(x => x.msg))}；rev ${rev03}→${few03.rev}；仍在手牌=${handP(few03).some(c => c.i === PI['CH-4020'])}`,
-      w03.some(x => x.op === 'payCost' && /属性不足/.test(x.msg || '') && /1 点/.test(x.msg || ''))
-      && few03.rev === rev03 && handP(few03).some(c => c.i === PI['CH-4020']),
-      '「点数够就行」是另一条错误判据：1 点花并不能付 2 点花 —— 数量与属性必须一起判（1240 的「内容を満たす」）');
+    /* P-03 EX=2 **双属性**卡 → 它的 2 个点可以全给同一个属性（拆分/不拆分都合法） */
+    const dd03 = await O1([{ op: 'payCost', seq: 1, ids: [PI['CH-4354B']] }]);   // a=[Snow,Flower] ex=2
+    const it03 = itemP(dd03);
+    chk('P-03', 'EX=2 双属性卡付「2 点雪」→ 付清：CH-4354B（a=[Snow,Flower] ex=2）破弃后 2 个点全给雪',
+      'warn 里没有 payCost 拒绝；该条 paid===true；费用卡离开手牌',
+      `warn=${JSON.stringify(warnP(dd03).map(x => x.msg))}；paid=${JSON.stringify(it03.paid)}；`
+      + `decl 费用卡=${JSON.stringify(declP(dd03).map(c => ({ c: c.c, pd: c.pd })))}；`
+      + `仍在手牌=${handP(dd03).some(c => c.i === PI['CH-4354B'])}`,
+      !warnP(dd03).some(x => x.op === 'payCost') && it03.paid === true
+      && !handP(dd03).some(c => c.i === PI['CH-4354B']),
+      '★ 判别点：双属性卡在旧口径下只值「雪 1 点 + 花 1 点」⇒ 雪只有 1 点 ⇒ 必拒；'
+      + 'EX 口径下它出 2 个点，2 点雪一次付清。'
+      + '这条同时钉住「点数按 ex 算、不是按属性个数算」—— 两种口径在这里结论相反');
 
-    /* P-04 無属性卡不能顶替其他属性（规则 283，方向性判据）
-       CH-5008 需要 2 点花；拿 a=[Star] 的卡去付 → 必须被拒（無属性卡不顶替其他属性）。 */
-    const rev04 = bad02.rev;
-    const star04 = await O1([{ op: 'payCost', seq: 1, ids: [PI['CH-3814']] }]);
-    const w04 = warnP(star04);
-    chk('P-04', '無属性支付卡不能顶替其他属性：a=[Star] 的卡付 Flower 需求 → 被拒（规则 283）',
-      'warn 含「支付的属性不足」；rev 不变；那张 Star 卡仍在手牌',
-      `warn=${JSON.stringify(w04.map(x => x.msg))}；rev ${rev04}→${star04.rev}；仍在手牌=${handP(star04).some(c => c.i === PI['CH-3814'])}`,
+    /* P-04 EX=0 的卡付任何需求 → 拒（★ 判别点：旧口径下它还能值 1 点） */
+    await O2([{ op: 'pass' }]); await O1([{ op: 'resolve' }]);
+    dd = await O1([{ op: 'declare', ids: [PI['CH-0012']], slot: 'H' }]);   // cost=[Snow,Snow]
+    const rev04 = dd.rev;
+    const bad04 = await O1([{ op: 'payCost', seq: 1, ids: [PI['IT-0205']] }]);   // a=[Snow] ex=0
+    const w04 = warnP(bad04);
+    chk('P-04', 'EX=0 的卡付任何需求 → 被拒：IT-0205（a=[Snow] ex=0）付 CH-0012 的 2 点雪',
+      'warn 含「支付的属性不足」；rev **不变**；该条 paid 仍不为 true；那张卡仍在手牌',
+      `warn=${JSON.stringify(w04.map(x => x.msg))}；rev ${rev04}→${bad04.rev}；`
+      + `paid=${JSON.stringify(itemP(bad04).paid)}；仍在手牌=${handP(bad04).some(c => c.i === PI['IT-0205'])}`,
       w04.some(x => x.op === 'payCost' && /属性不足/.test(x.msg || ''))
-      && star04.rev === rev04 && handP(star04).some(c => c.i === PI['CH-3814']),
-      '方向很容易写反：规则 282/285 说的是**需求侧**（無属性需求可被任意属性满足），'
+      && bad04.rev === rev04 && itemP(bad04).paid !== true
+      && handP(bad04).some(c => c.i === PI['IT-0205']),
+      '★ 判别点：EX=0 的卡破弃产生 **0 点**，所以它付不了任何成本（旧口径下它还值 1 点 ⇒ 会过）。'
+      + '这条是「EX=0 不可用于支付」这条裁决的唯一守门 —— 一旦有人写成「ex 缺失就按 1 点算」，它立刻红');
+
+    /* P-05 無属性支付卡不能顶替其他属性（方向性判据，规则 283） */
+    const star05 = await O1([{ op: 'payCost', seq: 1, ids: [PI['CH-3814']] }]);   // a=[Star] ex=2
+    const w05 = warnP(star05);
+    chk('P-05', '無属性支付卡不能顶替其他属性：a=[Star] ex=2 的卡付 2 点雪 → 被拒',
+      'warn 含「支付的属性不足」；rev 不变；那张 Star 卡仍在手牌',
+      `warn=${JSON.stringify(w05.map(x => x.msg))}；rev ${rev04}→${star05.rev}；`
+      + `仍在手牌=${handP(star05).some(c => c.i === PI['CH-3814'])}`,
+      w05.some(x => x.op === 'payCost' && /属性不足/.test(x.msg || ''))
+      && star05.rev === rev04 && handP(star05).some(c => c.i === PI['CH-3814']),
+      '方向很容易写反：282/285 说的是**需求侧**（無属性需求可被任意属性满足），'
       + '而 283 明写無属性**卡**不顶替其他属性。写成「Star = 万能支付」会让 476 张卡变成任意门，付费判定形同虚设');
 
-    /* P-05 数据缺失（卡不在 cards.json）→ 放行（软辅助纪律，与 P0-b 同源） */
+    /* P-06 点可拆分到多个属性：一张 5 属性 EX=2 的卡付「1 雪 + 1 月」 */
+    await O2([{ op: 'pass' }]); await O1([{ op: 'resolve' }]);
+    dd = await O1([{ op: 'declare', ids: [PI['CH-0116']], slot: 'H' }]);   // cost=[Snow,Moon]
+    const dd06 = await O1([{ op: 'payCost', seq: 1, ids: [PI['CH-5436B']] }]);   // 5 属性 ex=2
+    const it06 = itemP(dd06);
+    chk('P-06', '点可拆分：一张 ex=2 的卡付「1 点雪 + 1 点月」→ 付清（CH-5436B 的 2 点拆给两个属性）',
+      'warn 里没有 payCost 拒绝；该条 paid===true；费用卡离开手牌',
+      `warn=${JSON.stringify(warnP(dd06).map(x => x.msg))}；paid=${JSON.stringify(it06.paid)}；`
+      + `decl 费用卡=${JSON.stringify(declP(dd06).map(c => ({ c: c.c, pd: c.pd })))}；`
+      + `仍在手牌=${handP(dd06).some(c => c.i === PI['CH-5436B'])}`,
+      !warnP(dd06).some(x => x.op === 'payCost') && it06.paid === true
+      && !handP(dd06).some(c => c.i === PI['CH-5436B']),
+      '这条钉的是**分配**语义：一张卡的 ex 个点可以拆到多个属性（FAQ「破棄ＥＸ２の…可按不同属性分别支付」）。'
+      + '写成「一张卡只能顶一个属性 1 点」的实现这里会红 —— 而顺序贪心（旧口径）也会红，'
+      + '因为它会先把 2 点全塞给雪、月那份拿不到');
+
+    /* P-07 余剰可付：2 点付 1 点需求 → 允许（余剰浪费，不得挪用） */
+    await O2([{ op: 'pass' }]); await O1([{ op: 'resolve' }]);
+    dd = await O1([{ op: 'declare', ids: [PI['CH-5102']], slot: 'H' }]);   // cost=[Sun]
+    const dd07 = await O1([{ op: 'payCost', seq: 1, ids: [PI['CH-1988']] }]);   // a=[Sun] ex=2
+    const it07 = itemP(dd07);
+    chk('P-07', '余剰可付：ex=2 的卡付「1 点日」需求 → 付清（多出的 1 点浪费，但不得挪用）',
+      'warn 里没有 payCost 拒绝；该条 paid===true；费用卡离开手牌',
+      `warn=${JSON.stringify(warnP(dd07).map(x => x.msg))}；paid=${JSON.stringify(it07.paid)}；`
+      + `仍在手牌=${handP(dd07).some(c => c.i === PI['CH-1988'])}`,
+      !warnP(dd07).some(x => x.op === 'payCost') && it07.paid === true
+      && !handP(dd07).some(c => c.i === PI['CH-1988']),
+      '规则 p12 的 NOTES：「支払われたコストは余剰しても、他の処理に使い回せません」'
+      + '⇒ 允许超额，但余下的点不能挪给别条宣言用。所以这条只能验「允许多付」，'
+      + '不能验「余量可存着」（那是另一条规则的事）');
+
+    /* P-08 需求侧的無属性通配：任意属性的点都能满足無属性需求（方向与 P-05 相反） */
+    await O2([{ op: 'pass' }]); await O1([{ op: 'resolve' }]);
+    dd = await O1([{ op: 'declare', ids: [PI['CH-2855']], slot: 'G' }]);   // cost=[Star]
+    const dd08 = await O1([{ op: 'payCost', seq: 1, ids: [PI['CH-0072']] }]);   // a=[Snow] ex=1
+    const it08 = itemP(dd08);
+    chk('P-08', '需求侧的無属性通配：CH-2855（cost=[Star]）拿一张 a=[Snow] 的卡支付 → 付清',
+      'warn 里没有 payCost 拒绝；该条 paid===true；费用卡离开手牌',
+      `warn=${JSON.stringify(warnP(dd08).map(x => x.msg))}；paid=${JSON.stringify(it08.paid)}；`
+      + `仍在手牌=${handP(dd08).some(c => c.i === PI['CH-0072'])}`,
+      !warnP(dd08).some(x => x.op === 'payCost') && it08.paid === true
+      && !handP(dd08).some(c => c.i === PI['CH-0072']),
+      '与 P-05 是一对：282/285 讲**需求侧**（無属性需求可被任意属性满足），283 讲**支付侧**'
+      + '（無属性卡不顶替其他属性）。两条一起写才防得住「方向写反」—— 只写一条的话，'
+      + '把 Star 当万能支付、或把 Star 需求当只能 Star 付，都会有一条红');
+
+    /* P-09 数据缺失（卡不在 cards.json）→ 放行（软辅助纪律） */
     await O2([{ op: 'pass' }]); await O1([{ op: 'resolve' }]);
     let dp = await O1([{ op: 'init', open: 0, cards: ['CH-0009', 'EV-9101', 'EV-9102'] }]);
     dp = await O1([{ op: 'draw', n: 3 }]);
     const DI5 = {}; for (const c of handP(dp)) DI5[c.c] = c.i;
     dp = await O1([{ op: 'declare', ids: [DI5['CH-0009']], slot: 'H' }]);
-    const rev05 = dp.rev;
     dp = await O1([{ op: 'payCost', seq: 1, ids: [DI5['EV-9101'], DI5['EV-9102']] }]);
-    chk('P-05', '数据缺失放行：支付卡不在 cards.json（EV-9101/9102，查不到 a[]）→ 不拦',
+    chk('P-09', '数据缺失放行：支付卡不在 cards.json（EV-9101/9102，查不到 a[]/ex）→ 不拦',
       'warn 里没有「属性不足」；该条 paid===true（缺数据一律放行，绝不把正常操作变死键）',
       `warn=${JSON.stringify(warnP(dp).map(x => x.msg))}；paid=${JSON.stringify(itemP(dp).paid)}`,
       !warnP(dp).some(x => /属性不足/.test(x.msg || '')) && itemP(dp).paid === true,
-      '软辅助纪律（docs/19 §3.4 / docs/32 §3.1）：数据文件读不到或缺一条记录就拒付费，'
-      + '会让每个新卡包上线当天变成「一张都付不了」。宁可漏拦，不可误杀 —— 与 P0-b 的缺记录放行同一条');
+      '软辅助纪律：数据文件读不到或缺一条记录就拒付费，会让每个新卡包上线当天变成「一张都付不了」。'
+      + '宁可漏拦，不可误杀 —— 与 P0-b 的缺记录放行同一条');
   }
 
   /* ---------- K. P2-b 能力对应（无卡支路，docs/32 §9 / 规则 1105 第一・第二类） ----------

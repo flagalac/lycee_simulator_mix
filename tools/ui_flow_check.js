@@ -2187,7 +2187,13 @@ function tapOps(w) {
     const psWarm = sent.filter(o => o.op === 'warmup').length;
     const psSelf = sent.filter(o => o.op === 'turnPass').length;
 
-    // 静态断言①：api.php 的 case 'phaseNext' / case 'turnPass' 里不得有任何抽牌动作
+    // 静态断言①：api.php 的 case 'phaseNext' 块里不得有任何抽牌动作；
+    // case 'turnPass' 块里的抽牌**只许出现在 roomIsAuto() 门控之内**。
+    // 🚨 2026-12-24 收窄口径（配套 T-034 / 裁决 3-A，docs/46 §3.4）：原判据是「两块里一处抽牌都不许有」；
+    //    但同日的裁决推翻了 2026-10-30 的「抽牌绝不自动」—— auto 模式下回合开始由服务端自动抽
+    //    （抽完仍建 pending 响应窗口、**不进 main**，正面回应旧的「自动抽牌会替玩家决定响应窗口」）；
+    //    **manual 桌面一字不变**：所以守门改成「抽牌必须被 roomIsAuto() 门控」。
+    //    仍然禁止的两件事：① phaseNext 块里顺手抽牌；② turnPass 块里在门控之外抽牌（= manual 也自动抽）。
     const apiSrc = fs.readFileSync(path.join(ROOT, 'server', 'api.php'), 'utf8');
     const stripPhpComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '')
       .split('\n').map(l => l.replace(/\/\/.*$/, '')).join('\n');
@@ -2200,7 +2206,15 @@ function tapOps(w) {
     const DRAWY = /array_splice|\['hand'\]\s*=|\["hand"\]\s*=|'draw'|"draw"|抽牌|抽牌/;
     const nxBlk = stripPhpComments(caseBlock('phaseNext') || '');
     const psBlk = stripPhpComments(caseBlock('turnPass') || '');
-    const phpClean = !!nxBlk && !!psBlk && !DRAWY.test(nxBlk) && !DRAWY.test(psBlk);
+    const drawAt = (blk) => {
+      const out = []; const re = new RegExp(DRAWY.source, 'g'); let m;
+      while ((m = re.exec(blk))) out.push(m.index);
+      return out;
+    };
+    const nxDraws = drawAt(nxBlk), psDraws = drawAt(psBlk);
+    const psGate = psBlk.indexOf('roomIsAuto(');          // 「automatic」的唯一门控
+    const phpClean = !!nxBlk && !!psBlk && nxDraws.length === 0
+      && psDraws.length > 0 && psGate >= 0 && psDraws.every(i => i > psGate);
 
     // 静态断言②：前端两个增强层里，任何「自动触发点」附近都不许出现 warmup
     const jsAutoWarm = (src) => {
@@ -2218,13 +2232,14 @@ function tapOps(w) {
 
     chk('L-U19', '禁止自动抽牌（Master 2026-10-30 裁决）：抽牌只能由玩家点按钮触发',
       '① #btnWarmup 存在且带 onclick，点击真的发出 {op:"warmup"}（路径是「点一下才抽」）；'
-      + '② 点「下一阶段」后只抓到 phaseNext、点「回合结束（交棒）」后只抓到 turnPass，两次都没有 warmup；'
-      + '③ api.php 的 case phaseNext / case turnPass 两个块（去注释后）不含任何抽牌动作'
-      + '（array_splice / hand= / draw / 抽牌 / 抽牌）；'
+      + '② 点「下一阶段」后只抓到 phaseNext、点「回合结束（交棒）」后只抓到 turnPass，两次都没有 warmup（前端不代抽）；'
+      + '③ api.php：case phaseNext 块（去注释后）**零**抽牌动作；case turnPass 块里的抽牌必须被 roomIsAuto() 门控'
+      + '（manual 桌面仍不许自动抽 —— 2026-12-24 裁决只放开了 auto 模式那一档）；'
       + '④ extras.js 与 rules.js 里 MutationObserver / setInterval / setTimeout / addEventListener 之后 800 字内都不出现 warmup',
       `①btnWarmup=${!!btnW}(handler=${wHandler})、wire=${JSON.stringify(warmWire)}；`
       + `②phaseNext：warmup ${nxWarm} 次 / phaseNext ${nxSelf} 次；turnPass：warmup ${psWarm} 次 / turnPass ${psSelf} 次；`
-      + `③php 静态=${phpClean}（phaseNext 块 ${nxBlk.length} 字 / turnPass 块 ${psBlk.length} 字）；`
+      + `③php 静态=${phpClean}（phaseNext 块 ${nxBlk.length} 字·抽牌点 ${nxDraws.length} 个 / `
+      + `turnPass 块 ${psBlk.length} 字·抽牌点 ${psDraws.length} 个·roomIsAuto 门控位置 ${psGate}）；`
       + `④前端自动触发点命中=${JSON.stringify(exBad)}/${JSON.stringify(ruBad)}`,
       !!btnW && wHandler && !!warmWire
       && nxWarm === 0 && nxSelf >= 1 && psWarm === 0 && psSelf >= 1
@@ -4157,6 +4172,246 @@ function tapOps(w) {
       await sleep(60);
       db.n.dom.window.close();
     }
+  }
+
+  /* ─────── T-035 · auto 模式隐藏手动入口 + 重置确认（docs/46 §2.4 / §3.4 裁决）───────
+     判据只有一处：window.LyceeApp.hideManualEntries() = autoResolveOn() && roomModeAuto()。
+     所以**同一间房**就能把两种状态跑完：manual（act=create 不传 mode）→ setMode auto → setMode manual。
+     🚨 extras.js 必须在场（boot({extras:true})）：它是 #btnWarmup/#btnPhaseNext/#btnTurnPass 的
+        **第二个创建方**（规则辅助被关 / 不在场时它兜底注入）。只改 rules.js 藏不干净。
+     🚨 隐藏 = 条件渲染（节点根本不进 DOM），不是 display:none —— 所以断言一律用 getElementById 为 null。 */
+  section('T-035 · auto 模式隐藏手动入口 + 重置确认');
+  {
+    const rm35 = await (await fetch(API + '?act=create', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ player: 'UIt35', name: 'QA-t35隐藏入口', pass: '' }),   // 不传 mode → 服务端 manual
+    })).json();
+    roomsCreated[rm35.room] = true;
+    const c35 = await boot({ extras: true });
+    stubTableRect(c35.w);
+    const w35 = c35.w, sent35 = tapOps(w35);
+    w35.eval(`me = {seat:'1', token:'${rm35.token}', room:'${rm35.room}', pass:''}; $("#lobby").hidden=true; $("#tableScreen").hidden=false; startPolling();`);
+    await sleep(1100);
+
+    // 造一个「旧式宣言区条目」（幻影 + 费用卡）给 D 类菜单用：走真实 op（declAdd / declCost），
+    // 不往 S 里塞假数据 —— 假数据只能证明「菜单函数能读字段」，证明不了服务端吐出来的字段对得上。
+    await w35.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0001', 'CH-0002', 'CH-0003'] });
+    await w35.LyceeApp.op({ op: 'draw', n: 3 });
+    await sleep(220);
+    const hand35 = w35.LyceeApp.getState().zones['1'].hand;
+    const idPh35 = (hand35.find(c => c.c === 'CH-0001') || {}).i;
+    const idCo35 = (hand35.find(c => c.c === 'CH-0002') || {}).i;
+    await w35.LyceeApp.op({ op: 'move', ids: [idPh35], zone: 'field', slot: 'G' });
+    await w35.LyceeApp.op({ op: 'declAdd', id: idPh35 });
+    await sleep(200);
+    const seq35 = ((w35.LyceeApp.getState().zones['1'].decl || [])[0] || {}).dq;
+    await w35.LyceeApp.op({ op: 'declCost', seq: seq35, ids: [idCo35] });
+    await sleep(360);
+
+    const ids35 = () => ({
+      warm: !!w35.document.getElementById('btnWarmup'),        // 抽牌（A 类，该藏）
+      next: !!w35.document.getElementById('btnPhaseNext'),    // 下一阶段（A 类，该藏）
+      turnPass: !!w35.document.getElementById('btnTurnPass'),  // 交棒（裁决 2-B：绝不能藏）
+    });
+    // 右键自己宣言区第 1 条槽 → 取菜单文案（坐标与 A-U08/A-U09 同一套：330+130*0+65 / 470+18+(170-18)/2）
+    const declMenu35 = async () => {
+      const dz = w35.document.querySelector('#table .zone.decl-zone[data-seat="1"]');
+      if (!dz) return { ok: false, items: [] };
+      dz.dispatchEvent(new w35.MouseEvent('contextmenu', {
+        bubbles: true, cancelable: true, view: w35, button: 2, clientX: 395, clientY: 564,
+      }));
+      await sleep(240);
+      const items = Array.from(w35.document.querySelectorAll('#modalBox .mitem')).map(b => b.textContent);
+      w35.eval('closeModal()');
+      await sleep(60);
+      return { ok: true, items };
+    };
+
+    const m35Manual = ids35();
+    const menu35Manual = await declMenu35();
+    await w35.LyceeApp.op({ op: 'setMode', mode: 'auto' });      // 切成 auto（= 生产里顶栏开关开着建的房）
+    await sleep(420);
+    const m35Auto = ids35();
+    const menu35Auto = await declMenu35();
+    await w35.LyceeApp.op({ op: 'setMode', mode: 'manual' });    // 退回 manual（裁决 2-D 回归）
+    await sleep(420);
+    const m35Back = ids35();
+    const autoOn35 = w35.LyceeApp.autoResolveOn() === true;
+
+    /* 🚨 T-035 隐藏规则**最终口径**（任务卡 §0，覆盖裁决 2-A 的粗粒度表述）：
+       hideTurnBtn = hideManual() && !!S.turn.pending
+         · pending 存在 = 服务端已接管本回合开始阶段（抽牌已自动做掉、等玩家回答重置确认），
+           start → main 由 wakeupAll / wakeupSkip / wakeupDone 承担 → 这两枚与自动路径重复，不渲染；
+         · **没有 pending 时必须渲染**：#btnPhaseNext 是「主阶段 → 结束阶段」的**唯一**发送路径
+           （phaseNext 只有 #btnPhaseNext 的 onclick 在发，服务端不会自动推）—— auto 模式一律藏掉 = 死局。
+       所以这里（S.turn.pending 为 null）验的是「该在的在」，pending 的情形由 T35-06 / T35-07 验。 */
+    chk('T35-01', 'manual 模式三枚回合按钮都在；auto 模式**没有 turn.pending 时** #btnPhaseNext / #btnWarmup 必须仍在 DOM（防 main→end 死局）；#btnTurnPass 恒在',
+      'manual：{#btnWarmup, #btnPhaseNext, #btnTurnPass} 三枚都在；setMode auto 且 S.turn.pending 为 null：'
+      + '三枚**仍全在**（隐藏只在 pending 存在时发生）；再 setMode manual 后三枚仍在',
+      `manual=${JSON.stringify(m35Manual)} → auto（无 pending）=${JSON.stringify(m35Auto)}`
+      + ` → 回 manual=${JSON.stringify(m35Back)}（本地自动开关=${autoOn35}）`,
+      m35Manual.warm && m35Manual.next && m35Manual.turnPass
+      && m35Auto.warm && m35Auto.next && m35Auto.turnPass
+      && m35Back.warm && m35Back.next && m35Back.turnPass && autoOn35,
+      'phaseNext 在前端只有一条发送路径 —— #btnPhaseNext 的 onclick（rules.js / extras.js 两条创建路径同款）。'
+      + '主阶段是双边流转（TP 结束自己宣言 → 开放 NTP 窗口 → NTP 结束 → 进 end 阶段），服务端不会自动推。'
+      + '把 #btnPhaseNext 按「auto 模式一律不渲染」藏掉 = 主阶段永远进不了结束阶段 = 死局；'
+      + '真正该藏的是「pending 存在」那一档（那时 start→main 由 wakeupAll/wakeupDone 承担）');
+
+    chk('T35-02', 'D 类两项（「确认支付（→ 墓地）」=declPay / 「移除幻影」=declClear）在 auto 模式下不 push；manual 模式原样',
+      'manual：右键旧式宣言槽的菜单里含「确认支付」「移除幻影」；setMode auto 后同一槽的菜单**两项都不出现**'
+      + '（只读的「查看该条费用卡…」仍在，说明菜单本身是弹出来了的）',
+      `manual 菜单=${JSON.stringify(menu35Manual.items)}；auto 菜单=${JSON.stringify(menu35Auto.items)}`,
+      menu35Manual.ok && menu35Auto.ok
+      && menu35Manual.items.some(t => /^确认支付/.test(t)) && menu35Manual.items.some(t => /^移除幻影/.test(t))
+      && !menu35Auto.items.some(t => /^确认支付/.test(t)) && !menu35Auto.items.some(t => /^移除幻影/.test(t))
+      && menu35Auto.items.some(t => /查看该条费用卡/.test(t)),
+      'declPay 会绕过 chain 的 paid 校验直接搬卡（docs/46 §2.3），auto 模式留着它等于给费用开了一个后门；'
+      + '但 manual 桌面正是靠这两项在玩，所以只能按模式条件渲染、不能删功能（裁决 2-D）');
+
+    /* ── 重置确认弹窗（T-034 契约 turn.pending；服务端在 auto 模式交棒后产生它）──
+       服务端此刻还不一定产生 pending（T-034 并行在做），所以这里**本地注入 pending 再重画**：
+       验的是前端判据与三选项的 op 名，不是服务端的状态机（那是 e2e_autoround_check 的活）。
+       注入前先 clearInterval(polling) 冻住轮询，否则下一拍 state 回来会把 pending 冲成 null。 */
+    w35.eval('clearInterval(polling)');
+    await sleep(70);
+    const injectPd35 = pd => { w35.eval(`S.turn.pending = ${JSON.stringify(pd)}; renderTable();`); };
+    const clickEl35 = el => el && el.dispatchEvent(new w35.MouseEvent('click', { bubbles: true, cancelable: true, view: w35 }));
+
+    /* ── T35-06 · auto 模式 + turn.pending 存在 → 两枚按钮**都不在 DOM**（rules.js 这条创建路径）──
+       轮询已冻结，所以 S.mode 可以直接本地置成 auto（等价于这间房本来就跑在 auto 模式）；
+       pending 同样是注入的（服务端此刻不一定已经产生它）。判据里的两把锁都要开才隐藏：
+       hideManualEntries() = autoResolveOn()（顶栏开关，本用例为默认开）&& roomModeAuto()（S.mode==='auto'）。 */
+    w35.eval(`S.mode = 'auto';`);
+    injectPd35({ type: 'wakeup', seat: '1', ts: 880 });
+    await sleep(220);
+    const m35PdAuto = ids35();
+    injectPd35(null);                     // 没有 pending 了（= 已进主阶段）→ 两枚必须立刻回来
+    await sleep(220);
+    const m35PdGone = ids35();
+
+    chk('T35-06', 'auto 模式 + turn.pending 存在 → #btnWarmup / #btnPhaseNext **不进 DOM**（getElementById 为 null，不是 display:none）；pending 清掉（进主阶段）后两枚立刻回到 DOM',
+      'S.mode="auto" 且 S.turn.pending={type:"wakeup",seat:"1",ts:880} → #btnWarmup 与 #btnPhaseNext 都是 null、'
+      + '#btnTurnPass 仍在；把 pending 置回 null 再重画 → #btnWarmup 与 #btnPhaseNext 都回到 DOM',
+      `auto + pending=${JSON.stringify(m35PdAuto)}；auto + 无 pending=${JSON.stringify(m35PdGone)}`,
+      m35PdAuto.warm === false && m35PdAuto.next === false && m35PdAuto.turnPass === true
+      && m35PdGone.warm === true && m35PdGone.next === true && m35PdGone.turnPass === true,
+      '隐藏只发生在「pending 存在」这一档：那时服务端已经自动抽过牌（turn.drawn=true，抽牌按钮本来就轮不到玩家），'
+      + '而 start → main 改由 wakeupAll / wakeupDone 推进；pending 一消失（进主阶段）就必须把 #btnPhaseNext 还原 —— '
+      + '否则主阶段没有出口（服务端不会自动推 phaseNext）= 死局');
+
+    /* ── T35-07 · 规则辅助关掉（extras.js 兜底建按钮那条路径）+ auto + pending → 同样两枚都不在 DOM ──
+       #btnWarmup / #btnPhaseNext / #btnTurnPass 有**两个**创建方：rules.js 与 extras.js（后者带
+       data-extras-turn="1"，在规则辅助被关 / rules 缺席时接管）。只改 rules.js 的话，这条路径照样把
+       按钮冒出来 —— 所以「藏」必须两只手都做，且判据共用 app.js 导出的同一份 hideManualEntries()。 */
+    const fbIds35 = () => {
+      const out = {};
+      for (const id of ['btnPhaseNext', 'btnWarmup', 'btnTurnPass']) {
+        const b = w35.document.getElementById(id);
+        out[id] = !b ? null : (b.dataset.extrasTurn === '1' ? 'extras' : 'rules');
+      }
+      return out;
+    };
+    w35.LyceeRules.setEnabled(false);
+    await sleep(160);
+    w35.LyceeExtras.updateTurnUI();       // 兜底注入（此刻无 pending → 三枚全建，且都是 extras 自建）
+    await sleep(140);
+    const fb35All = fbIds35();
+    injectPd35({ type: 'wakeup', seat: '1', ts: 881 });
+    w35.LyceeExtras.updateTurnUI();
+    await sleep(200);
+    const fb35Hide = fbIds35();
+    injectPd35(null);
+    w35.LyceeExtras.updateTurnUI();
+    await sleep(200);
+    const fb35Back = fbIds35();
+    w35.LyceeRules.setEnabled(true);      // 复原：容器收回 rules.js
+    await sleep(180);
+
+    chk('T35-07', 'extras.js 兜底路径（规则辅助关）+ auto + pending → #btnPhaseNext / #btnWarmup 同样不在 DOM；pending 清掉后兜底按钮自己建回来',
+      'LyceeRules.setEnabled(false) 后由 extras 建出三枚 data-extras-turn 按钮；注入 turn.pending 再同步 → '
+      + '#btnPhaseNext 与 #btnWarmup 为 null，只剩 #btnTurnPass（仍带 data-extras-turn="1"）；'
+      + '把 pending 清回 null 再同步 → 三枚都被 extras 重新建回来',
+      `无 pending=${JSON.stringify(fb35All)}；auto+pending=${JSON.stringify(fb35Hide)}；清掉 pending=${JSON.stringify(fb35Back)}`,
+      fb35All.btnPhaseNext === 'extras' && fb35All.btnWarmup === 'extras' && fb35All.btnTurnPass === 'extras'
+      && fb35Hide.btnPhaseNext === null && fb35Hide.btnWarmup === null && fb35Hide.btnTurnPass === 'extras'
+      && fb35Back.btnPhaseNext === 'extras' && fb35Back.btnWarmup === 'extras' && fb35Back.btnTurnPass === 'extras',
+      '「同一个容器只能有一个建节点的人」：rules.js 在场且辅助开着时它建，辅助关掉时 extras.js 兜底建。'
+      + '隐藏若只做在 rules.js，玩家一关规则辅助，auto 模式下那两枚手动入口就又冒出来了（藏了个寂寞）');
+
+    injectPd35({ type: 'wakeup', seat: '1', ts: 901 });
+    await sleep(140);
+    const mw35 = w35.document.querySelector('#modalBox');
+    const mwOpen35 = w35.document.querySelector('#modal').hidden === false;
+    const mwTitle35 = ((mw35.querySelector('h3') || {}).textContent || '');
+    const mwBtn35 = ['#wakeupAskAll', '#wakeupAskSkip', '#wakeupAskDone']
+      .map(s => { const b = mw35.querySelector(s); return b ? b.textContent : null; });
+    const mwFocus35 = w35.document.activeElement === mw35.querySelector('#wakeupAskSkip');
+    const mwTxt35 = (mw35.textContent || '') + '|'
+      + Array.from(mw35.querySelectorAll('[title]')).map(e => e.getAttribute('title') || '').join('|');
+    const mwRuleHit35 = /规则\s*[0-9０-９]/.test(mwTxt35);
+
+    chk('T35-03', '重置确认弹窗：开启条件 = S.turn.pending{type:"wakeup"} 且 seat 是自己；三枚选项文案齐全、默认焦点在「部分重置（我自选）」、文案不带规则行号',
+      'pending.type="wakeup"、seat="1"（本人）→ #modal 打开，标题含「是否自动重置全部角色」，'
+      + '三枚按钮文案分别为「全部重置并进入主要阶段」「部分重置（我自选）」「不重置，直接进入主要阶段」；'
+      + 'document.activeElement 是「部分重置（我自选）」；弹窗可见文本与 title 都不含「规则 + 数字」',
+      `modal 打开=${mwOpen35}；标题=${JSON.stringify(mwTitle35)}；按钮=${JSON.stringify(mwBtn35)}；`
+      + `默认焦点在部分重置=${mwFocus35}；命中规则行号=${mwRuleHit35}`,
+      mwOpen35 && /是否自动重置全部角色/.test(mwTitle35)
+      && mwBtn35[0] === '全部重置并进入主要阶段'
+      && mwBtn35[1] === '部分重置（我自选）'
+      && mwBtn35[2] === '不重置，直接进入主要阶段'
+      && mwFocus35 && !mwRuleHit35,
+      '裁决 3-C：默认选项必须是「否」——「全部唤醒」是有后果的选择（吃过 [T] 的角色会被重置），'
+      + '默认焦点落在「全部重置」上等于替玩家按了回车；文案铁律见 AGENTS.md §4');
+
+    // 三枚选项各自发的 op 名（契约冻结：wakeupAll / wakeupSkip / wakeupDone）
+    const opOf35 = async (sel, ts) => {
+      sent35.length = 0;
+      injectPd35({ type: 'wakeup', seat: '1', ts });
+      await sleep(120);
+      clickEl35(w35.document.querySelector(sel));
+      await sleep(280);
+      return sent35.map(o => o.op).filter(n => /^wakeup/.test(n));
+    };
+    const wireAll35 = await opOf35('#wakeupAskAll', 902);
+    const wireSkip35 = await opOf35('#wakeupAskSkip', 903);
+    const wireDone35 = await opOf35('#wakeupAskDone', 904);
+    chk('T35-04', '弹窗三选项各自发出的 op 名：「全部重置并进入主要阶段」→ wakeupAll；「部分重置（我自选）」→ wakeupSkip；「不重置，直接进入主要阶段」→ wakeupDone',
+      '依次点三枚按钮，wire 里分别出现且只出现一条 wakeupAll / wakeupSkip / wakeupDone（前端不许自造第四个 op 名）',
+      `全部重置=${JSON.stringify(wireAll35)}；部分重置=${JSON.stringify(wireSkip35)}；不重置=${JSON.stringify(wireDone35)}`,
+      wireAll35.length === 1 && wireAll35[0] === 'wakeupAll'
+      && wireSkip35.length === 1 && wireSkip35[0] === 'wakeupSkip'
+      && wireDone35.length === 1 && wireDone35[0] === 'wakeupDone',
+      '🚨 契约缺口已登记：「不重置直接进 main」在 T-034 的 op 表里没有专属 op（wakeupDone 的语义是 '
+      + '「partial 完毕 → 进 main」），这里按主控指示复用 wakeupDone、不擅自新增 op 名（前端多发一个服务端不认的 op '
+      + '会被静默跳过，玩家点完毫无反应）');
+
+    /* ── partial 模式：回合条上的收尾按钮（服务端此时拒绝 phaseNext，没有它就是死局）── */
+    injectPd35({ type: 'partial', seat: '1', ts: 905 });
+    await sleep(220);
+    const bwd35 = w35.document.getElementById('btnWakeupDone');
+    const bwdTxt35 = bwd35 ? bwd35.textContent : null;
+    const bwdHasHandler35 = !!(bwd35 && typeof bwd35.onclick === 'function');
+    sent35.length = 0;
+    clickEl35(bwd35);
+    await sleep(300);
+    const wirePartial35 = sent35.map(o => o.op).filter(n => /^wakeup/.test(n));
+
+    chk('T35-05', 'partial 模式（选了「部分重置」之后）：回合条上出现「重置完毕，进入主要阶段」(#btnWakeupDone)，点它发 {op:"wakeupDone"}',
+      'pending.type="partial" 且 seat 是自己 → #btnWakeupDone 在 #turnBar 里、带 onclick；'
+      + '点击后 wire 恰有一条 wakeupDone',
+      `按钮=${bwd35 ? JSON.stringify(bwdTxt35) : 'null'}、handler=${bwdHasHandler35}；`
+      + `wire=${JSON.stringify(wirePartial35)}`,
+      !!bwd35 && /重置完毕/.test(bwdTxt35 || '') && bwdHasHandler35
+      && wirePartial35.length === 1 && wirePartial35[0] === 'wakeupDone',
+      'partial 期间服务端拒绝 phaseNext（T-034 契约），而「下一阶段」按钮又被 auto 模式藏掉了 —— '
+      + '没有这枚收尾按钮，玩家选完「部分重置」就再也进不了主要阶段（死局，且不报错）');
+
+    // 复原：清掉注入的 pending + 重新起轮询，别把冻结状态带给后面的用例
+    w35.eval('S.turn.pending = null; startPolling();');
+    await sleep(200);
+    c35.dom.window.close();
   }
 
   /* ─────── L. 汇总 ─────── */

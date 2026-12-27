@@ -65,6 +65,13 @@ const POSLIMIT = require(path.join(__dirname, '..', 'data', 'card_poslimit.json'
 
 const costOf = (cid) => (CARDS[cid] && Array.isArray(CARDS[cid].cost)) ? CARDS[cid].cost : [];
 const attrsOf = (cid) => (CARDS[cid] && Array.isArray(CARDS[cid].a)) ? CARDS[cid].a : [];
+/** 该卡破弃时产生的**成本点数**（EX 口径，2005 版规则 p12）。
+ *  缺数据 / 非数字 → 0（缺数据不猜：绝不许静默按 1 点算），EX=0 的卡**不可用于支付任何成本**。 */
+const exOf = (cid) => {
+  const c = CARDS[cid];
+  const e = c && c.ex !== undefined && c.ex !== null && Number.isFinite(Number(c.ex)) ? Math.trunc(Number(c.ex)) : 0;
+  return e > 0 ? e : 0;
+};
 
 const HOST = (process.env.LYCEE_HOST || 'http://127.0.0.1:8642').replace(/\/+$/, '');
 const MAX_ACTIONS = Math.max(10, parseInt(process.env.LYCEE_TOKEN_MAX || '400', 10) || 400);
@@ -377,18 +384,23 @@ function needsCostOf(it) {
 }
 
 /**
- * 颜色配不上时的兜底付法：随便挑够张数的手牌交出去。
- * 后端规则只要求「费用卡是手牌里的卡」，**不校验颜色匹配**（docs/31 §5 明确本期不补颜色校验），
- * 所以这条路一定能付清；比「付不动 → resolve 被拒 → 链卡死」划算。
+ * 颜色配不上时的兜底付法：按**点数**凑够（EX 口径），属性不保证。
+ * 注意：服务端**会**校验属性（costMatchError），所以这条路只在「属性其实对得上、
+ * 只是 AI 上一轮没挑出来」时有用；属性真配不上时服务端照样会拒（这是预期行为，不是 bug）。
+ * 至少要凑够 `need` 个点：EX=0 的卡贡献 0 点，跳过；每张卡的 ex 个点可以顶多点。
  */
 function planCostForce(hand, chips) {
-  const n = Math.max(1, (chips || []).reduce((s, c) => s + costOf(c.c).length, 0));
+  const need = Math.max(1, (chips || []).reduce((s, c) => s + costOf(c.c).length, 0));
   const out = [];
+  let points = 0;
   for (const c of (hand || [])) {
-    if (out.length >= n) break;
+    if (points >= need) break;
     if (typeof c.c !== 'string' || !c.c) continue;
     if ((chips || []).some((x) => Number(x.i) === Number(c.i))) continue;
+    const ex = exOf(c.c);
+    if (ex <= 0) continue;                    // EX=0 / 缺 ex ⇒ 付不了任何成本
     out.push(c.i);
+    points += ex;
   }
   return out;
 }
@@ -729,6 +741,86 @@ function pickMove(hand, field, tag) {
   return null;
 }
 
+/* ───────────────── 费用匹配（EX 口径）辅助 ─────────────────
+ * 需求符号归一：卡库用 'Star'（無属性），旧口径代码里出现过 'None' —— 同一个意思。 */
+const costSym = (s) => (s === 'None' ? 'Star' : String(s));
+
+/** 从 arr 里取 k 个元素的组合（惰性枚举）。 */
+function* combinations(arr, k) {
+  const n = arr.length;
+  if (k > n || k <= 0) return;
+  const idx = Array.from({ length: k }, (_, i) => i);
+  for (;;) {
+    yield idx.map(i => arr[i]);
+    let i = k - 1;
+    while (i >= 0 && idx[i] === n - k + i) i--;
+    if (i < 0) return;
+    idx[i]++;
+    for (let j = i + 1; j < k; j++) idx[j] = idx[j - 1] + 1;
+  }
+}
+
+/**
+ * 这组支付卡能不能付清 need（need = 属性符号数组，每符号 1 点）。
+ * **与服务端 server/api.php 的 costMatchError 同一套图**（源→卡(ex)→需求属性(∞)→汇点(need_X)），
+ * 所以「AI 挑的卡」与「服务端认的卡」永远是同一套口径。
+ * ⚠️ Star（無属性）需求是**需求侧通配**（任何属性的点都能满足）；支付侧的 Star 卡不接普通属性需求。
+ */
+function costFeasible(cards, need) {
+  const needCount = new Map();
+  for (const s of need) needCount.set(s, (needCount.get(s) || 0) + 1);
+  let needTotal = 0;
+  for (const n of needCount.values()) needTotal += n;
+  if (!needTotal) return true;
+  const usable = [];
+  for (const c of cards) {
+    const ex = exOf(c.c);
+    const attrs = Array.from(new Set(attrsOf(c.c).map(String).filter(Boolean)));
+    if (ex <= 0 || !attrs.length) continue;
+    usable.push({ ex, attrs });
+  }
+  if (!usable.length) return false;
+  const demands = Array.from(needCount.keys());
+  const dIdx = new Map();
+  demands.forEach((d, i) => dIdx.set(d, 1 + usable.length + i));
+  const n = 1 + usable.length + demands.length + 1;
+  const sink = n - 1;
+  const cap = [];
+  for (let i = 0; i < n; i++) cap.push(new Array(n).fill(0));
+  const INF = 1000000;
+  usable.forEach((c, i) => {
+    cap[0][1 + i] = c.ex;
+    for (const a of c.attrs) if (dIdx.has(a)) cap[1 + i][dIdx.get(a)] = INF;
+    if (dIdx.has('Star')) cap[1 + i][dIdx.get('Star')] = INF;
+  });
+  for (const d of demands) cap[dIdx.get(d)][sink] = needCount.get(d);
+  // Edmonds-Karp（矩阵版，规模极小）
+  let flow = 0;
+  for (;;) {
+    const prev = new Array(n).fill(-1);
+    prev[0] = 0;
+    const q = [0];
+    while (q.length && prev[sink] < 0) {
+      const u = q.shift();
+      for (let v = 0; v < n; v++) {
+        if (prev[v] >= 0 || cap[u][v] <= 0) continue;
+        prev[v] = u;
+        q.push(v);
+      }
+    }
+    if (prev[sink] < 0) break;
+    let df = Infinity;
+    for (let v = sink; v !== 0; v = prev[v]) df = Math.min(df, cap[prev[v]][v]);
+    for (let v = sink; v !== 0; v = prev[v]) {
+      const w = prev[v];
+      cap[w][v] -= df;
+      cap[v][w] += df;
+    }
+    flow += df;
+  }
+  return flow >= needTotal;
+}
+
 /**
  * 单张的登场费用：内部转发 planCostMulti —— **一套配对逻辑**，不许两份。
  * （两份的话迟早出现「挑卡时说付得起、付费时配不上」的裂缝。）
@@ -740,8 +832,15 @@ function planCost(hand, chip) {
 
 /**
  * 一条宣言（现在恒为一张卡）的费用匹配；多张入参只为兼容旧 cards[] 形状。
- * cost 的每个符号挑一张属性含该符号的手牌（同属性逐一匹配，"None" 用任意一张兜底），
- * 同一张手牌不能付两次，也不能付本次宣言自己的那几张（chips）与 excludeIds。
+ *
+ * ⚠️ **EX 口径**（2005 版规则 p12「支払われるコストの量は破棄するカードのEXの値です」）：
+ *   支付一张手牌产生的成本点数 = 该卡 **ex** 值（不是「每个属性符号各 1 点」），
+ *   属性 = 该卡 a[] 的**全部**，而且**点可以拆到多个属性**（一张 EX=2 的 a=[雪,月] 能付 1雪+1月）。
+ *   ⇒ 这不是「每个符号挑一张卡」的贪心能表达的，而是**分配问题**：
+ *     下面用与服务端 costMatchError **同一套最大流判据**挑卡，
+ *     免得出现「挑卡时说付得起、付费时被服务端拒」的裂缝。
+ *   EX=0 / 缺 ex 的卡**不可用于支付任何成本**（缺数据不猜）。
+ * 选卡偏好：**余量最小**优先，其次张数最少（EX 口径下一张卡能顶多点，少烧牌）。
  * @param {object[]} hand
  * @param {{c: string, i?: number}[]} chips 本次宣言的卡（按 cards[] 口径，可多张）
  * @param {number[]} excludeIds 额外不能当费用用的实例 id
@@ -749,7 +848,7 @@ function planCost(hand, chip) {
  */
 function planCostMulti(hand, chips, excludeIds) {
   const need = [];
-  for (const c of (chips || [])) if (c && c.c) for (const s of costOf(c.c)) need.push(s);
+  for (const c of (chips || [])) if (c && c.c) for (const s of costOf(c.c)) need.push(costSym(s));
   if (!need.length) return { pays: [], ok: true, detail: '免费' };
 
   const skip = new Set();
@@ -758,27 +857,41 @@ function planCostMulti(hand, chips, excludeIds) {
   const pool = (hand || []).filter(
     (c) => typeof c.c === 'string' && c.c && !skip.has(Number(c.i))
   );
-  const used = new Set();
-  const pays = [];
-
-  // 难的先付：有属性的符号先配对，None 留到最后用剩下的任意一张兜
-  const order = need.filter((s) => s !== 'None').concat(need.filter((s) => s === 'None'));
-  for (const sym of order) {
-    const hit = pool.find(
-      (c) => !used.has(Number(c.i)) && (sym === 'None' || attrsOf(c.c).includes(sym))
-    );
-    if (!hit) {
-      const want = need.filter((s) => s === sym).length;
-      return { pays: [], ok: false, detail: `${sym} 不足（需 ${want} 张）` };
-    }
-    used.add(Number(hit.i));
-    pays.push(hit);
-  }
-
+  // 候选：ex ≥ 1（EX=0 付不了任何成本）+ 有属性（没属性就没有可支付的成本）
+  const cands = pool.filter(c => exOf(c.c) > 0 && attrsOf(c.c).length > 0);
+  const needTotal = need.length;
   const tally = new Map();
   for (const s of need) tally.set(s, (tally.get(s) || 0) + 1);
   const fmt = Array.from(tally).map(([s, n]) => `${s}×${n}`).join('+');
-  return { pays, ok: true, detail: `支付 ${pays.length} 张（${fmt}）` };
+  if (!cands.length) {
+    return { pays: [], ok: false, detail: `没有能付的牌（需要 ${fmt}，共 ${needTotal} 点）` };
+  }
+
+  // 枚举候选子集，按「余量最小 → 张数最少」选一组能付清的
+  let best = null;
+  let budget = 20000;                      // 组合数上限：AI 每拍都要快，别把回合卡住
+  const maxK = Math.min(cands.length, Math.max(1, needTotal));
+  outer:
+  for (let k = 1; k <= maxK; k++) {
+    for (const combo of combinations(cands, k)) {
+      if (budget-- <= 0) break outer;
+      if (!costFeasible(combo, need)) continue;
+      const points = combo.reduce((s, c) => s + exOf(c.c), 0);
+      const waste = points - needTotal;
+      if (!best || waste < best.waste || (waste === best.waste && k < best.combo.length)) {
+        best = { combo, waste, points };
+      }
+      if (waste === 0) break outer;        // 余量 0 = 最优解，别再看更多张
+    }
+  }
+  if (!best) {
+    return { pays: [], ok: false, detail: `点数不足（需要 ${fmt}，共 ${needTotal} 点）` };
+  }
+  return {
+    pays: best.combo,
+    ok: true,
+    detail: `支付 ${best.combo.length} 张（${fmt}；${best.points}/${needTotal} 点，余 ${best.waste}）`
+  };
 }
 
 /**

@@ -345,6 +345,31 @@
   ];
   // lyceeOp() 复用 ④ 段（S5-a 撤销）已有的封装，不重复声明
 
+  /* ── T-035：auto 模式下「与自动路径重复的手动入口」**条件渲染**（不输出节点，不是 CSS 隐藏）──
+     判据只有一处，在 app.js：window.LyceeApp.hideManualEntries()（= autoResolveOn() && roomModeAuto()）。
+     本层**不重新实现**那份判据 —— 两处各判一次迟早分叉（一处分叉就会出现「抽牌没了但下一阶段还在」
+     这种半吊子状态）。取不到就 false：宁可不藏，也不把入口藏死。
+     隐藏条件（最终口径）：hideManual() && turn.pending 存在。
+       · turn.pending = 服务端已接管本回合的开始阶段（等玩家回答「是否自动重置全部」/ 正处 partial）。
+       · 🚨 #btnPhaseNext **只在 pending 存在时**才不渲染 —— 没有 pending 时（主阶段 / 结束阶段）
+         它是「主阶段 → 结束阶段」的唯一发送路径（服务端不会自动推），藏掉 = 死局。
+     #btnTurnPass 永不在隐藏名单里（裁决 2-B 明确保留：对手时机的推进必须玩家点）。 */
+  function hideManual() {
+    const A = window.LyceeApp;
+    const fn = (A && typeof A.hideManualEntries === 'function') ? A.hideManualEntries : null;
+    if (fn) { try { const r = fn(); if (typeof r === 'boolean') return r; } catch (e) { /* 走兜底 */ } }
+    return false;
+  }
+  function turnPendingOn() {
+    const S = getState();
+    const pd = (S && S.turn && S.turn.pending) || null;
+    return !!(pd && typeof pd === 'object');
+  }
+  function hideTurnBtn() { return hideManual() && turnPendingOn(); }
+  // 该被藏掉的按钮 id（#btnTurnPass 不在列：它是玩家唯一的交棒入口）
+  const HIDEABLE_TURN_IDS = ['btnPhaseNext', 'btnWarmup'];
+  const isHiddenTurnBtn = id => hideTurnBtn() && HIDEABLE_TURN_IDS.indexOf(id) >= 0;
+
     // 容器同样是「存在就用」：C 若已建 #turnBar，按钮就挂进它那条面包屑里，不另起一条
   function ensureTurnBar() {
     const exist = document.getElementById('turnBar');
@@ -370,13 +395,17 @@
     return !!(R && typeof R.isEnabled === 'function' && R.isEnabled());
   }
   function ensureTurnBtns() {
-    // C 在场判据：它的面包屑里 #btnPhaseNext / #btnTurnPass 是常驻的，只要在，本层一个都不建。
-    // （它现在只在状态签名变化时才重写 innerHTML，所以这里不建就等于永远不建，不会来回抖动）
-    if (document.getElementById('btnPhaseNext') || document.getElementById('btnTurnPass')) return;
+    /* 归属判据只有 rulesOwnsBar() 一份（= 容器里没有本层的兜底节点 + 规则辅助开着）。
+       ⚠️ 旧版这里判的是「#btnPhaseNext 或 #btnTurnPass 在不在 DOM 里」。T-035 之后 #btnPhaseNext
+          在「auto 模式 + turn.pending」这一档**根本不渲染**（rules.js 按条件渲染）—— 拿它当在场判据，
+          pending 期间会误判成「rules 缺席」→ 本层兜底建出本来该藏起来的那两枚按钮，等于白藏。
+          改用 rulesOwnsBar() 之后：rules 在场就一个都不建（它自己按同一判据渲染）。 */
+    if (rulesOwnsBar()) return;
     const bar = ensureTurnBar();
     if (!bar) return;
     for (const d of TURN_BTNS) {
       if (document.getElementById(d.id)) continue;          // 已存在（谁建的都算）→ 不重复造
+      if (isHiddenTurnBtn(d.id)) continue;                  // T-035：条件渲染 —— 根本不建这个节点
       const b = document.createElement('button');
       b.id = d.id; b.type = 'button';
       b.className = 'turn-btn';
@@ -393,13 +422,24 @@
   // ⚠️ state.turn 缺失（旧房间 / 服务端尚未上线）时**也置灰**并写明原因：
   //    宁可让人看到「服务端未下发回合状态」，也不要让按钮在注定失败时亮着。
   function updateTurnUI() {
-    // 归属仲裁放在最前面：容器归 rules.js 时本层连一个属性都不写（详见本段开头的契约）。
+    /* T-035：auto 模式 + turn.pending → 本层自建的「抽牌 / 下一阶段」要从 DOM 里摘掉。
+       条件渲染的真正含义就是「DOM 里查不到这个节点」（不是 display:none）——
+       兜底创建方也必须把它撤下去，否则「规则辅助关掉 + auto 模式」时按钮照样冒出来。
+       只摘本层自建的（data-extras-turn="1"）：rules.js 建的那些归它自己按同一判据重画。 */
     const bar0 = document.getElementById('turnBar');
-    const mineInBar = !!(bar0 && bar0.querySelector('[data-extras-turn]'));
-    if (!mineInBar) {
-      if (rulesOwnsBar()) return;
-      ensureTurnBtns();                               // rules 缺席 / 辅助关闭 → 兜底注入一次
+    if (bar0 && hideTurnBtn()) {
+      for (const id of HIDEABLE_TURN_IDS) {
+        const b = bar0.querySelector('#' + id + '[data-extras-turn]');
+        if (b) b.remove();
+      }
     }
+    // 归属仲裁放在最前面：容器归 rules.js 时本层连一个属性都不写（详见本段开头的契约）。
+    const bar1 = document.getElementById('turnBar');
+    const mineInBar = !!(bar1 && bar1.querySelector('[data-extras-turn]'));
+    if (!mineInBar && rulesOwnsBar()) return;
+    /* 补按钮（幂等）：rules 缺席 / 辅助关闭时兜底注入；pending 消失后要把刚才被摘掉的两枚建回来。
+       容器归 rules.js 的早退在上面 —— 那时 ensureTurnBtns 自己也会因为 rulesOwnsBar() 立刻返回。 */
+    ensureTurnBtns();
     // 只接管本层自建的按钮；C 在场时 owned 为空 → 直接返回，一个 DOM 属性都不碰
     const owned = [];
     for (const d of TURN_BTNS) {

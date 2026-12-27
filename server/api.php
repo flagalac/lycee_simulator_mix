@@ -223,60 +223,131 @@ function cardDmg(string $cid): ?int {
     if ($d === null || !is_numeric($d)) return null;
     return (int)$d;
 }
-// 卡号 → cost[] / a[]（P1 费用属性匹配用）。返回 null = 卡不在库（调用方按「数据缺失」处理）。
+// 卡号 → cost[] / a[] / ex（P1 费用匹配用）。返回 null = 卡不在库（调用方按「数据缺失」处理）。
+// ex = 该卡被破弃时产生的**成本点数**（2005 版规则 p12「支払われるコストの量は破棄するカードのEXの値です」）。
+// ex 缺失 / 非数字 → null（**缺数据不猜**：绝不许静默按 1 点算，见 Master 2026-12-24 裁决 1-C）。
 function cardCostInfo(string $cid): ?array {
     $c = cardRecord($cid);
     if ($c === null) return null;
     $cost = isset($c['cost']) && is_array($c['cost']) ? array_values($c['cost']) : [];
     $a    = isset($c['a'])    && is_array($c['a'])    ? array_values($c['a'])    : [];
-    return ['cost' => $cost, 'a' => $a];
+    $ex   = null;
+    if (isset($c['ex']) && is_numeric($c['ex'])) { $ex = (int)$c['ex']; if ($ex < 0) $ex = 0; }
+    return ['cost' => $cost, 'a' => $a, 'ex' => $ex];
 }
 /**
- * P1 费用属性匹配（docs/32 §3 / §3.1 定案口径）：要求的 cost[] 能否被 $aList（每张支付卡一条 a[]）满足。
+ * 小规模最大流（Edmonds-Karp，邻接矩阵版）：节点 0 = 源点，n-1 = 汇点，中间是卡与需求属性。
+ * 规模极小（支付卡 ≤ 几十张、需求属性 ≤ 6 个）⇒ 矩阵版最不容易写错，也不用装依赖。
+ * ⚠️ `$cap` 走**引用**：调用方要用跑完后的残量算「还差几点」（PHP 数组默认按值传参，
+ *    传值的话残量留在函数里、外面的矩阵纹丝不动 ⇒ 提示会写成「还差全部点数」）。
+ */
+function costFlowMax(array &$cap, int $n): int {
+    $flow = 0;
+    while (true) {
+        $prev = array_fill(0, $n, -1);
+        $prev[0] = 0;
+        $q = [0];
+        while (count($q) > 0 && $prev[$n - 1] < 0) {
+            $u = array_shift($q);
+            for ($v = 0; $v < $n; $v++) {
+                if ($prev[$v] >= 0 || $cap[$u][$v] <= 0) continue;
+                $prev[$v] = $u;
+                $q[] = $v;
+            }
+        }
+        if ($prev[$n - 1] < 0) break;               // 汇点不可达 ⇒ 增广路用尽
+        $df = PHP_INT_MAX;
+        for ($v = $n - 1; $v !== 0; $v = $prev[$v]) {
+            $w = $prev[$v];
+            if ($cap[$w][$v] < $df) $df = $cap[$w][$v];
+        }
+        for ($v = $n - 1; $v !== 0; $v = $prev[$v]) {
+            $w = $prev[$v];
+            $cap[$w][$v] -= $df;
+            $cap[$v][$w] += $df;
+        }
+        $flow += $df;
+    }
+    return $flow;
+}
+/**
+ * P1 费用匹配（**EX 口径**，Master 2026-12-24 裁决 1-A/1-B/1-C）：要求的 cost[] 能否被 $aList（每张支付卡一条）满足。
  *
- * 判据是**多重集的「数量 + 属性」包含**，不是「颜色对得上就够」，也不是「点数够就行」：
- *   规则 1216-1218 三步手顺 → 1240「要求された内容を満たしている」+ 1276「量と属性を満たす」。
- * 一张支付卡被破弃后产生的是**它自己 a[] 的属性各 1 点**（1223-Ａ + 1271-1272 的「消失した情報の内容」）。
- * 旁证：规则 2151（基本能力アシスト）把「手札破棄で支払われるコスト」**修改**为五种属性之一 ——
- * 只有「默认来自卡自身属性」才谈得上修改。
+ * 2005 版规则 p12「使用代償：コスト」逐字：
+ *   「支払われるコストの量は破棄するカードのEXの値です」            ← 量 = 该卡 ex 值
+ *   「支払われるコストの属性は破棄するカードの属性全てです」        ← 质 = 该卡 a[] 全部
+ *   【NOTES】「支払われたコストは余剰しても、他の処理に使い回せません」← 允许超额、余剰不得挪用
+ * 旁证：FAQ「破棄ＥＸ２の…２コスト、可按不同属性分别支付」⇒ **一张卡的点可以拆到多个属性**。
  *
- * ⚠️ `Star`（無属性）**不是万能支付**：规则 283「無属性のカード１枚は…その他の属性のカードに該当しません」。
- *    规则 282/285 说的是**需求侧**（無属性需求可被任意属性满足），方向相反，不能反推支付侧。
- *    所以：支付侧的 Star 只能满足 Star 需求；需求侧的 Star 可被任意属性满足。
+ * 这不是「多重集包含」能表达的 —— 它是**分配问题**（每张卡的点分给各属性），
+ * 所以判据用**最大流**：源点 → 卡(容量 ex) → 需求属性(容量 ∞) → 汇点(容量 need_X)。
+ * 满流 = 需求总点数 ⇒ 可付。
+ * 🚨 **禁止改回顺序贪心**（旧口径「先扣精确属性、再把 Star 交给剩余属性」）：
+ *   需求「雪1 + 無属性1」、只有一张 EX=2 的 a=[雪,月] 的卡 ⇒ 正确结论是**可付**
+ *   （1 点给雪、1 点给無属性）；贪心会先把 2 点全塞给雪 → 误拒。
  *
- * 余剰不得挪用（NOTES 1230/1235/1279）⇒ 调用方必须**按每条宣言各自**结算，不能跨条池化。
+ * ⚠️ `Star`（無属性）的两个方向**相反**，不要反推（规则 282/283/285）：
+ *   · 需求侧：`Star` 需求可被**任意属性**满足（282/285）⇒ 卡有属性就能连到 Star 需求点；
+ *   · 支付侧：無属性卡**只能**满足無属性需求（283）⇒ 支付侧的 Star 卡**不接**普通属性需求点。
+ *
+ * $aList 每条 = ['a' => [属性...], 'ex' => int|null]（每张支付卡一条）。
+ * ex = 0 / 缺失 ⇒ 该卡贡献 **0 点**（不可用于支付任何成本；缺数据不猜，不许静默按 1 点算）。
+ * 余剰不得挪用 ⇒ 调用方必须**按每条宣言各自**结算，不能跨条池化。
  * 返回 '' = 满足；非空 = 给玩家看的拒绝原因（**不含规则行号**，文案铁律 §4）。
  */
 function costMatchError(array $need, array $aList): string {
-    $rem = [];
-    foreach ($need as $s) $rem[(string)$s] = ($rem[(string)$s] ?? 0) + 1;
-    if (!$rem) return '';                       // 零费用宣言：不需要支付
-    // 先扣「精确属性」，再把 Star 需求交给任意剩余属性（需求侧通配，规则 282/285）
-    $pool = [];
-    foreach ($aList as $a) foreach ($a as $s) $pool[(string)$s] = ($pool[(string)$s] ?? 0) + 1;
-    foreach (array_keys($rem) as $s) {
-        if ($s === 'Star') continue;
-        // ⚠️ 索引不一定存在（这类卡一张都没付）：必须先取 0 再减，
-        // 否则 `$pool[$s] -= $take` 会喷 Undefined index Notice —— 而 Notice 会直接打进响应体，
-        // 把 JSON 污染成非法格式，前端整屏白（本文件踩过多次，docs/16 §8）。
-        $take = min($rem[$s], $pool[$s] ?? 0);
-        if ($take > 0) {
-            $rem[$s] -= $take;
-            $pool[$s] -= $take;
+    // ── 需求侧：属性多重集，每符号 1 点（'Star' = 無属性需求，需求侧通配）──
+    $needCount = []; $needOrder = [];
+    foreach ($need as $s) {
+        $s = (string)$s;
+        if ($s === '') continue;
+        if (!isset($needCount[$s])) $needOrder[] = $s;
+        $needCount[$s] = ($needCount[$s] ?? 0) + 1;
+    }
+    if (!$needCount) return '';                    // 零费用宣言：不需要支付
+    $needTotal = 0; foreach ($needCount as $n) $needTotal += $n;
+    // ── 支付侧：每张卡给出 ex 个点，点可拆分到该卡的各个属性 ──
+    $cards = [];
+    foreach ($aList as $one) {
+        if (!is_array($one)) continue;
+        $ex = (isset($one['ex']) && is_numeric($one['ex'])) ? (int)$one['ex'] : 0;
+        if ($ex <= 0) continue;                    // EX=0 / 缺 ex ⇒ 贡献 0 点（不猜）
+        $attrs = [];
+        foreach ((array)($one['a'] ?? []) as $s) {
+            $s = (string)$s;
+            if ($s !== '') $attrs[$s] = true;
         }
-        if ($rem[$s] <= 0) unset($rem[$s]);
+        if (!$attrs) continue;                     // 没有属性 ⇒ 产生不了任何属性的成本
+        $cards[] = ['ex' => $ex, 'attrs' => array_keys($attrs)];
     }
-    if (isset($rem['Star'])) {
-        // 無属性需求：任意剩余属性 1 点即可满足；无属性支付卡本身也算 1 点
-        $avail = 0; foreach ($pool as $n) $avail += $n;
-        $needStar = $rem['Star'];
-        $use = min($needStar, $avail);
-        $needStar -= $use;
-        if ($needStar <= 0) unset($rem['Star']); else $rem['Star'] = $needStar;
+    // ── 建图：源点 → 卡(ex) → 需求属性(∞) → 汇点(need_X) ──
+    $dIdx = []; $dList = [];
+    foreach ($needOrder as $d) { $dList[] = $d; $dIdx[$d] = 1 + count($cards) + count($dIdx); }
+    $n = 1 + count($cards) + count($dList) + 1;
+    $sink = $n - 1;
+    $cap = [];
+    for ($i = 0; $i < $n; $i++) $cap[$i] = array_fill(0, $n, 0);
+    $INF = 1000000;
+    foreach ($cards as $i => $c) {
+        $cap[0][1 + $i] = $c['ex'];
+        foreach ($c['attrs'] as $a) {
+            if (isset($dIdx[$a])) $cap[1 + $i][$dIdx[$a]] = $INF;
+        }
+        // Star 需求（無属性需求）：任何属性的点都能满足 ⇒ 卡有属性就能连上
+        if (isset($dIdx['Star'])) $cap[1 + $i][$dIdx['Star']] = $INF;
     }
-    if (!$rem) return '';
-    $want = []; foreach ($rem as $s => $n) for ($i = 0; $i < $n; $i++) $want[] = $s;
-    return '支付的属性不足：还需要 ' . count($want) . ' 点（' . implode('、', $want) . '）';
+    foreach ($dList as $d) $cap[$dIdx[$d]][$sink] = $needCount[$d];
+    $flow = costFlowMax($cap, $n);
+    if ($flow >= $needTotal) return '';            // 付得清（余剰允许，但不得挪用）
+    // 不足：各需求属性还缺的点数（残量 = need_X − 已流入量）
+    $want = []; $lack = 0;
+    foreach ($dList as $d) {
+        $rest = $cap[$dIdx[$d]][$sink];
+        for ($i = 0; $i < $rest; $i++) $want[] = $d;
+        $lack += $rest;
+    }
+    if ($lack <= 0) $lack = $needTotal - $flow;
+    return '支付的属性不足：还需要 ' . $lack . ' 点（' . implode('、', $want) . '）';
 }
 
 function fail(string $msg, int $code = 400): void {
@@ -412,7 +483,14 @@ function newRoom(string $name, string $pass): array {
         //     玩家连点几次就抽几次（真发包绕不过去），且对端看不到「已经抽过了」。
         //     ⚠️ 字段名刻意叫 drawn 而不是 warmupDone：老房间的键叫 'warmup'，W-08 用 /warmup/
         //     做「老键绝不能下发」的哨兵正则；一旦字段名里带上 warmup，哨兵会被自己人打红。
-        'turn' => ['no' => 1, 'tp' => '1', 'phase' => 'start', 'drawn' => false],
+        'turn' => ['no' => 1, 'tp' => '1', 'phase' => 'start', 'drawn' => false,
+                   /* pending（2026-12-24 裁决，docs/46 §3.4）：回合开始的重置确认。
+                      null            = 无待决策
+                      ['type'=>'wakeup', 'seat'=>新TP, 'ts'=>毫秒] = 等待「是否自动重置全部」
+                      ['type'=>'partial', ...]                     = 玩家选了部分重置：
+                            逐张 wakeup 入口开放、仍不进 main，等 wakeupDone 才进主要阶段
+                      ⚠️ 只有 auto 模式会产生它；manual 模式（纯手动桌面）永远为 null —— 老流程一字不变。 */
+                   'pending' => null],
         /* 规则模式（本次新增）：auto = 服务端按规则守门（阶段/宣言权、费用原子化、搬运收敛、
            双边主阶段窗口）；manual = 纯手动桌面（不拦这些，但**同名登场**仍判 —— 规则 1406 是
            登场条件，且房间卡缓存让它没有额外成本，见 roomCardMeta）。
@@ -2644,6 +2722,12 @@ function sanitize(array $r, string $seat): array {
     // 规则里予約对对手不可见（原文只说是「防止被别的处理消费」的保护信息，不是公开状态）。
     // 诱発队列与计数表（triggers / triggerState）同样属于内部引擎状态，未解决前不泄露给对手。
     unset($out['reserve'], $out['triggers'], $out['triggerState']);
+    /* turn.pending（回合开始的重置确认，2026-12-24 裁决 docs/46 §3.4）：**公开信息**，原样下发。
+       理由：它是 turn 的子键，而 turn 本身就是公开信息（phase / tp / no 对手必须看得见）；
+       「现在轮到谁回答重置确认」= 当前 TP，同样是公开的。
+       ⚠️ 隐藏**不是**这里的安全边界 —— 安全边界在 op 层：wakeupAll / wakeupSkip / wakeupDone
+       只接受 pending.seat 本人发起，对手发了会被明确拒绝（服务端座位校验 + 明确拒绝文案）。
+       （若日后要改成「对手看不见」，在这里补一行 unset 即可；代价是前端得自己猜弹窗时机。） */
     // S1 selection（docs/45 §4.5）：回答者本人拿完整 candidates（含卡号 c）；对手/观战只拿
     // 位置元数据（seat/zone/i），剥掉 c（私密区不泄露卡号）。ctx 是延迟执行上下文（可能含
     // 能力原文/触发内部状态），属服务端内部信息，**任何视角都不下发**；source 同理不外泄。
@@ -3296,9 +3380,27 @@ function ensureTurn(array &$r): void {
     $mainPri = sstr($t['mainPri'] ?? '');
     if ($mainPri !== '1' && $mainPri !== '2') $mainPri = $tp;
     $mp = $t['mainPass'] ?? null;
+    /* pending（2026-12-24 裁决，docs/46 §3.4）：回合开始的重置确认。
+       🚨 **必须在这里保下来** —— 本函数用固定键重建 `$r['turn']`，不在这里带上 pending，
+       每次 loadRoom（= 每一次请求）都会把它静默冲掉 → pending 永远活不过一次轮询，
+       前端的重置确认弹窗就永远不会出现（且**不报错**，最难查的那一类）。
+       规整规则：type 只认 'wakeup' / 'partial'，seat 只认 '1' / '2'，其余一律当「无待决策」。 */
+    $pend = $t['pending'] ?? null;
+    if (!is_array($pend)) {
+        $pend = null;
+    } else {
+        $pType = sstr($pend['type'] ?? '');
+        $pSeat = sstr($pend['seat'] ?? '');
+        if (($pType !== 'wakeup' && $pType !== 'partial') || ($pSeat !== '1' && $pSeat !== '2')) {
+            $pend = null;
+        } else {
+            $pend = ['type' => $pType, 'seat' => $pSeat, 'ts' => (int)($pend['ts'] ?? 0)];
+        }
+    }
     $r['turn'] = ['no' => $no, 'tp' => $tp, 'phase' => $ph, 'drawn' => $done,
                   'mainPri' => $mainPri,
-                  'mainPass' => ['1' => !empty($mp['1']), '2' => !empty($mp['2'])]];
+                  'mainPass' => ['1' => !empty($mp['1']), '2' => !empty($mp['2'])],
+                  'pending' => $pend];
 }
 /* 房间规则模式（见 newRoom 里的注释）。缺键 = manual：老房间与程序化建房保持旧行为。 */
 function ensureMode(array &$r): void {
@@ -3312,6 +3414,47 @@ function phaseLabel(string $ph): string {
     if ($ph === 'main') return '主要阶段';
     if ($ph === 'end')  return '结束阶段';
     return '开始阶段';
+}
+/* 抽牌手順（规则 1005/1007/1011）—— **抽成函数**，让 op 'warmup' 与「回合开始自动抽牌」共用同一份。
+   🚨 为什么要共用：复制两份的典型后果是「一处改了先攻首回合 1 张、另一处忘了改」，
+   于是同一张规则在两条路径上给出不同张数，而两边都测得通（症状是「偶发少抽一张」）。
+   $n   = 抽几张（先攻首回合 1 张，其余 2 张）
+   $tag = 日志前缀（op 路径 '抽牌' → 「抽牌：抽 2 张」；自动路径 '回合开始：抽牌'）
+   抽牌是强制手順 —— 强制的是「玩家不能跳过」，不是「软件必须代劳」：
+   2026-12-24 裁决已允许服务端自动抽（docs/46 §3.4 推翻 2026-10-30 的「抽牌绝不自动」），
+   但**自动抽完仍然保留响应窗口**（不进 main，等玩家回答重置确认）—— 见 case 'turnPass'。 */
+function warmupDraw(array &$r, string $seat, int $n, string $tag): void {
+    $taken = array_splice($r['zones'][$seat]['deck'], 0, $n);
+    foreach ($taken as $k => $c) $taken[$k]['f'] = true;   // 抽到手牌即正面
+    $r['zones'][$seat]['hand'] = array_merge($r['zones'][$seat]['hand'], $taken);
+    // 与 case 'draw' 同款的「如实记录实际抽到张数」：卡组不足时不能谎报抽了 2 张
+    $got = count($taken);
+    addLog($r, $seat, $tag . '：' . ($got === 0 ? '卡组已空，抽不到牌'
+        : ($got === $n ? "抽 $n 张" : "抽 $n 张（卡组不足，实际 $got 张）")));
+    // 卡组空也算抽过：手順已经执行（如实记录 0 张），否则玩家能对着空卡组无限点。
+    $r['turn']['drawn'] = true;
+}
+/* 开始阶段 → 主要阶段（规则 0521 手顺 2 → 0522 手顺 1）。**抽成函数**，让 op 'phaseNext'
+   与三个重置 op（wakeupAll / wakeupDone）共用同一份：
+   复制两份的典型后果是「一处清了 selection、另一处没清」→ 撤销一次后待答目标凭空复活。
+   ⚠️ 调用方必须自己保证当前处于 start 阶段（phaseNext 有阶段校验；三个重置 op 由 pending 保证）。 */
+function startPhaseToMain(array &$r, string $seat): void {
+    $tpNow = sstr($r['turn']['tp'] ?? '1');
+    $no = (int)($r['turn']['no'] ?? 1);
+    // S1：换阶段即清理未结清的选择，防玩家不答永久卡住（docs/45 §4.5 生命周期）。
+    $r['selection'] = null;
+    $r['turn']['phase'] = 'main';
+    // 进入主阶段 = 双边宣言权的起点：先归 TP，双方都没放弃（规则 0522 手顺 1-2）
+    $r['turn']['mainPri'] = $tpNow;
+    $r['turn']['mainPass'] = ['1' => false, '2' => false];
+    // 日志必须带「回合 / TP / フェイズ名」三样字样：前端阶段条与测试都按这些字断言。
+    addLog($r, $seat, '【回合' . $no . '】TP(P' . $tpNow . ')：'
+        . phaseLabel('start') . ' → ' . phaseLabel('main'));
+    // 第 1 回合（没有经过 turnPass）的回合开始时点
+    $nTurnStart = triggerOnTurnTiming($r, $tpNow, 'turn_start',
+        ['ターン開始時', '自ターン開始時']);
+    if ($nTurnStart > 0) triggerResolveAll($r, $tpNow, 'immediate');
+    turnStartGameStack($r, $tpNow);   // IT-0278 集中力等：整局累加，回合结束不消失
 }
 
 /* ---------- 胜负判定（规则 0502 / 官方 FAQ 三条佐证） ----------
@@ -4022,8 +4165,9 @@ function chainNeedCost(string $srcCard, array $abilCost): array {
     }
     return $out;
 }
-// costIds 的属性多重集能否满足 needCost。返回 '' = 满足；非空 = 给玩家的拒绝原因。
-// ⚠️ 判据只有 costMatchError 一份：**不要求「张数 == 点数」**（规则允许余剰支付，一张双属性卡也能顶 2 点）。
+// costIds 能否满足 needCost（**EX 口径**：点 = 支付卡的 ex 值，点可拆到各属性）。
+// 返回 '' = 满足；非空 = 给玩家的拒绝原因。
+// ⚠️ 判据只有 costMatchError 一份：**不要求「张数 == 点数」**（规则允许余剩支付，一张 ex=2 的卡付 1 点需求也行）。
 // 卡号查不到 → 与预检同口径放行（软辅助纪律），绝不把缺数据变成死键。
 function chainCostIdsError(array $r, string $seat, array $op, array $needCost): string {
     if (!$needCost) return '';
@@ -4035,7 +4179,7 @@ function chainCostIdsError(array $r, string $seat, array $op, array $needCost): 
         if ($hc === null) return '卡 ' . (int)$one . ' 不在自己的手牌，不能作为费用支付';
         $ci = cardCostInfo(sstr($hc['c'] ?? ''));
         if ($ci === null) { $dataOk = false; continue; }
-        $aList[] = $ci['a'];
+        $aList[] = ['a' => $ci['a'], 'ex' => $ci['ex']];
     }
     return $dataOk ? costMatchError($needCost, $aList) : '';
 }
@@ -4278,10 +4422,11 @@ function chainPrecheck(array $r, string $seat, array $op): string {
                 if (chainInHand($r, $seat, (int)$one) === null)
                     return '卡 ' . (int)$one . ' 不在自己的手牌，不能作为费用支付';
             }
-            // P1 费用属性匹配（docs/32 §3.1 定案口径）：以上只验「卡在手上」，这里再验「属性对得上」。
-            // 判据是多重集的「数量 + 属性」包含（costMatchError），不另写一套 —— 与 payCost 的 case 分支
-            // 共用同一个函数，避免「预检放过、执行时拒」或反过来的分叉。
-            // 卡不在 cards.json（占位号 / 老数据）→ 拿不到 a[] ⇒ **放行**：软辅助纪律（同 P0-b），
+            // P1 费用匹配（**EX 口径**）：以上只验「卡在手上」，这里再验「点数 + 属性」够不够。
+            // 判据是 costMatchError 的**分配**模型（每张卡的 ex 个点分给各属性），
+            // 不另写一套 —— 与 payCost 的 case 分支共用同一个函数，
+            // 避免「预检放过、执行时拒」或反过来的分叉。
+            // 卡不在 cards.json（占位号 / 老数据）→ 拿不到 a[]/ex ⇒ **放行**：软辅助纪律（同 P0-b），
             // 缺数据绝不把正常操作变成死键。这条只在「有数据且确实对不上」时拒。
             $need = cardCostInfo(sstr($ch['items'][$ci]['card'] ?? ''));
             if ($need !== null && $need['cost']) {
@@ -4289,7 +4434,7 @@ function chainPrecheck(array $r, string $seat, array $op): string {
                 foreach ($ids as $one) {
                     $ci2 = cardCostInfo(sstr(chainInHand($r, $seat, (int)$one)['c'] ?? ''));
                     if ($ci2 === null) { $dataOk = false; break; }   // 有一张查不到 ⇒ 整条按数据缺失放行
-                    $aList[] = $ci2['a'];
+                    $aList[] = ['a' => $ci2['a'], 'ex' => $ci2['ex']];
                 }
                 if ($dataOk) {
                     $costErr = costMatchError($need['cost'], $aList);
@@ -4420,11 +4565,14 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $op['ids'] = $wkOk;
             }
         }
-        // 🚫 硬性禁止（Master 2026-10-30 裁决）：**抽牌绝不自动**。下面 phaseNext / turnPass **不捎带任何抽牌**。
-        // 「強制」（规则 1007）约束的是玩家不能跳过这一步，不是软件必须代劳 ——
-        // 自动抽牌会与誘発効果・対応宣言（0601/0602）的介入时机打架：抽牌本身是一次手順，
-        // 卡効可能在「抽牌したとき」介入，自动执行等于替玩家决定了响应窗口。
-        // → 抽牌只有一条路径：玩家点按钮 → 前端发 {op:'warmup'}。
+        /* ⚠️ **本条禁令已被 Master 2026-12-24 裁决推翻**（回合开始的抽牌直接执行）。
+           原禁令（Master 2026-10-30）：「抽牌绝不自动」—— phaseNext / turnPass 不捎带任何抽牌。
+           推翻理由 + 「旧禁令的技术理由如何被正面回应」见 docs/46 §3.4（3-A 推翻 / 3-B 交棒时由新 TP 完成）。
+           ⚠️ 旧禁令的技术理由**没有丢**：抽牌是一次手順，卡効可能在「抽牌したとき」介入，
+              自动执行等于替玩家决定响应窗口 —— 正解不是「不自动抽」，而是「自动抽完**仍然给响应窗口**」。
+              → 现在自动抽完**不进 main**（phase 停在 start，等玩家回答重置确认），
+                对应权先给新 TP —— 响应窗口由 pending 弹窗承担，没有被替玩家决定。
+           → 抽牌 op 仍然保留：manual 模式（纯手动桌面）的老流程一字不变，玩家仍可点按钮抽。 */
         // phaseNext 已在 end 阶段 / turnPass 非 TP 发起 → 都是被拒操作，必须**在压快照之前**分流
         // （理由同 rotate / wakeup / pay：多一帧空快照 = 玩家按 undo 画面不动）。
         /* auto 模式的阶段守门（manual = 纯手动桌面，保持旧行为）：
@@ -4448,6 +4596,16 @@ function applyOps(array &$r, string $seat, array $ops): array {
                                      'msg' => '结束阶段已是最后阶段，交棒请点回合结束'];
                 continue;                            // rev 不变、不压快照
             }
+            /* 回合开始的重置确认还没回答 → 不许直接 start→main（2026-12-24 裁决，docs/46 §3.4）。
+               必须在压快照之前分流：否则被拒不压快照（多一帧空快照 = 玩家按 undo 画面不动）。
+               ⚠️ manual 模式不产生 pending → 这条分支在纯手动桌面**永远不触发**，老流程一字不变。 */
+            $pendN = $r['turn']['pending'] ?? null;
+            if (is_array($pendN) && $phN === 'start') {
+                $secret['warn'][] = ['op' => 'phaseNext', 'ids' => [],
+                                     'msg' => '回合开始的重置确认还没处理（由 P' . sstr($pendN['seat'] ?? '?')
+                                         . ' 决定）：先选择「全部重置」或「部分重置（自行选择）」，再进入主要阶段'];
+                continue;                            // rev 不变、不压快照
+            }
             /* 主阶段的双边宣言权（规则 0522 手顺 2→3→4→5）：
                auto 模式下，main 阶段的推进权归 `turn.mainPri`，不再无条件归 TP；
                manual 模式保持旧口径（只有 TP 能推）。 */
@@ -4458,6 +4616,35 @@ function applyOps(array &$r, string $seat, array $ops): array {
                                          ? '现在轮到 P' . $priN . ' 结束主阶段宣言时机'
                                          : '只有 TP 能推进阶段；当前 TP 是 P' . $tpN];
                 continue;                            // rev 不变、不压快照
+            }
+        }
+        /* 回合开始的重置确认三个 op（wakeupAll / wakeupSkip / wakeupDone，2026-12-24 裁决）。
+           三条拒绝都在压快照之前分流（同 rotate / wakeup / pay / warmup 的理由：
+           被拒不压快照 —— 否则撤销栈里多一帧「什么都没变」，玩家按 undo 只看到画面不动）。
+           允许矩阵（**前端三个按钮写死成这三个 op 名**，一个 op 两种语义比两个 op 更不容易出错）：
+             wakeupAll  ← pending.type='wakeup' 且 seat=本人 → 全部重置 + 进 main
+             wakeupSkip ← pending.type='wakeup' 且 seat=本人 → 进 partial 模式（不改任何 r、不进 main）
+             wakeupDone ← pending 存在且 seat=本人（**两种 type 都接受**）→ 只进 main、不改任何 r
+                          type='wakeup'  = 弹窗第三个按钮「不重置，直接进入主要阶段」
+                          type='partial' = 回合条上的「重置完毕，进入主要阶段」 */
+        if ($t === 'wakeupAll' || $t === 'wakeupSkip' || $t === 'wakeupDone') {
+            $pendW = $r['turn']['pending'] ?? null;
+            if (!is_array($pendW) || empty($pendW)) {
+                $secret['warn'][] = ['op' => $t, 'ids' => [],
+                                     'msg' => '当前没有待处理的重置确认（回合开始的重置询问不在进行中）'];
+                continue;
+            }
+            if (sstr($pendW['seat'] ?? '') !== $seat) {
+                $secret['warn'][] = ['op' => $t, 'ids' => [],
+                                     'msg' => '重置确认由 P' . sstr($pendW['seat'] ?? '?') . ' 决定，你不能替他回答'];
+                continue;
+            }
+            // wakeupDone 两种 type 都放行（行为一致：只进 main，不改任何 r）；
+            // wakeupAll / wakeupSkip 是「回答重置确认」，partial 模式下再发它们是错的 → 明确拒绝。
+            if ($t !== 'wakeupDone' && sstr($pendW['type'] ?? '') !== 'wakeup') {
+                $secret['warn'][] = ['op' => $t, 'ids' => [],
+                                     'msg' => '已经选了部分重置，请逐张唤醒后点「重置完毕，进入主要阶段」'];
+                continue;
             }
         }
         if ($t === 'turnPass') {
@@ -4705,6 +4892,16 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $r['zones'][$target] = newZones();
                 // 新局 = 本回合牌库受伤计数清零（docs/43 T7-D2）
                 $r['turn']['deckDmg'] = ['1' => 0, '2' => 0];
+                /* 重装卡组 = 这一侧重新开局。对**还没开局**的局（第 1 回合 + 开始阶段）：
+                   抽牌标记归零 + 清掉重置确认 —— 否则「抽过了」的旧标记会让开局钩子不再触发
+                   （钩子要求 !drawn），于是这局再也没有自动抽牌与重置确认。
+                   ⚠️ 对局**已经开始**时两者都不动：清掉 pending 会造成死局
+                   （auto 模式前端已隐藏 #btnPhaseNext，没有 pending 就没人能进主要阶段）。 */
+                if (roomIsAuto($r) && (int)($r['turn']['no'] ?? 1) === 1
+                    && sstr($r['turn']['phase'] ?? '') === 'start') {
+                    $r['turn']['drawn'] = false;
+                    $r['turn']['pending'] = null;
+                }
                 // 清掉属于该座位的未解决诱発（重装卡组相当于该侧新局开始）
                 $r['triggers'] = array_values(array_filter(
                     $r['triggers'] ?? [],
@@ -5773,7 +5970,9 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 // turn 一并重置：重新开局后还停在「回合 7・结束阶段」的话，
                 // 阶段条会显示一个和牌桌完全对不上的回合数，玩家会以为规则引擎算错了。
                 $r['turn'] = ['no' => 1, 'tp' => '1', 'phase' => 'start', 'drawn' => false,
-                              'mainPri' => '1', 'mainPass' => ['1' => false, '2' => false]];
+                              'mainPri' => '1', 'mainPass' => ['1' => false, '2' => false],
+                              // 重新开局 → 回合开始的重置确认一并清掉（否则弹窗会对着空牌桌问「要不要重置」）
+                              'pending' => null];
                 // v4.0：重新开局必须把连锁一并清掉 —— 链里的 i 全都指向刚被清空的 zones，
                 // 留着它就是一条「点结算抽不到牌、点支付付不了费」的死链，玩家只会以为按钮坏了。
                 $r['chain'] = null;
@@ -5795,7 +5994,10 @@ function applyOps(array &$r, string $seat, array $ops): array {
             }
             /* ---------- v1.3 回合 / 阶段流程（规则 944-1066） ----------
                设计前提：本项目是**手动桌面 + 规则辅助**，这一组 op 全是「玩家自己宣布」，不是裁决器。
-               服务端只负责把状态搬对、把日志写清，不做任何自动推进（含自动抽牌，见上方禁令注释）。 */
+               服务端只负责把状态搬对、把日志写清。
+               ⚠️ 2026-12-24 裁决（docs/46 §3.4）后有一处例外：**auto 模式**下回合开始由服务端
+               自动抽牌 + 弹重置确认（见 case 'turnPass' 与 wakeupAll / wakeupSkip / wakeupDone）。
+               manual 模式（纯手动桌面）的老流程**一字不变**。 */
             case 'phaseNext': {
                 $ph = sstr($r['turn']['phase'] ?? 'start');
                 // 已在 end 的情况在上方前置分流里就 continue 了，这里再兜一次是双保险
@@ -5806,18 +6008,9 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $tpNow = sstr($r['turn']['tp'] ?? '1');
                 $no = (int)($r['turn']['no'] ?? 1);
                 if ($ph === 'start') {
-                    $r['turn']['phase'] = 'main';
-                    // 进入主阶段 = 双边宣言权的起点：先归 TP，双方都没放弃（规则 0522 手顺 1-2）
-                    $r['turn']['mainPri'] = $tpNow;
-                    $r['turn']['mainPass'] = ['1' => false, '2' => false];
-                    // 日志必须带「回合 / TP / フェイズ名」三样字样：前端阶段条与测试都按这些字断言。
-                    addLog($r, $seat, '【回合' . $no . '】TP(P' . $tpNow . ')：'
-                        . phaseLabel('start') . ' → ' . phaseLabel('main'));
-                    // 第 1 回合（没有经过 turnPass）的回合开始时点
-                    $nTurnStart = triggerOnTurnTiming($r, $tpNow, 'turn_start',
-                        ['ターン開始時', '自ターン開始時']);
-                    if ($nTurnStart > 0) triggerResolveAll($r, $tpNow, 'immediate');
-                    turnStartGameStack($r, $tpNow);   // IT-0278 集中力等：整局累加，回合结束不消失
+                    // start → main 的整套动作抽在 startPhaseToMain() 里，
+                    // wakeupAll / wakeupDone 走同一条路径（不许复制第二份）。
+                    startPhaseToMain($r, $seat);
                     break;
                 }
                 /* main 阶段（规则 0522 手顺 3-7）：
@@ -5888,24 +6081,37 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     ['ターン開始時', '自ターン開始時']);
                 if ($nTurnStart > 0) triggerResolveAll($r, sstr($r['turn']['tp']), 'immediate');
                 turnStartGameStack($r, sstr($r['turn']['tp']));  // 新 TP 的 IT-0278 累加
+                /* ── 2026-12-24 裁决（docs/46 §3.4 3-A / 3-B）：auto 模式下回合开始由服务端自动执行 ──
+                   ① 自动抽牌（规则 1005/1007 强制、1011 先攻首回合 1 张）—— **由新 TP 抽**，
+                      抽牌逻辑与 op 'warmup' 共用 warmupDraw()（一份实现，不许两份）。
+                   ② 建 pending：等新 TP 回答「是否自动重置全部」（弹窗由前端发 wakeupAll / wakeupSkip / wakeupDone）。
+                   🚨 **自动抽完不进 main**：phase 停在 start，响应窗口由 pending 承担 ——
+                      这正面回应了 2026-10-30 旧禁令的技术理由（自动抽牌会替玩家决定响应窗口）：
+                      抽完仍然给玩家一个必须回答的窗口，对应权先给新 TP。
+                   ⚠️ **manual 模式（纯手动桌面）完全不走这一段**：老流程一字不变
+                      （玩家自己点抽牌按钮 + 自己点下一阶段）。 */
+                if (roomIsAuto($r)) {
+                    $newTp = sstr($r['turn']['tp'] ?? '1');
+                    // 先攻首回合只抽 1 张（规则 1011）；交棒后的回合 no>=2，故此处恒为 2 张。
+                    $nAuto = (sstr($r['first'] ?? '') === $newTp && (int)($r['turn']['no'] ?? 1) === 1) ? 1 : 2;
+                    warmupDraw($r, $newTp, $nAuto, '回合开始：抽牌');
+                    $r['turn']['pending'] = [
+                        'type' => 'wakeup',       // 等待「重置确认」
+                        'seat' => $newTp,          // 需要决策的座位（新 TP）
+                        'ts'   => (int)round(microtime(true) * 1000),
+                    ];
+                }
                 break;
             }
             case 'warmup': {
-                // 规则 1005：抽牌 = 卡组から 2 枚抽牌（**强制**，1007 —— 但强制的是玩家不能跳过，
-                // 不是软件自动执行；抽牌一律由玩家点按钮触发，理由见上方禁令注释）。
+                // 规则 1005：抽牌 = 卡组から 2 枚抽牌（**强制**，1007 —— 强制的是玩家不能跳过这一步；
+                // 2026-12-24 裁决后 auto 模式允许服务端自动抽，见 case 'turnPass'，manual 模式仍由玩家点按钮）。
                 // 规则 1011：先攻プレイヤーの 1 回合目だけ 1 枚。
                 // 先攻判定复用既有的 janken 结果 $r['first']，不另起一套首回合标记。
                 $no = (int)($r['turn']['no'] ?? 1);
                 $n = (sstr($r['first'] ?? '') === (string)$seat && $no === 1) ? 1 : 2;
-                $taken = array_splice($r['zones'][$seat]['deck'], 0, $n);
-                foreach ($taken as $k => $c) $taken[$k]['f'] = true;   // 抽到手牌即正面
-                $r['zones'][$seat]['hand'] = array_merge($r['zones'][$seat]['hand'], $taken);
-                // 与 case 'draw' 同款的「如实记录实际抽到张数」：卡组不足时不能谎报抽了 2 张
-                $got = count($taken);
-                addLog($r, $seat, '抽牌：' . ($got === 0 ? '卡组已空，抽不到牌'
-                    : ($got === $n ? "抽 $n 张" : "抽 $n 张（卡组不足，实际 $got 张）")));
-                // 卡组空也算抽过：手順已经执行（如实记录 0 张），否则玩家能对着空卡组无限点。
-                $r['turn']['drawn'] = true;
+                // 抽牌逻辑抽在 warmupDraw() 里，与「回合开始自动抽牌」共用同一份。
+                warmupDraw($r, $seat, $n, '抽牌');
                 break;
             }
             case 'mulligan': {
@@ -6008,6 +6214,63 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     if (!in_array($cid, array_map('intval', $r['wakeup'][$seat]), true)) $r['wakeup'][$seat][] = $cid;
                     addLog($r, $seat, '唤醒：卡 ' . $cid . '（格 ' . $slot . '）恢复未行动（r 1 → 0）');
                 }
+                break;
+            }
+            /* ---------- 回合开始的重置确认三个 op（2026-12-24 裁决，docs/46 §3.4） ----------
+               规则依据：OVERTURE 0521「ウェイクアップ」NOTES「全ての味方キャラを未行動にします」；
+               2005 版 p08 允许部分结束；新旧差异第 3 条（docs/08:34）。
+               允许矩阵（服务端座位校验在上方前置分流里，三条拒绝文案各不相同）：
+                 wakeupAll  ← pending.type='wakeup' 且 pending.seat=本人 → 全部重置 + 进 main
+                 wakeupSkip ← pending.type='wakeup' 且 pending.seat=本人 → 进 partial 模式（不改任何 r、不进 main）
+                 wakeupDone ← pending 存在且 pending.seat=本人（两种 type 都接受）→ 只进 main、不改任何 r
+               ⚠️ 逐张唤醒（case 'wakeup'）在 pending 期间**照常可用** —— 那就是「部分重置」的实现方式：
+               玩家自己点右键菜单逐张摇，摇完发 wakeupDone 进主要阶段。 */
+            case 'wakeupAll': {
+                /* 全部重置：把自己场上**已行动**（r=1）的角色逐张立回。
+                   🚨 **逐张过规则 997 名单**（裁决 3-F）：同一回合同一角色只能被指定一次 ——
+                   已在 $r['wakeup'][$seat] 里的跳过并写日志。
+                   为什么不能一次性无脑置 r=0：那样「已经摇过一次、后来又付了 [T] 再变 r=1」的角色
+                   会被二次唤醒 = 规则 997 的漏网（且玩家看不出自己被多摇了一次）。 */
+                $used = array_map('intval', (array)($r['wakeup'][$seat] ?? []));
+                $done = 0; $skip = [];
+                foreach (($r['zones'][$seat]['field'] ?? []) as $k => $c) {
+                    if ((int)($c['r'] ?? 0) !== 1) continue;      // 只有已行动角色需要立回
+                    $cid = (int)($c['i'] ?? 0);
+                    $layer = sstr($c['layer'] ?? '');
+                    if ($layer === '') $layer = cardLayer(sstr($c['c'] ?? ''));
+                    if ($layer !== 'char') continue;              // 道具 / 场地没有「已行动」状态
+                    if (in_array($cid, $used, true)) { $skip[] = $cid; continue; }   // 997：本回合已摇过
+                    $r['zones'][$seat]['field'][$k]['r'] = 0;
+                    if (!isset($r['wakeup'][$seat]) || !is_array($r['wakeup'][$seat])) $r['wakeup'][$seat] = [];
+                    $r['wakeup'][$seat][] = $cid;
+                    $done++;
+                }
+                addLog($r, $seat, '重置（全部）：唤醒 ' . $done . ' 个角色'
+                    . ($skip ? '（跳过 ' . count($skip) . ' 个本回合已唤醒过的：卡 '
+                        . implode('、卡 ', $skip) . '）' : ''));
+                // 重置完 → 进主要阶段（与 op 'phaseNext' 的 start→main 共用 startPhaseToMain()）
+                startPhaseToMain($r, $seat);
+                $r['turn']['pending'] = null;
+                break;
+            }
+            case 'wakeupSkip': {
+                // 部分重置模式：**不改任何卡的 r**、**不进 main**。
+                // 之后玩家逐张发 op 'wakeup' 自己挑要唤醒的，摇完发 wakeupDone 进主要阶段。
+                $pendS = $r['turn']['pending'] ?? null;
+                if (!is_array($pendS)) break;                    // 双保险：前置分流已挡住
+                $pendS['type'] = 'partial';
+                $r['turn']['pending'] = $pendS;
+                addLog($r, $seat, '重置：选择部分重置（自己挑要唤醒的角色，摇完再进入主要阶段）');
+                break;
+            }
+            case 'wakeupDone': {
+                /* 「我不需要（更多）重置了，进入主要阶段」—— 两种 pending.type 都接受：
+                   type='wakeup'  = 弹窗第三个按钮「不重置，直接进入主要阶段」
+                   type='partial' = 回合条上的「重置完毕，进入主要阶段」
+                   两种情况行为**完全一致**：只推进阶段、**不改任何卡的 r**（重置与否由玩家自己发的
+                   逐张 wakeup 决定，服务端在这里替玩家多摇一张都是越权）。 */
+                startPhaseToMain($r, $seat);
+                $r['turn']['pending'] = null;
                 break;
             }
             /* ---------- v2.4 宣言区（docs/17 §3.2-3.4）----------
@@ -6428,6 +6691,37 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 break;
             }
         }
+    }
+    /* ── 开局启动（auto 模式 · 第 1 回合）──────────────────────────────
+       为什么必须有这一步：第 1 回合**不会经过 turnPass**（房间建出来就是 no=1 / tp=1 / phase=start，
+       turnPass 只在第 2 回合起才发生），而 auto 模式下前端已隐藏 #btnWarmup 与 #btnPhaseNext（裁决 2-A）——
+       若这里也不管，第 1 回合就成了「没人能抽牌、没人能进主要阶段」的死局（auto 模式这局根本开不了）。
+       挂载点：**所有 op 跑完之后**。这一局「什么时候真正开始」没有单一 op 事件
+       （初始 7 张手牌是各自 init 时发的，猜拳也是各自提交后才结算），
+       所以只能在 op 批次末尾做一次「开局就绪了吗」的判定。
+       ⚠️ **绝不在读路径（ensureTurn / loadRoom / sanitize）里做** —— 那里每次轮询都会跑，
+          抽牌会被抽很多次（这是本项目踩过的最贵的一个坑：AGENTS §5「读侧实现得漂亮，写侧根本没接」的同款）。
+       ⚠️ 幂等靠下面六个条件**全部满足**才执行；抽完 warmupDraw() 会置 drawn=true，判定里也带了 !drawn（两处都有）。 */
+    if (roomIsAuto($r)                                    // manual 模式老流程一字不变
+        && (int)($r['turn']['no'] ?? 1) === 1              // 只管第 1 回合（之后由 turnPass 负责）
+        && sstr($r['turn']['phase'] ?? '') === 'start'      // 只在开始阶段
+        && empty($r['turn']['pending'])                    // 已有待决策窗口 ⇒ 不重复
+        && empty($r['turn']['drawn'])                      // 本回合已抽过 ⇒ 不重复
+        && sstr($r['first'] ?? '') !== '' && sstr($r['first'] ?? '') !== '0'   // 猜拳已结算（first 初始为 0）
+        && !empty($r['zones']['1']['deck']) && !empty($r['zones']['2']['deck'])  // 双方都装完卡组
+    ) {
+        $tpStart = sstr($r['turn']['tp'] ?? '1');
+        $noStart = (int)($r['turn']['no'] ?? 1);
+        // 抽牌张数与 case 'warmup' **同一份表达式**（规则 1011：先攻第 1 回合目抽 1 张，其余 2 张）。
+        // 🚨 不许另起一套规则 —— 两处一旦不同步，同一局就会「有人抽 1 张有人抽 2 张」且两边都测得通。
+        $nStart = (sstr($r['first'] ?? '') === $tpStart && $noStart === 1) ? 1 : 2;
+        warmupDraw($r, $tpStart, $nStart, '回合开始：抽牌');
+        $r['turn']['pending'] = [
+            'type' => 'wakeup',       // 等待「重置确认」
+            'seat' => $tpStart,       // 需要决策的座位（当前 TP）
+            'ts'   => (int)round(microtime(true) * 1000),
+        ];
+        $touched = true;   // 抽牌改了状态 → 本次请求必须 rev++（否则客户端看不到这次变化）
     }
     if ($touched) $r['rev']++;
     // 胜负判定放在**所有 op 跑完之后**统一做一次（规则 0502）：

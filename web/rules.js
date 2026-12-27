@@ -252,6 +252,12 @@
     // P1：回合/阶段只来自 S.turn，服务端改了它却没动任何卡时也必须重画面包屑
     // （否则「交棒后阶段变了但界面没变」）。wakeup 是私密名单，只取长度避免指纹泄露信息。
     parts.push('T:' + (S.turn ? `${S.turn.no || 0}|${S.turn.tp || '-'}|${S.turn.phase || '-'}` : '-'));
+    // T-035：回合条上两枚按钮的有无取决于「auto 隐藏」开关与 turn.pending，二者都不在上面的字段里 ——
+    // 不把它们算进指纹，关掉顶栏开关 / pending 从 wakeup 变 partial 时本层会早退不重画
+    // （表现就是「点了开关，按钮没回来」）。
+    const pd = (S.turn && S.turn.pending && typeof S.turn.pending === 'object') ? S.turn.pending : null;
+    parts.push('PD:' + (pd ? `${pd.type || '-'}:${pd.seat || '-'}:${pd.ts || 0}` : '-'));
+    parts.push('HM:' + (hideManual() ? 1 : 0));
     const wk = S.wakeup || {};
     parts.push('W:' + ((wk['1'] || []).length) + ':' + ((wk['2'] || []).length));
     const zp = S.zones || {};
@@ -352,6 +358,17 @@
       phase: Object.prototype.hasOwnProperty.call(PHASE_ZH, t.phase) ? t.phase : null,
       // 本回合抽牌手順是否已执行（服务端 turn.drawn）。老房间没有这个字段 → false。
       drawn: !!t.drawn,
+      // T-035 / T-034 契约：回合开始的重置确认（{type:'wakeup'|'partial', seat:'1'|'2', ts:<int>}）。
+      // 老房间 / manual 模式没有这个键 → null（整块不画，绝不猜）。
+      // ⚠️ seat 被服务端规整成**字符串**（ensureTurn 只认 '1'/'2'），所以这里也只收字符串。
+      pending: (function () {
+        const pd = (t.pending && typeof t.pending === 'object') ? t.pending : null;
+        if (!pd) return null;
+        const ty = (pd.type === 'wakeup' || pd.type === 'partial') ? pd.type : null;
+        const st = String(pd.seat == null ? '' : pd.seat);
+        if (!ty || (st !== '1' && st !== '2')) return null;
+        return { type: ty, seat: st, ts: Number(pd.ts) || 0 };
+      })(),
     };
   }
 
@@ -367,6 +384,17 @@
   }
 
   function opSend(o) { const fn = lyceeOp(); if (fn) fn(o); }
+
+  /* T-035（docs/46 §2.4 裁决 2-B）：auto 模式下「与自动路径重复的手动入口」**条件渲染**（不输出节点，
+     不是 CSS 隐藏）。判据只在 app.js 一份：window.LyceeApp.hideManualEntries()（= autoResolveOn() &&
+     roomModeAuto()）。本层**不重新实现**判据 —— 两处各判一次迟早分叉（一处分叉就会出现
+     「抽牌没了但下一阶段还在」这种半吊子状态）。取不到就 false（宁可不藏，也不把入口藏死）。 */
+  function hideManual() {
+    const A = window.LyceeApp;
+    const fn = (A && typeof A.hideManualEntries === 'function') ? A.hideManualEntries : null;
+    if (fn) { try { const r = fn(); if (typeof r === 'boolean') return r; } catch (e) { /* 走兜底 */ } }
+    return false;
+  }
 
   let turnBarKey = null;    // 上次写入 #turnBar 的完整 HTML：内容未变就不重画（幂等且保焦点）
   function updateTurnBar(S, seat, isPlayer) {
@@ -393,6 +421,14 @@
       if (t.drawn) {
         todo = `<span class="turn-done" title="${esc('本回合的抽牌手順已执行（一回合一次）；' +
           '要到下个回合的开始阶段才会再有')}">本回合已抽牌</span>`;
+      } else if (hideManual() && t.pending) {
+        /* T-035（§0 隐藏规则最终口径）：auto 模式 **且** 本回合还有 turn.pending（服务端已接管本回合
+           的抽牌，正在等玩家回答重置确认）→ 这枚「点一下才抽」的按钮与自动路径重复，不渲染。
+           ⚠️ 判据是 hideManual() && !!t.pending，**不是** hideManual() 单条件：没有 pending 时
+           （manual 模式落空、或服务端没接管），抽牌仍只能靠这枚按钮，藏掉就是死局。
+           manual 模式（开关关掉 / 房间 manual）原样渲染，一字不改（裁决 2-D）。
+           这里只隐藏**按钮**：上面「本回合已抽牌」那枚灰 chip 是状态回执、不是手动入口，保留。 */
+        todo = '';
       } else {
         const n = (t.no === 1 && S.first === seat) ? 1 : 2;   // 規則 1011：先攻の１回合目は1 张
         todo =
@@ -451,6 +487,32 @@
       }
     }
 
+    /* T-035「下一阶段」（§0 隐藏规则最终口径）：只在 `hideManual() && !!t.pending` 时不渲染 ——
+       pending 存在 = 开始阶段的重置确认窗口，start → main 由 wakeupAll / wakeupDone 承担。
+       🚨 **没有 pending 时必须渲染**：主阶段是双边流转，服务端不会自动推，phaseNext 的唯一发送路径
+       就是这枚按钮 —— auto 模式一律藏掉 = 主阶段永远进不了结束阶段 = 死局。
+       manual 模式原样保留（裁决 2-D）。
+       ⚠️ 这里是**条件渲染**（不输出节点），不是 CSS 隐藏：DOM 里查不到 #btnPhaseNext 才算真的藏住了。 */
+    const nxBtn = (hideManual() && t.pending) ? ''
+      : `<button type="button" id="btnPhaseNext" class="turn-btn"${nxDis} title="${esc(nxT)}">下一阶段</button>`;
+
+    /* T-035：回合开始的重置确认（T-034 契约 turn.pending）在回合条上的入口。
+       · pending.type='partial'（我选了「部分重置」）→ 「重置完毕，进入主要阶段」→ {op:'wakeupDone'}
+         这张卡在 partial 期间**必须有**：服务端此时拒绝 phaseNext，没有它就再也进不了 main（死局）。
+       · pending.type='wakeup'（还没回答）→ 「重置确认…」→ 重新打开被 Esc / 点遮罩关掉的确认弹窗。
+         弹窗本体在 app.js（openWakeupPrompt），本层只给入口，不造第二套弹窗。
+       只给 pending.seat 本人（服务端也只接受本人发起的三个 op）。 */
+    let pdBtn = '';
+    if (isPlayer && t.pending && t.pending.seat === seat) {
+      if (t.pending.type === 'partial') {
+        pdBtn = `<button type="button" id="btnWakeupDone" class="turn-btn turn-todo" title="${esc(
+          '部分重置已做完（或你决定就这样）→ 进入主要阶段｜' + DISCLAIMER)}">重置完毕，进入主要阶段</button>`;
+      } else if (t.pending.type === 'wakeup') {
+        pdBtn = `<button type="button" id="btnWakeupAsk" class="turn-btn turn-todo" title="${esc(
+          '打开「是否自动重置全部角色」的确认弹窗（关闭弹窗不会替你回答，随时可以再打开）｜' + DISCLAIMER)}">重置确认…</button>`;
+      }
+    }
+
     const html =
       `<span class="turn-no">回合 <b>${t.no || '-'}</b></span>` +
       `<span class="turn-sep">│</span>` +
@@ -460,18 +522,24 @@
       mainChip +
       todo +
       mgBtn +
-      `<button type="button" id="btnPhaseNext" class="turn-btn"${nxDis} title="${esc(nxT)}">下一阶段</button>` +
+      pdBtn +
+      nxBtn +
       `<button type="button" id="btnTurnPass" class="turn-btn"${psDis} title="${esc(psT)}">回合结束（交棒）</button>`;
 
     /* 幂等闸门（不要再加 opacity 过渡糊过去 —— 那只是把闪烁变成淡入淡出，根因还在）。
        上面这串 html 是本条的**状态签名**的完整形式：它只由
        {回号 t.no, TP t.tp, 阶段 t.phase, 本回合是否已抽 t.drawn, 是否 TP 视角 isTP, 是否玩家 isPlayer,
-        先攻是否为本人（决定 warmup 抽 1 还是 2 张）} 决定，一个字段变了就会拼出不同字符串，
+        先攻是否为本人（决定 warmup 抽 1 还是 2 张）, 是否 auto 隐藏（hideManual）, turn.pending}
+       决定，一个字段变了就会拼出不同字符串，
        全都一样时拼出来的必定逐字节相同。所以「字符串相等」= 「签名不变」，
        命中就直接复用现有 DOM 节点（连 disabled 都不用重写，因为它已经在上一轮写好了）。
-       额外要求 own：条里此刻必须还站着**本层**的 #btnPhaseNext。extras 兜底接管时会把节点
-       换成带 data-extras-turn 自己的，此时 html 相同也不能早退，否则本层永远收不回容器。 */
-    const own = !!tb.querySelector('#btnPhaseNext') && !tb.querySelector('[data-extras-turn]');
+       额外要求 own：条里此刻必须还站着**本层**的常驻按钮且没有 extras 的兜底节点。extras 兜底接管时
+       会把节点换成带 data-extras-turn 自己的，此时 html 相同也不能早退，否则本层永远收不回容器。
+       ⚠️ 归属判据原来钉的是 #btnPhaseNext —— T-035 之后它在「auto 模式 + turn.pending」这一档
+          根本不渲染（§0 隐藏规则最终口径），拿它当归属判据会在这段时间里退化成「每 tick 都重写
+          innerHTML」（等价于把「每帧闪一下」那个已登记缺陷请回来，也会打掉 L-U31 的 childList=0）。
+          #btnTurnPass 两边都常驻（裁决 2-B 明确保留交棒），改钉它。 */
+    const own = !!tb.querySelector('#btnTurnPass') && !tb.querySelector('[data-extras-turn]');
     if (html === turnBarKey && own) return;
     turnBarKey = html;
     if (tb.hidden) tb.hidden = false;      // 只在真的收起时才写属性，省一次无意义的 attribute 变更
@@ -485,6 +553,16 @@
     if (b3) b3.onclick = e => { e.stopPropagation(); if (b3.disabled) return; opSend({ op: 'warmup' }); };
     const bM = $('#btnMulligan');
     if (bM) bM.onclick = e => { e.stopPropagation(); if (bM.disabled) return; opSend({ op: 'mulligan' }); };
+    // T-035：partial 模式（自己选的「部分重置」）→ 收尾进主要阶段
+    const bWD = $('#btnWakeupDone');
+    if (bWD) bWD.onclick = e => { e.stopPropagation(); if (bWD.disabled) return; opSend({ op: 'wakeupDone' }); };
+    // T-035：重新打开被 Esc / 点遮罩关掉的重置确认弹窗（弹窗本体在 app.js 的 openWakeupPrompt）
+    const bWA = $('#btnWakeupAsk');
+    if (bWA) bWA.onclick = e => {
+      e.stopPropagation();
+      const A = window.LyceeApp;
+      if (A && typeof A.openWakeupPrompt === 'function') A.openWakeupPrompt();
+    };
   }
 
   // 卡组剩余张数预警

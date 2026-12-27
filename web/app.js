@@ -1258,6 +1258,16 @@ function autoResolveOn() {
 // 房间级规则模式（服务端 state.mode）：auto = 服务端按规则守门，manual = 纯手动桌面。
 // 缺键（老房间）= manual —— 与后端 ensureMode() 同一口径，绝不把老房间当成 auto 去拦操作。
 function roomModeAuto() { return !!(S && S.mode === 'auto'); }
+/* ── T-035（docs/46 §2.4 裁决 2-A/2-B）：auto 模式下把「与自动路径重复的手动入口」**不渲染** ──
+ * 判据还是上面那两个（不新造第三份）：
+ *   autoResolveOn() = 玩家顶栏开关（关掉 = 退回纯手动桌面，裁决 2-D：旧入口一个都不能少）
+ *   roomModeAuto()  = 房间规则模式（服务端真的在按自动规则执行）
+ * **两把锁都开才隐藏**：只判 localStorage 那个开关的话，「本地开着 / 房间却是 manual」
+ * （观战进房、别人建的 manual 房、测试脚本直接 act=create）会出现
+ * 「按钮没了、服务端又不自动抽牌」的死局。只要房间是 manual，旧入口一律保留。
+ * web/rules.js 走 window.LyceeApp.hideManualEntries() 拿同一份结论，**不许自己再判一遍**。
+ * 隐藏方式 = 条件渲染（裁决 2-B），不是 CSS display:none。 */
+function hideManualEntries() { return autoResolveOn() && roomModeAuto(); }
 // 按钮的 aria-pressed / 文案必须与 localStorage 一致，否则刷新后开关会骗人
 function applyAutoResolveBtn() {
   const b = $('#btnAutoResolve');
@@ -1893,6 +1903,7 @@ function renderTable() {
   window.LyceeRules?.onState?.(S, me);   // 跨 agent 钩子（规则辅助层，可选）
   autoJankenPanel();                     // 双方卡组就位 → 自动弹出猜拳面板（同房只弹一次）
   maybeSelectionPrompt();                // 服务端下发 selection → 弹选目标浮层（docs/45 §4.5）
+  maybeWakeupPrompt();                   // T-035：回合开始的重置确认（S.turn.pending，T-034 契约）
 }
 // P1b：战斗攻击指示线。🚨 坐标必须用 #table 的逻辑坐标（1600×900），不能用 getBoundingClientRect()——
 // 卡经 fit() 的 transform:scale 缩放，屏幕像素画进 viewBox 会整体错位。
@@ -2020,6 +2031,62 @@ function maybeSelectionPrompt() {
     b.querySelector('#selTargetCancel').onclick = () => closeModal();
     // 取消按钮 / Esc / 点遮罩都走 closeModal → 这里摘 id 让下一轮能再弹（不回传任何 op）
     modalCancelHook = () => { if (settled) return; settled = true; shownSelIds.delete(id); };
+  });
+}
+/* ── 回合开始 · 重置确认（T-035 / docs/46 §3.4 裁决 3-C/3-D；服务端契约见 T-034）──────────
+   状态字段（冻结）：S.turn.pending = { type:'wakeup'|'partial', seat:'1'|'2', ts:<int> } | null
+     type='wakeup'  → 等玩家回答「是否自动重置全部」→ 发 wakeupAll / wakeupSkip / wakeupDone
+     type='partial' → 玩家选了部分重置：逐张右键「唤醒」可用，回合条上给「重置完毕，进入主要阶段」
+   判据只有这一处（契约冻结，不许第二份）：pending 存在 + type='wakeup' + seat 是我。
+   ⚠️ seat 在服务端被规整成**字符串** '1'/'2'（ensureTurn 的 $pSeat 只认 '1'/'2'），
+      所以必须 String(pending.seat) === mySeat()；直接写 === mySeat() 恒假 = 弹窗永远不出现。
+   ⚠️ 与 maybeSelectionPrompt 同一套去重纪律：已有弹窗开着不抢占、按 pending 指纹只自动弹一次，
+      玩家 Esc 掉之后由回合条上的「重置确认…」按钮（rules.js 的 #btnWakeupAsk）重新打开 ——
+      否则「关掉弹窗」= 「再也发不出 wakeupAll/Skip/Done」= 死局（服务端此时拒绝 phaseNext）。
+   ⚠️ 弹窗里全是 #modalBox 内的按钮，没有「点桌面」交互 —— 不需要 capture pointerdown + rect 反算
+      （AGENTS §5.2 那条针对的是点桌面的落点交互，例如 #btnToken）。 */
+let wakeupAskedKey = '';          // 已自动弹过的那一次 pending 的指纹（type|seat|ts）
+function wakeupPending() {
+  const pd = (S && S.turn && S.turn.pending) || null;
+  if (!pd || typeof pd !== 'object') return null;
+  const type = (pd.type === 'wakeup' || pd.type === 'partial') ? pd.type : null;
+  const seat = String(pd.seat == null ? '' : pd.seat);
+  if (!type || (seat !== '1' && seat !== '2')) return null;
+  return { type, seat, ts: Number(pd.ts) || 0 };
+}
+// 轮到我自己回答「是否重置」时自动弹（type='wakeup'）
+function maybeWakeupPrompt() {
+  const pd = wakeupPending();
+  if (!pd || pd.type !== 'wakeup' || !isSeatPlayer() || pd.seat !== mySeat()) { wakeupAskedKey = ''; return; }
+  const key = `${pd.type}|${pd.seat}|${pd.ts}`;
+  if (wakeupAskedKey === key) return;            // 这一次已经弹过（关掉了也不自动重弹）
+  const modalEl = $('#modal');
+  if (!modalEl || !modalEl.hidden) return;       // 已有弹窗开着不抢占：等下一轮（此刻 fingerprint 还没记）
+  wakeupAskedKey = key;
+  openWakeupPrompt();
+}
+function openWakeupPrompt() {
+  const pd = wakeupPending();
+  if (!pd || pd.type !== 'wakeup') return;
+  if (!isSeatPlayer()) return toast('观战者不能操作');
+  if (pd.seat !== mySeat()) return;              // 只有 pending.seat 本人能回答（服务端也会拒）
+  modal(`<h3>回合开始 —— 是否自动重置全部角色？</h3>
+    <div class="hint">「重置」= 把已行动的角色恢复成「未行动」：原地立回、不搬道具，摆放方向也不变。</div>
+    <div class="hint">选「部分重置」后：在每个已行动角色的右键菜单里逐张点「唤醒」，
+      弄完再点回合条上的「重置完毕，进入主要阶段」。</div>
+    <div class="row wakeup-actions">
+      <button type="button" id="wakeupAskAll">全部重置并进入主要阶段</button>
+      <button type="button" id="wakeupAskSkip" class="primary">部分重置（我自选）</button>
+      <button type="button" id="wakeupAskDone">不重置，直接进入主要阶段</button>
+    </div>`, b => {
+    const go = o => { closeModal(); op(o); };
+    b.querySelector('#wakeupAskAll').onclick = () => go({ op: 'wakeupAll' });
+    b.querySelector('#wakeupAskSkip').onclick = () => go({ op: 'wakeupSkip' });
+    // ⚠️ 契约缺口（已在交接单登记）：T-034 的 wakeupDone 语义是「partial 完毕 → 进 main」，
+    //    而「不重置直接进 main」在服务端没有专属 op → 这里复用 wakeupDone，不擅自造第四个 op 名。
+    b.querySelector('#wakeupAskDone').onclick = () => go({ op: 'wakeupDone' });
+    // 默认焦点 = 「部分重置（我自选）」（裁决 3-C：默认否，不替玩家做「全部唤醒」这个有后果的选择）
+    b.querySelector('#wakeupAskSkip').focus?.();
   });
 }
 function addLabel(t,x,y,txt,fs){
@@ -2425,7 +2492,11 @@ function declSlotMenu(p, seq, cards) {
       b.appendChild(x); n++;
     };
     // 官方 0603 步骤 3 / 1160：支付本应在宣言成立时立即处理；本作把粒度延后到玩家点确认（docs/17 §5）
-    if (isMine(p)) {
+    // T-035（裁决 2-A）：D 类两项（declPay / declClear）在 auto 模式下**不 push**。
+    // 理由（docs/46 §2.3）：auto 模式的付费走链上的原子支付（declare → 询问对应 → 结算），
+    // 旧路径的 declPay 会绕过 chain 的 paid 校验，两条路都能走 = 同一件事两个真相源。
+    // manual 模式（顶栏开关关掉 / 房间是 manual）照旧全量保留 —— 那里正是靠这两项在玩。
+    if (isMine(p) && !hideManualEntries()) {
       if (costs.length && !paid) mk('确认支付（→ 墓地）', () => op({op:'declPay', seq}).then(j => {
         if (!j) return;                 // 支付没成功就别结算，否则效果对着一次没成的支付发生
         autoEffectAfterDeclare(costs);  // 白名单内的机械效果（EV-0656 的抽 1）随支付结算
@@ -3544,6 +3615,13 @@ window.LyceeApp = {
   // v4.0 自动结算（docs/28 §2）：开关的唯一判据。其他模块（AI 对手 / 规则辅助层）一律问它，
   // 不许自己读 localStorage['lycee_auto_resolve'] —— 两处各判一次迟早会分叉。
   autoResolveOn,
+  roomModeAuto,                                   // T-035：房间规则模式（S.mode==='auto'）
+  // T-035（docs/46 §2.4 裁决 2-B）：auto 模式下隐藏手动入口的**唯一判据**（自动开 + 房间 auto）。
+  // rules.js 的条件渲染也问这一条，不许自己再拼一份（拼两份必然分叉：一处判 localStorage、
+  // 另一处判 S.mode，就会出现「抽牌按钮没了但下一阶段还在」这种半吊子状态）。
+  hideManualEntries,
+  // T-035：重置确认弹窗的外部入口（回合条上的「重置确认…」按钮用它重新打开被 Esc 掉的弹窗）
+  openWakeupPrompt,
 };
 
 init();
