@@ -447,13 +447,15 @@ v4.0 起默认开启自动结算（`AGENTS.md §0`），但前端仍保留大量
 | 全量回归 | engine 57/57 · ui_flow 176/176 · e2e 357/357 · autoround 13/13 · ast 496/496 · store_json 37/37 · store_parity 19/19 · docs_claims 26/26 | 全绿 |
 | `node --check` | 全 js | **25/25** |
 
-### 7.3 遗留项（本轮不修，已登记）
+### 7.3 遗留项
 
-- 🚨 **「先攻第 1 回合只抽 1 张」可能从未真正生效**：`jankenCheck()` **只写 `$r['first']`，从不改写 `$r['turn']['tp']`**，
-  而 `newRoom` 把 `turn.tp` 固定为 `'1'`。先攻若是座位 2，其当 TP 时 `no≥2` ⇒ 一律抽 2 张。
-  本轮自动抽牌**按 `turn.tp` 抽**（与手动路径同源），未擅自改 TP 语义。
+- ✅ **已修（T-037，2026-12-27）「先攻第 1 回合只抽 1 张」从未生效**：`jankenCheck()` 判胜时同步写
+  `turn.tp` 与 `turn.mainPri`（先攻方 = 第 1 回合 TP，规则 1005/1011，唯一真源）；此前 `newRoom` 把 `tp` 固定为 `'1'`，
+  先攻为座位 2 时一律抽 2 张。`e2e T37-01~T37-05` 钉住（平局不改写 · P2 先攻抽 1 张 · 交棒 P1 抽 2 张 · restart 重猜 · P1 路径回归）。
+  `e2e` 基线 357 → **362**。
 - `turnPass` 在 pending 存在时**不被拒**（契约只挡 `phaseNext`），传棒后新 pending 会覆盖旧的。
 - `wakeup`（单张唤醒）在 pending 期间仍可发起 —— 这正是「部分重置」的实现方式。
+- **S2 能力授予/丧失 + 禁止效果未开工**：调研提案见 `.collab/tasks/T-038-proposal.md`（建议 S2a 基础设施 → S2b 首批卡接入）。
 
 **已同步项**：`AGENTS.md §3`（js 25 · e2e 357 · ui_flow 176 · op 53）· `docs/03` op 全集 50→53 ·
 `docs/32 §3.1 ②` 标注被 1-A 推翻 · `docs/46 §7`（本节）· `docs/README.md` 索引 ·

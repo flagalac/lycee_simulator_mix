@@ -2241,8 +2241,9 @@ function triggerFieldCharCount(array $r, string $seat): int {
 }
 
 // 判定「自分の後攻１ターン目」（规则 2169 ターンリカバリー）。
-// 歧义说明：现有 jankenCheck 只写 $r['first'] 而不改写 $r['turn']['tp']（newRoom 默认 tp='1'）。
-// 保守选择：必须已经猜拳决定先后攻（first 为 '1'/'2'）、当前座位为后攻（seat !== first）、
+// 2026-12-27 T-037 已修：jankenCheck() 判胜时同步写 $r['turn']['tp'] 与 mainPri（唯一真源），
+// 故先攻为座位 2 时 tp 也是 '2'（此前 tp 恒为 '1'，本判据永远只对 P2 成立且误伤）。
+// 仍保守要求：猜拳已结算（first 为 '1'/'2'）、当前座位为后攻（seat !== first）、
 // 且处于自己的回合（tp === seat）与第 2 半回合（turn.no === 2），避免未猜拳或错位回合误触发。
 function triggerIsSecondPlayerFirstTurn(array $r, string $seat): bool {
     $first = sstr($r['first'] ?? '');
@@ -2797,6 +2798,10 @@ function jankenCheck(array &$r): void {
     if ($a === $b) { addLog($r, 'sys', '猜拳平局，再来一次'); $r['janken'] = ['1' => null, '2' => null]; return; }
     $win = (($a === 1 && $b === 2) || ($a === 2 && $b === 3) || ($a === 3 && $b === 1)) ? '1' : '2';
     $r['first'] = $win;
+    // 先攻方即第 1 回合 TP（规则 1005/1011）：turn.tp / mainPri 以此处为唯一真源同步写入。
+    if (!isset($r['turn']) || !is_array($r['turn'])) ensureTurn($r);
+    $r['turn']['tp'] = $win;
+    $r['turn']['mainPri'] = $win;
     $n = $r['players'][$win] ?? $win;
     addLog($r, 'sys', "猜拳结束：$n 先攻");
 }

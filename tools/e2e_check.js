@@ -7887,6 +7887,104 @@ echo json_encode([
     }
   }
 
+  /* ---------- T-037 先攻 TP 归属修正 ---------- */
+  section('T37 · 先攻 TP 归属修正（jankenCheck 同步写 turn.tp / mainPri）');
+  {
+    const DECK_T37 = ['CH-0003', 'CH-0006', 'CH-0009', 'CH-1126', 'CH-1532', 'CH-4020'];
+    async function mkAutoT37(name) {
+      const j = (await srvPost('create', { player: '房主', name, pass: '', mode: 'auto' })).json;
+      if (!j || !j.ok) return null;
+      createdRooms.push(j.room);
+      const k = (await srvPost('join', { player: 'P2', room: j.room, pass: '' })).json;
+      return { room: j.room, t1: j.token, t2: k.token };
+    }
+    const drawLogOf = st => ((st.log || []).map(l => String(l.m || '')).filter(m => /抽牌/.test(m)).pop() || '');
+
+    // ① P2 猜拳胜（含平局不改写）
+    const c2 = await mkAutoT37('T37-P2先攻');
+    await op(c2.room, c2.t1, '', [{ op: 'init', cards: DECK_T37, open: 0, noshuffle: 1 }]);
+    await op(c2.room, c2.t2, '', [{ op: 'init', cards: DECK_T37, open: 0, noshuffle: 1 }]);
+    // 先平局一次：first 仍为 0，tp/mainPri 保持默认 '1'
+    await op(c2.room, c2.t1, '', [{ op: 'janken', choice: 2 }]);
+    const stTie = await op(c2.room, c2.t2, '', [{ op: 'janken', choice: 2 }]);
+    // 再猜拳 P2 胜：P1 出 2（剪），P2 出 1（石）→ P2 胜
+    await op(c2.room, c2.t1, '', [{ op: 'janken', choice: 2 }]);
+    const stP2Win = await op(c2.room, c2.t2, '', [{ op: 'janken', choice: 1 }]);
+    const p1h0 = ((stP2Win.zones['1'] || {}).hand || []).length;
+    const p2h1 = ((stP2Win.zones['2'] || {}).hand || []).length;
+    const dLog1 = drawLogOf(stP2Win);
+
+    chk('T37-01', '猜拳平局不改写；P2 胜后 first/turn.tp/mainPri 均同步为 2',
+      '平局时 first=0/tp=1/mainPri=1；P1=2 vs P2=1 后 first=2 且 turn.tp=2、turn.mainPri=2',
+      `平局 first=${stTie.first} tp=${stTie.turn.tp} mainPri=${stTie.turn.mainPri}；`
+      + `胜局 first=${stP2Win.first} tp=${stP2Win.turn.tp} mainPri=${stP2Win.turn.mainPri}`,
+      stTie.first === 0 && stTie.turn.tp === '1' && stTie.turn.mainPri === '1'
+      && stP2Win.first === '2' && stP2Win.turn.tp === '2' && stP2Win.turn.mainPri === '2',
+      'jankenCheck() 是 first → turn.tp/mainPri 的唯一真源');
+
+    chk('T37-02', 'P2 先攻第 1 回合（auto 模式开局启动）：P2 只抽 1 张（非 2 张）',
+      'turn.no=1、turn.drawn=true、turn.pending.seat=2、P2 手牌=1、P1 手牌=0、日志含「抽 1 张」',
+      `no=${stP2Win.turn.no} drawn=${stP2Win.turn.drawn} pending=${JSON.stringify(stP2Win.turn.pending)} `
+      + `P1手牌=${p1h0} P2手牌=${p2h1} log=${JSON.stringify(dLog1)}`,
+      stP2Win.turn.no === 1 && stP2Win.turn.drawn === true
+      && stP2Win.turn.pending && stP2Win.turn.pending.seat === '2'
+      && p1h0 === 0 && p2h1 === 1 && /抽 1 张/.test(dLog1),
+      '规则 1011：先攻第 1 回合只抽 1 张；此前因 turn.tp 仍为 1 导致 P1/P2 都抽 2 张');
+
+    // ② P2 结束重置确认后 turnPass 交给 P1：turn.no=2，P1 抽 2 张
+    await op(c2.room, c2.t2, '', [{ op: 'wakeupAll' }]);
+    const stPass = await op(c2.room, c2.t2, '', [{ op: 'turnPass' }]);
+    const stPass1 = await state(c2.room, c2.t1, '', 0);
+    const p1h2 = ((stPass1.zones['1'] || {}).hand || []).length;
+    const dLog2 = drawLogOf(stPass1);
+
+    chk('T37-03', 'P2 交棒给 P1：turn.no=2、tp=1、mainPri=1，P1 抽 2 张',
+      'no=2、tp=1、mainPri=1、pending.seat=1、P1 手牌=2、日志含「抽 2 张」',
+      `no=${stPass1.turn.no} tp=${stPass1.turn.tp} mainPri=${stPass1.turn.mainPri} `
+      + `pending=${JSON.stringify(stPass1.turn.pending)} P1手牌=${p1h2} log=${JSON.stringify(dLog2)}`,
+      stPass1.turn.no === 2 && stPass1.turn.tp === '1' && stPass1.turn.mainPri === '1'
+      && stPass1.turn.pending && stPass1.turn.pending.seat === '1'
+      && p1h2 === 2 && /抽 2 张/.test(dLog2),
+      '后攻首个回合（turn.no=2）抽 2 张，且主阶段宣言权回归新 TP=P1');
+
+    // ③ restart 后重新猜拳仍能正确设置（P1 先胜 → restart → P2 胜）
+    const cR = await mkAutoT37('T37-重开再猜');
+    await op(cR.room, cR.t1, '', [{ op: 'janken', choice: 1 }]);
+    const stR1 = await op(cR.room, cR.t2, '', [{ op: 'janken', choice: 2 }]); // P1 胜
+    const stReset = await op(cR.room, cR.t1, '', [{ op: 'restart' }]);
+    await op(cR.room, cR.t1, '', [{ op: 'janken', choice: 2 }]);
+    const stR2 = await op(cR.room, cR.t2, '', [{ op: 'janken', choice: 1 }]); // P2 胜
+
+    chk('T37-04', 'restart 重置后重新猜拳：tp/mainPri 跟随新先攻（P1→重置→P2）',
+      '第一次 first=1/tp=1/mainPri=1；restart 后 first=0/tp=1/mainPri=1；再猜 P2 胜后 first=2/tp=2/mainPri=2',
+      `首局 ${stR1.first}/${stR1.turn.tp}/${stR1.turn.mainPri}；`
+      + `重开 ${stReset.first}/${stReset.turn.tp}/${stReset.turn.mainPri}；`
+      + `再猜 ${stR2.first}/${stR2.turn.tp}/${stR2.turn.mainPri}`,
+      stR1.first === '1' && stR1.turn.tp === '1' && stR1.turn.mainPri === '1'
+      && stReset.first === 0 && stReset.turn.tp === '1' && stReset.turn.mainPri === '1'
+      && stR2.first === '2' && stR2.turn.tp === '2' && stR2.turn.mainPri === '2',
+      'restart 清空 first 与 turn 后，二次猜拳走同一 jankenCheck() 同步写入');
+
+    // ④ 既有 P1 胜路径不变（auto 模式第 1 回合 P1 抽 1 张）
+    const c1 = await mkAutoT37('T37-P1先攻');
+    await op(c1.room, c1.t1, '', [{ op: 'init', cards: DECK_T37, open: 0, noshuffle: 1 }]);
+    await op(c1.room, c1.t2, '', [{ op: 'init', cards: DECK_T37, open: 0, noshuffle: 1 }]);
+    await op(c1.room, c1.t1, '', [{ op: 'janken', choice: 1 }]);
+    const stP1Win = await op(c1.room, c1.t2, '', [{ op: 'janken', choice: 2 }]);
+    const p1h1 = ((stP1Win.zones['1'] || {}).hand || []).length;
+    const p2h0 = ((stP1Win.zones['2'] || {}).hand || []).length;
+    const dLogP1 = drawLogOf(stP1Win);
+
+    chk('T37-05', '既有 P1 胜路径不变：first/tp/mainPri=1，P1 首回合抽 1 张',
+      'first=1、tp=1、mainPri=1、pending.seat=1、P1 手牌=1、P2 手牌=0、日志含「抽 1 张」',
+      `first=${stP1Win.first} tp=${stP1Win.turn.tp} mainPri=${stP1Win.turn.mainPri} `
+      + `pending=${JSON.stringify(stP1Win.turn.pending)} P1手牌=${p1h1} P2手牌=${p2h0} log=${JSON.stringify(dLogP1)}`,
+      stP1Win.first === '1' && stP1Win.turn.tp === '1' && stP1Win.turn.mainPri === '1'
+      && stP1Win.turn.pending && stP1Win.turn.pending.seat === '1'
+      && p1h1 === 1 && p2h0 === 0 && /抽 1 张/.test(dLogP1),
+      '保证既有 P1 胜回归路径零回退');
+  }
+
   /* ---------- 汇总 ---------- */
   console.log('\n══════════ 汇总 ══════════');
   const pass = R.filter(x => x.ok).length, fail = R.filter(x => !x.ok);
