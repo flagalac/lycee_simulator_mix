@@ -2194,7 +2194,7 @@ function tapOps(w) {
     //    （抽完仍建 pending 响应窗口、**不进 main**，正面回应旧的「自动抽牌会替玩家决定响应窗口」）；
     //    **manual 桌面一字不变**：所以守门改成「抽牌必须被 roomIsAuto() 门控」。
     //    仍然禁止的两件事：① phaseNext 块里顺手抽牌；② turnPass 块里在门控之外抽牌（= manual 也自动抽）。
-    const apiSrc = fs.readFileSync(path.join(ROOT, 'server', 'api.php'), 'utf8');
+    const apiSrc = fs.readFileSync(path.join(ROOT, 'server', 'api.php'), 'utf8').replace(/\r\n/g, '\n');
     const stripPhpComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '')
       .split('\n').map(l => l.replace(/\/\/.*$/, '')).join('\n');
     const caseBlock = (name) => {

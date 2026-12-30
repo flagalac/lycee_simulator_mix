@@ -490,8 +490,12 @@ v4.0 起默认开启自动结算（`AGENTS.md §0`），但前端仍保留大量
   时判 `turn.tp !== $seat`，白名单外一律放行，不扫卡文）；`abilityForbidTargets()` 支持 `who='selfCol'`（原逻辑）/`oppAll`（对手全场正面角色，
   `chainSeat()` 翻座位），未知 who → `[]`；日志按 who 分句（selfCol 原句不动）。e2e 新增 `GK-01~GK-07`（时机守门 / 对方回合可宣言并自动结算 /
   1ゲーム1回 / turnPass 清 / selfCol 回归 / 不泛化 / 代償不足被拒），基线 400→**407**。
-  **下一步 S2b-6**：`CH-0321` 选列（需 `selection.kind='slot'`，docs/45 §4.5 明写不在 S1）或 `CH-0673` 隣接味方（且原文无「相手の」→ 语义未定）·
-  `CH-0067` 男性キャラ全て（`sex` 已有但 `contSelectTargets` 无 sex 过滤）· 授予句 `IT-0054` 一族（能力授予执行器）。
+  **S2b-6a「男嫌い」已落地（T-047，2026-12-31）**：新增白名单 `triggerLeaveForbidSpec($cid,$ability)`（仅收 `CH-0067` /「男嫌い」→ `noBattle` + `dur=turn` + `who='allMale'` + `timing='trash'`）与
+  `triggerLeaveForbidTargets($r,$spec)`（双方场上正面角色中仅 `sex==='male'` 命中；`female`/`none` 跳过；`both` 与缺失/非法 `sex` 不猜、记入 `ambiguous` 写日志提示手动确认）；
+  `triggerOnLeave()` 增可选参数 `$dst='trash'`，`case 'move'` 显式传 `$dstZn`（确保回手/除外/回牌库不误触发「ゴミ箱に置かれたとき」）；
+  `triggerResolveOne()` 对 `meta.forbidSpec` 复用既有 `forbidApply()`（无新 op，op 仍 55）。
+  e2e 新增 `GL-01~GL-07`（正例含 FAQ 勘误 `CH-3472` / 攻防实际拦截 / `sex=both` `CH-3310` 不猜 / 回手不触发 / 盖伏不触发 / `turnPass` 清理 / `エスケープ` 自爆触发 + `CH-0072` 不泛化），基线 407→**414**。
+  **下一步 S2b-6b+**：`CH-0321` 选列（需 `selection.kind='slot'`，docs/45 §4.5 明写不在 S1）或 `CH-0673` 隣接味方（且原文无「相手の」→ 语义未定）· 授予句 `IT-0054` 一族（能力授予执行器）。
 
 **已同步项**：`AGENTS.md §3`（js 25 · e2e 357 · ui_flow 176 · op 53）· `docs/03` op 全集 50→53 ·
 `docs/32 §3.1 ②` 标注被 1-A 推翻 · `docs/46 §7`（本节）· `docs/README.md` 索引 ·

@@ -2374,9 +2374,75 @@ function triggerOnEnter(array &$r, string $seat, array $card, string $resolveAt 
     $count += triggerRegisterArbitrary($r, 'enter', $seat, $card, ['このキャラが登場したとき'], $resolveAt);
     return $count;
 }
+/**
+ * 离场诱发 forbid 白名单（S2b-6a）：
+ * 只收「已逐张核对为：自场→墓地时触发 + 固定目标集 + 既有 forbid 标记」的能力条目。
+ * 白名单外一律返回 null（不扫描卡文、不做泛化，少拦不误拦）。
+ *   · CH-0067「男嫌い」：双方场上正面男性角色 → noBattle（dur='turn'）
+ *     官方 QA 确认攻击宣言与防御指定均不可。
+ */
+function triggerLeaveForbidSpec(string $cid, string $ability): ?array
+{
+    static $map = [
+        'CH-0067' => [
+            '男嫌い' => ['flag' => 'noBattle', 'dur' => 'turn', 'who' => 'allMale', 'timing' => 'trash'],
+        ],
+    ];
+    return $map[$cid][$ability] ?? null;
+}
+
+/**
+ * 离场诱发 forbid 的目标枚举（S2b-6a）：
+ * 目前仅支持 who='allMale'（双方场上正面角色，且 cardRecord().sex === 'male'）。
+ * 纪律（docs/43 §1「不猜」）：
+ *   · female / none → 确定非男性，跳过；
+ *   · both（性別：男女）或缺失/非法 sex → 官方未裁定，不自动标记，记入 ambiguous 由日志提示手动确认；
+ *   · 盖伏卡不产出（不向对手暴露卡信息，也不写不可见标记）；
+ *   · 非法 flag / dur / 未知 who → 空结果。
+ * @return array{bySeat:array{1:int[],2:int[]},ambiguous:string[]}
+ */
+function triggerLeaveForbidTargets(array $r, array $spec): array
+{
+    $empty = ['bySeat' => ['1' => [], '2' => []], 'ambiguous' => []];
+    if (!in_array(sstr($spec['flag'] ?? ''), ['noBattle', 'noTargetOpp', 'noWakeup', 'noMove'], true)) return $empty;
+    if (!in_array(sstr($spec['dur'] ?? ''), ['turn', 'perm'], true)) return $empty;
+    if (sstr($spec['who'] ?? '') !== 'allMale') return $empty;
+
+    $bySeat = ['1' => [], '2' => []];
+    $seen = [];
+    $ambiguous = [];
+    foreach (['1', '2'] as $s) {
+        foreach (($r['zones'][$s]['field'] ?? []) as $c) {
+            if (!is_array($c)) continue;
+            $lay = sstr($c['layer'] ?? '');
+            if ($lay === '') $lay = cardLayer(sstr($c['c'] ?? ''));
+            if ($lay !== 'char') continue;
+            if (empty($c['f'])) continue;
+            $i = (int)($c['i'] ?? 0);
+            if ($i <= 0) continue;
+            $k = $s . ':' . $i;
+            if (isset($seen[$k])) continue;
+            $seen[$k] = true;
+            $cid = sstr($c['c'] ?? '');
+            $rec = ($cid !== '') ? cardRecord($cid) : null;
+            $sex = is_array($rec) ? ($rec['sex'] ?? null) : null;
+            if ($sex === 'male') {
+                $bySeat[$s][] = $i;
+            } elseif ($sex === 'female' || $sex === 'none') {
+                continue;
+            } else {
+                $ambiguous[] = 'P' . $s . ' 卡 ' . $i . ($cid !== '' ? '（' . $cid . '）' : '');
+            }
+        }
+    }
+    return ['bySeat' => $bySeat, 'ambiguous' => $ambiguous];
+}
+
 // 仅对正面在场上的角色生效；盖伏角色离场不具印刷能力，且不该向日志泄露卡号。
+// $dst 默认 'trash'（downResolve / battleResolve / 破弃 / エスケープ 均是进墓地）；
+// move 路径显式传入实际去向 $dstZn，确保「ゴミ箱に置かれたとき」不会在回手/除外/回牌库时误触发。
 function triggerOnLeave(array &$r, string $seat, array $card, string $resolveAt = 'immediate',
-                        ?array $entriesOverride = null): int {
+                        ?array $entriesOverride = null, string $dst = 'trash'): int {
     if (empty($card['f'])) return 0;
     $lay = sstr($card['layer'] ?? '');
     if (!in_array($lay, ['char', 'area', 'item', 'other'], true)) $lay = cardLayer(sstr($card['c'] ?? ''));
@@ -2395,6 +2461,20 @@ function triggerOnLeave(array &$r, string $seat, array $card, string $resolveAt 
         'このキャラが場を離れるとき', 'このキャラが自分の場を離れるとき',
         'このキャラが自分の場から取り除かれたとき', 'このキャラが場から取り除かれたとき',
     ], $resolveAt);
+    // S2b-6a：白名单「自场→墓地」forbid 诱发（仅 $dst === 'trash' 时登记）。
+    if ($dst === 'trash') {
+        $cidL = sstr($card['c'] ?? '');
+        foreach (triggerAllCardEntries($cidL) as $e) {
+            $abName = sstr($e['name'] ?? '');
+            $fSpec = triggerLeaveForbidSpec($cidL, $abName);
+            if ($fSpec === null || sstr($fSpec['timing'] ?? '') !== 'trash') continue;
+            if (triggerRegister($r, 'leave', $abName, $seat, $card, (int)($e['idx'] ?? 0),
+                                sstr($e['text'] ?? ''), $resolveAt,
+                                ['forbidSpec' => $fSpec])) {
+                $count++;
+            }
+        }
+    }
     return $count;
 }
 
@@ -2590,6 +2670,39 @@ function triggerResolveOne(array &$r, array $trig): void {
     if ($ab === 'プリンシパル') {
         addLog($r, $seat, $tag . '若本次登场宣言是因对方效果而失败，可将墓地的该角色横置（回合结束前可无偿再次宣言登场）'
             . ($txt !== '' ? '（原文：' . $txt . '）' : ''), 'trigger');
+        return;
+    }
+    // S2b-6a：白名单「自场→墓地」forbid 诱发（与 forbidEffect / 宣言型自动结算共用 forbidApply()）。
+    if (isset($meta['forbidSpec']) && is_array($meta['forbidSpec'])) {
+        $fSpec = $meta['forbidSpec'];
+        $flag = sstr($fSpec['flag'] ?? '');
+        $dur = sstr($fSpec['dur'] ?? '');
+        $flagTxt = [
+            'noBattle' => '不能指定为战斗参加角色',
+            'noTargetOpp' => '不能成为对方事件/特殊能力的目标',
+            'noWakeup' => 'ウェイクアップ不回未行动',
+            'noMove' => '不能被移动',
+        ][$flag] ?? '';
+        if ($flagTxt === '' || !in_array($dur, ['turn', 'perm'], true) || sstr($fSpec['who'] ?? '') !== 'allMale') {
+            addLog($r, $seat, $tag . '需手动处理：' . $txt, 'trigger');
+            return;
+        }
+        $found = triggerLeaveForbidTargets($r, $fSpec);
+        $applied = 0;
+        foreach (['1', '2'] as $ts) {
+            if ($found['bySeat'][$ts]) {
+                $applied += forbidApply($r, $ts, $found['bySeat'][$ts], $flag, $dur);
+            }
+        }
+        $durTxt = ($dur === 'turn') ? '至回合结束' : '离场前';
+        if ($applied > 0) {
+            addLog($r, $seat, $tag . '双方场上正面男性角色 ' . $applied . ' 名获得「' . $flagTxt . '」（' . $durTxt . '）', 'trigger');
+        } elseif (!$found['ambiguous']) {
+            addLog($r, $seat, $tag . '双方场上无正面男性角色，本次无标记', 'trigger');
+        }
+        if ($found['ambiguous']) {
+            addLog($r, $seat, $tag . '以下角色性别为「男女」或未知，未自动标记，请手动确认：' . implode('、', $found['ambiguous']), 'trigger');
+        }
         return;
     }
 
@@ -5586,7 +5699,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                                 // 离场前若本就是盖伏卡（wasFaceUp=false），则不触发印刷能力
                                 $leaveCard = $found;
                                 $leaveCard['f'] = $wasFaceUp;
-                                triggerOnLeave($r, $seat, $leaveCard, 'immediate');
+                                triggerOnLeave($r, $seat, $leaveCard, 'immediate', null, $dstZn);
                             } elseif ($srcZn === 'decl' && $dstZn === 'trash' && !$wasPd) {
                                 triggerOnDeclFail($r, $seat, $found, 'immediate');
                             }

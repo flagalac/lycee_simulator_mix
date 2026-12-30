@@ -1049,7 +1049,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   // ⚠️ 只在 applyOps 的函数体内扫 case：api.php 里还有别的 switch（v4.0 起 chainPrecheck()
   //    也用同一套 `case 'xxx': {` 写法前置换算 declare/payCost/...），整文件扫会把它们重复计一遍，
   //    表现成「清单外多出 5 个 op」，而实际上一个都没多。
-  const applySrc = (apiSrc.match(/function applyOps\([\s\S]*?\n\}\n/) || [''])[0];
+  const applySrc = (apiSrc.match(/function applyOps\([\s\S]*?\r?\n\}\r?\n/) || [''])[0];
   const opCases = Array.from(applySrc.matchAll(/case '([a-zA-Z]+)': \{/g)).map(m => m[1]);
   // 全集 = 34 个（server/api.php applyOps switch 的实际 case 数，无 default）。
   // ⚠️ 这份清单必须与 docs/03-architecture.md「已实现 ops 全集」逐个对齐：
@@ -9261,6 +9261,171 @@ echo json_encode([
         && !logs6.some(m => m.includes('名角色获得')),
         '若按卡文扫描「相手ターン中に使用する」泛化（或把 timing 判据写成「所有带该措辞的能力」），'
         + '这条 declare 会被拒 → 翻红；改成按卡号泛化自动结算也会让 fbAny 非空 → 翻红');
+    }
+  }
+
+  /* ---------- GL. S2b-6a 離場誘発 forbid（CH-0067「男嫌い」）：自场→墓地 + 双方正面男性 noBattle ----------
+     卡文：「このキャラが自分の場からゴミ箱に置かれたとき、男性キャラ全てはターン終了時まで
+            バトル参加キャラに指定できない。」（官方 QA 确认攻击宣言与防御指定均不可）
+     三层要点（server/api.php）：
+       ① triggerLeaveForbidSpec 白名单仅收 CH-0067 /「男嫌い」（不扫描卡文泛化）
+       ② triggerOnLeave 加 $dst='trash'；case 'move' 显式传 $dstZn，确保回手/除外/牌库不误触发
+       ③ triggerLeaveForbidTargets 仅标记 sex==='male'；female/none 跳过；both/未知不猜、记入日志提示手动确认
+     共 7 条：GL-01 正例（move→trash）· GL-02 攻防实际拦截 · GL-03 sex=both 不猜 ·
+              GL-04 回手不触发 · GL-05 盖伏离场不触发 · GL-06 turnPass 清理 ·
+              GL-07 エスケープ实战自爆触发 + 非白名单卡不泛化。 */
+  section('GL · S2b-6a CH-0067「男嫌い」：自场→墓地诱发 + 双方正面男性 noBattle（both 不猜）');
+  {
+    const DECK_GL = ['CH-0067', 'CH-0062', 'CH-3189', 'CH-3472', 'CH-0009', 'CH-1126',
+      'CH-3310', 'CH-0072', 'CH-4630', 'CH-2041', 'CH-1729', 'CH-3045',
+      'CH-0009', 'CH-3189', 'CH-0062', 'CH-1729'];
+    const mkGL = async (name) => {
+      const rm = await mkRoom(name, '');
+      const j2 = await srvPost('join', { player: 'P2gl', room: rm.room, pass: '' });
+      const t1 = rm.token, t2 = j2.json.token;
+      await op(rm.room, t1, '', [{ op: 'init', open: 0, cards: DECK_GL, noshuffle: 1 }, { op: 'draw', n: 10 }]);
+      await op(rm.room, t2, '', [{ op: 'init', open: 0, cards: DECK_GL, noshuffle: 1 }, { op: 'draw', n: 10 }]);
+      await op(rm.room, t1, '', [{ op: 'janken', choice: 1 }]);
+      await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]); // P1 胜 = TP
+      const s = await state(rm.room, t1, '', 0);
+      if (s.turn && s.turn.phase === 'start') await op(rm.room, t1, '', [{ op: 'phaseNext' }]);
+      return { room: rm.room, t1, t2 };
+    };
+    const tokGL = (c, seat) => (seat === '1' ? c.t1 : c.t2);
+    const placeGL = async (c, seat, cid, slot) => {
+      const s = await state(c.room, tokGL(c, seat), '', 0);
+      const h = (s.zones[seat].hand || []).find(x => x.c === cid);
+      if (!h) return null;
+      await op(c.room, tokGL(c, seat), '', [{ op: 'move', ids: [h.i], zone: 'field', slot }]);
+      return h.i;
+    };
+    const findGL = (st, seat, id) => ((st.zones[seat] || {}).field || []).find(x => x.i === id) || null;
+    const warnsGL = (res) => ((res && res.secret && res.secret.warn) || []).map(x => x.msg || '');
+    const logTailGL = (st, n) => ((st && st.log) || []).slice(-(n || 10)).map(l => l.m);
+    const fbHas = (f, flag, dur) => !!(f && Array.isArray(f.fb)
+      && f.fb.some(x => x && x.f === flag && x.d === dur));
+    const NO_FB = (f) => !!f && !('fb' in f);
+
+    // GL-01 / GL-02 / GL-03 / GL-06 同房：正例 → 攻防实际拦截 → sex=both 不猜 → turnPass 清理
+    {
+      const c = await mkGL('gl-01');
+      const src = await placeGL(c, '1', 'CH-0067', 'J');      // せりか（触发源）
+      const p1Male = await placeGL(c, '1', 'CH-0062', 'G');   // P1 男性（AF）
+      const p1None = await placeGL(c, '1', 'CH-1126', 'I');   // P1 无性别（AF，poslimit RRR/wRw）
+      const p1Fem = await placeGL(c, '1', 'CH-0009', 'H');    // P1 女性（AF，与 P2 K 同列）
+      const p1Both = await placeGL(c, '1', 'CH-3310', 'K');   // P1 both（DF，poslimit RRw/RRw）
+      const p2Male = await placeGL(c, '2', 'CH-3189', 'K');   // P2 男性（DF，与 P1 H 同列）
+      const p2MaleFaq = await placeGL(c, '2', 'CH-3472', 'L');// P2 FAQ 勘误男性（poslimit RRR/RwR）
+      const p2Fem = await placeGL(c, '2', 'CH-0009', 'J');    // P2 女性
+
+      // move CH-0067 from field to trash
+      const st = await op(c.room, c.t1, '', [{ op: 'move', ids: [src], zone: 'trash' }]);
+      const fP1M = findGL(st, '1', p1Male), fP2M = findGL(st, '2', p2Male), fP2MF = findGL(st, '2', p2MaleFaq);
+      const fP1N = findGL(st, '1', p1None), fP1F = findGL(st, '1', p1Fem), fP2F = findGL(st, '2', p2Fem);
+      const fP1B = findGL(st, '1', p1Both);
+      const logs = logTailGL(st, 8);
+
+      chk('GL-01', '正例（move field→trash）：双方正面男性角色（含 FAQ 勘误 CH-3472）获 fb{noBattle,turn}；女性与无性别不标记',
+        'CH-0067 进墓后：1:G(male)/2:K(male)/2:L(male,FAQ) 均带 fb{noBattle,turn}；'
+        + '1:H(female)/2:J(female)/1:I(none) 均无 fb；日志含「男嫌い」「双方场上正面男性角色 3 名」「不能指定为战斗参加角色」',
+        `1:G=${JSON.stringify(fP1M && fP1M.fb)} 2:K=${JSON.stringify(fP2M && fP2M.fb)} 2:L=${JSON.stringify(fP2MF && fP2MF.fb)} `
+        + `noFb=[${NO_FB(fP1F)},${NO_FB(fP2F)},${NO_FB(fP1N)}] logs=${JSON.stringify(logs)}`,
+        !!src && fbHas(fP1M, 'noBattle', 'turn') && fbHas(fP2M, 'noBattle', 'turn') && fbHas(fP2MF, 'noBattle', 'turn')
+        && NO_FB(fP1F) && NO_FB(fP2F) && NO_FB(fP1N)
+        && logs.some(m => m.includes('男嫌い') && m.includes('3 名') && m.includes('不能指定为战斗参加角色')),
+        '若 triggerLeaveForbidSpec 未收录 CH-0067 或仅扫己方/对方单边，此处男性标记数或对象必错');
+
+      // GL-03 边界：sex='both'（CH-3310）绝不自动标记，并明确提示手动确认
+      chk('GL-03', '边界（sex=both 不猜）：CH-3310 不被自动写 fb，且日志提示手动确认',
+        '1:K(CH-3310, sex=both) 无 fb 键；日志含「男女」「未自动标记」「CH-3310」',
+        `1:K.hasFb=${fP1B ? ('fb' in fP1B) : 'missing'} logs=${JSON.stringify(logs)}`,
+        NO_FB(fP1B) && logs.some(m => m.includes('男女') && m.includes('未自动标记') && m.includes('CH-3310')),
+        '若把 both 当 male 会多标记 CH-3310；若静默跳过无日志则玩家不知道存在歧义角色');
+
+      // GL-02 实际拦截（含官方 QA 语义）：被标记男性攻击被拒 + 防御指定也被拒
+      const atkM = await op(c.room, c.t1, '', [{ op: 'attack', ids: [p1Male] }]);
+      const wAtkM = warnsGL(atkM);
+      // 女性 P1 H（未标记）正常攻击，P2 尝试用同列男性 K 防御 → 被拒
+      const atkF = await op(c.room, c.t1, '', [{ op: 'attack', ids: [p1Fem] }]);
+      const wAtkF = warnsGL(atkF);
+      const defM = await op(c.room, c.t2, '', [{ op: 'defend', ids: [p2Male] }]);
+      const wDefM = warnsGL(defM);
+      chk('GL-02', '实际拦截（官方 QA）：被标记男性角色 attack 与 defend 均被拒；未标记女性可正常攻击',
+        'P1 男性 attack 被拒（warn 非空且无 battle）；P1 女性 attack 成功（battle 非空）；P2 男性 defend 被拒（warn 非空且 battle.d 仍为 0）',
+        `wAtkM=${JSON.stringify(wAtkM)} atkM.battle=${JSON.stringify(atkM.battle)} `
+        + `wAtkF=${JSON.stringify(wAtkF)} atkF.ph=${atkF.battle && atkF.battle.ph} `
+        + `wDefM=${JSON.stringify(wDefM)} defM.d=${defM.battle && defM.battle.d}`,
+        wAtkM.length > 0 && !atkM.battle
+        && wAtkF.length === 0 && atkF.battle && atkF.battle.ph === 'defend'
+        && wDefM.length > 0 && defM.battle && !defM.battle.d,
+        '若 fb 标记名不是 noBattle 或读口未接到 battleAttackCheck/battleDefendCheck，这里会放行');
+
+      // 结束战斗后 turnPass → 验证 GL-06 fb 自动清除
+      await op(c.room, c.t2, '', [{ op: 'defend', ids: [] }]);
+      await op(c.room, c.t1, '', [{ op: 'battlePass' }]);
+      await op(c.room, c.t2, '', [{ op: 'battlePass' }]);
+      await op(c.room, c.t1, '', [{ op: 'battleResolve' }]);
+      const stP = await op(c.room, c.t1, '', [{ op: 'turnPass' }]);
+      chk('GL-06', '清理：turnPass 交棒后双方男性角色 fb 全部清除（clearTurnGrFb）',
+        'turn.tp 变为 "2"，且 1:G / 2:K / 2:L 均无 fb 键',
+        `tp=${(stP.turn || {}).tp} hasFb=[${[findGL(stP, '1', p1Male), findGL(stP, '2', p2Male), findGL(stP, '2', p2MaleFaq)].map(x => x ? ('fb' in x) : 'missing')}]`,
+        (stP.turn || {}).tp === '2'
+        && NO_FB(findGL(stP, '1', p1Male)) && NO_FB(findGL(stP, '2', p2Male)) && NO_FB(findGL(stP, '2', p2MaleFaq)),
+        'dur=turn 的 fb 必须在 turnPass 的 clearTurnGrFb 后清空');
+    }
+
+    // GL-04 边界：正面 CH-0067 从 field 移回 hand（非 trash）→ 不触发「男嫌い」
+    {
+      const c = await mkGL('gl-04');
+      const src = await placeGL(c, '1', 'CH-0067', 'J');
+      const p1Male = await placeGL(c, '1', 'CH-0062', 'G');
+      const p2Male = await placeGL(c, '2', 'CH-3189', 'K');
+      const st = await op(c.room, c.t1, '', [{ op: 'move', ids: [src], zone: 'hand' }]);
+      const logs = logTailGL(st, 6);
+      chk('GL-04', '边界（field→hand 不触发）：正面 CH-0067 回手不触发「ゴミ箱に置かれたとき」',
+        '1:G 与 2:K 均无 fb 键，日志不含「男嫌い」',
+        `1:G.hasFb=${findGL(st, '1', p1Male) ? ('fb' in findGL(st, '1', p1Male)) : 'missing'} `
+        + `2:K.hasFb=${findGL(st, '2', p2Male) ? ('fb' in findGL(st, '2', p2Male)) : 'missing'} logs=${JSON.stringify(logs)}`,
+        !!src && NO_FB(findGL(st, '1', p1Male)) && NO_FB(findGL(st, '2', p2Male))
+        && !logs.some(m => m.includes('男嫌い')),
+        '若 move 未把 $dstZn 传给 triggerOnLeave，$dst 默认 trash 会导致回手也误触发');
+    }
+
+    // GL-05 边界：盖伏 CH-0067（f=false）从 field→trash → 不触发
+    {
+      const c = await mkGL('gl-05');
+      const src = await placeGL(c, '1', 'CH-0067', 'J');
+      const p1Male = await placeGL(c, '1', 'CH-0062', 'G');
+      await op(c.room, c.t1, '', [{ op: 'flip', ids: [src], f: false }]);
+      const st = await op(c.room, c.t1, '', [{ op: 'move', ids: [src], zone: 'trash' }]);
+      const logs = logTailGL(st, 6);
+      chk('GL-05', '边界（盖伏离场不触发）：f=false 的 CH-0067 进墓不触发「男嫌い」',
+        '1:G 无 fb 键，日志不含「男嫌い」',
+        `1:G.hasFb=${findGL(st, '1', p1Male) ? ('fb' in findGL(st, '1', p1Male)) : 'missing'} logs=${JSON.stringify(logs)}`,
+        !!src && NO_FB(findGL(st, '1', p1Male)) && !logs.some(m => m.includes('男嫌い')),
+        'triggerOnLeave 首行 empty($card[f]) 守门失效时会翻红');
+    }
+
+    // GL-07 实战入口（エスケープ自爆触发）+ 非白名单卡（CH-0072 同句式）不误写 fb
+    {
+      const c = await mkGL('gl-07');
+      const src = await placeGL(c, '1', 'CH-0067', 'J');
+      const p2Male = await placeGL(c, '2', 'CH-3189', 'K');
+      const other = await placeGL(c, '1', 'CH-0072', 'G');    // 同样有「自分の場からゴミ箱に置かれたとき」，不在白名单
+      const stOther = await op(c.room, c.t1, '', [{ op: 'move', ids: [other], zone: 'trash' }]);
+      const beforeEsc = NO_FB(findGL(stOther, '2', p2Male));
+      const stEsc = await op(c.room, c.t1, '', [{ op: 'ability', ids: [src], name: 'エスケープ' }]);
+      const logsEsc = logTailGL(stEsc, 6);
+      const wEsc = warnsGL(stEsc);
+      const inTrash = ((stEsc.zones['1'] || {}).trash || []).some(x => x.i === src);
+      chk('GL-07', '实战入口（エスケープ自爆触发）+ 不泛化（CH-0072 离场不误写 fb）',
+        'CH-0072 进墓后 2:K 仍无 fb；随后 CH-0067 用 ability「エスケープ」自爆进墓 → 无 warn、2:K 获 fb{noBattle,turn}、日志含「男嫌い」',
+        `otherNoFb=${beforeEsc} wEsc=${JSON.stringify(wEsc)} inTrash=${inTrash} `
+        + `2:K=${JSON.stringify(findGL(stEsc, '2', p2Male) && findGL(stEsc, '2', p2Male).fb)} logs=${JSON.stringify(logsEsc)}`,
+        beforeEsc && wEsc.length === 0 && inTrash
+        && fbHas(findGL(stEsc, '2', p2Male), 'noBattle', 'turn')
+        && logsEsc.some(m => m.includes('男嫌い')),
+        'エスケープ自爆分支调 triggerOnLeave 并随后 triggerResolveAll；CH-0072 不在白名单不得误写 fb');
     }
   }
 
