@@ -2001,6 +2001,36 @@ function maybeSelectionPrompt() {
   let settled = false;
   const finish = () => { if (settled) return; settled = true; modalCancelHook = null; };
 
+  // T-049：selection.kind='slot'（mode='col'）选列弹窗（左 / 中 / 右三列按钮，发 {op:'selectTarget', cols:[col]}）
+  if (sel.kind === 'slot' && sel.mode === 'col') {
+    modal(`<h3>选择一列 · ${esc(abName)}</h3>
+      <div class="hint">${esc(prompt)}</div>
+      ${raw ? `<div class="hint" style="white-space:pre-line">${esc(raw)}</div>` : ''}
+      <div class="rowwrap sel-col-wrap"></div>
+      <div class="row"><button id="selTargetCancel">取消</button></div>`, b => {
+      const wrap = b.querySelector('.sel-col-wrap');
+      for (const cd of cands) {
+        const col = Number(cd && cd.col);
+        const btn = document.createElement('button');
+        btn.className = 'sel-col-btn';
+        btn.dataset.col = String(col);
+        btn.textContent = `${String((cd && cd.label) || `列 ${col}`)}（${Number((cd && cd.count) || 0)} 名正面角色）`;
+        btn.onclick = () => {
+          if (settled) return;
+          finish();
+          closeModal();
+          op({ op: 'selectTarget', cols: [col] }).then(j => {
+            if (!j) shownSelIds.delete(id);
+          });
+        };
+        wrap.appendChild(btn);
+      }
+      b.querySelector('#selTargetCancel').onclick = () => closeModal();
+      modalCancelHook = () => { if (settled) return; settled = true; shownSelIds.delete(id); };
+    });
+    return;
+  }
+
   modal(`<h3>选择目标 · ${esc(abName)}</h3>
     <div class="hint">${esc(prompt)}</div>
     ${raw ? `<div class="hint" style="white-space:pre-line">${esc(raw)}</div>` : ''}

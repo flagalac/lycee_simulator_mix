@@ -1596,7 +1596,7 @@ function battleAttackCheck(array $r, string $seat, int $cidI): string {
     if ((int)($card['r'] ?? 0) === 1) return '这个角色已经行动过了，唤醒后才能再攻击';
     // 登場ターン制限（规则 1435-1436）：刚登场的角色本回合不能攻击，到自己回合开始才解除。
     // 放在「已行动」检查之后：两个是不同的拦截理由，文案必须能区分，否则玩家不知道该等什么。
-    $jtDeny = turnLimitDeny($card, '攻击');
+    $jtDeny = turnLimitDeny($card, '攻击', $r, $seat);
     if ($jtDeny !== '') return $jtDeny;
     // 攻击者必须在自己 AF；且行动权在当前 TP 且处于主要阶段（规则 1400-1401「自分がＴＰのメインフェイズ」）
     if (sstr($r['turn']['tp'] ?? '1') !== $seat) return '只有在自己的回合才能攻击';
@@ -2877,10 +2877,13 @@ function sanitize(array $r, string $seat): array {
     // S1 selection（docs/45 §4.5）：回答者本人拿完整 candidates（含卡号 c）；对手/观战只拿
     // 位置元数据（seat/zone/i），剥掉 c（私密区不泄露卡号）。ctx 是延迟执行上下文（可能含
     // 能力原文/触发内部状态），属服务端内部信息，**任何视角都不下发**；source 同理不外泄。
+    // T-049：支持 kind='slot'（mode='col'）选列契约 —— 回答者拿 {col,anchor,label,count}，
+    // 对手/观战只拿公开几何元数据 {col,label,count}（剥 anchor 与 ctx）。
     if (array_key_exists('selection', $r) && is_array($r['selection'])) {
         $sel = $r['selection'];
         $isAnswerer = ($seat === sstr($sel['seat'] ?? ''));
-        // ctx.ast / ctx.trig 是服务端内部执行上下文，任何视角都不下发。
+        $selKind = sstr($sel['kind'] ?? 'card');
+        // ctx.ast / ctx.trig / ctx.forbidSpec 是服务端内部执行上下文，任何视角都不下发。
         // 回答者本人例外：只放行 ability.name/n 两个**显示用**字段（前端能力名；玩家本就
         // 知道自己在宣言哪条能力，不构成新情报），对手/观战一律整块剥掉。
         if ($isAnswerer && isset($sel['ctx']['ability']) && is_array($sel['ctx']['ability'])) {
@@ -2893,8 +2896,16 @@ function sanitize(array $r, string $seat): array {
         $cands = [];
         foreach (($sel['candidates'] ?? []) as $c) {
             if (!is_array($c)) continue;
-            if (!$isAnswerer) unset($c['c']);   // 对手/观战：私密区只给 i/zone/seat
-            $cands[] = $c;
+            if ($selKind === 'slot') {
+                $row = ['col' => (int)($c['col'] ?? 0), 'label' => sstr($c['label'] ?? ''), 'count' => (int)($c['count'] ?? 0)];
+                if ($isAnswerer && isset($c['anchor']) && is_array($c['anchor'])) {
+                    $row['anchor'] = ['seat' => sstr($c['anchor']['seat'] ?? ''), 'slot' => sstr($c['anchor']['slot'] ?? '')];
+                }
+                $cands[] = $row;
+            } else {
+                if (!$isAnswerer) unset($c['c']);   // 对手/观战：私密区只给 i/zone/seat
+                $cands[] = $c;
+            }
         }
         $sel['candidates'] = array_values($cands);
         $out['selection'] = $sel;
@@ -3090,7 +3101,7 @@ function paySplit(array $r, string $seat, array $op): array {
         /* ⑥ 登場ターン制限（规则 1435-1436）：刚登场的角色本回合不能支付 [T]。
            与 ④「已行动」是两条不同的拦截理由 —— 文案必须能区分，否则玩家会去唤醒一个
            唤醒了也没用的角色（唤醒解除的是 r=1，不是登场回合限制）。 */
-        $jtDeny = turnLimitDeny($card, '支付 [T]');
+        $jtDeny = turnLimitDeny($card, '支付 [T]', $r, $seat);
         if ($jtDeny !== '') { $blocked[] = [$cid, "卡 $cid " . $jtDeny]; continue; }
         $ok[] = $cid;
     }
@@ -3445,7 +3456,58 @@ function forbidApply(array &$r, string $ts, array $ids, string $flag, string $du
     return $hit;
 }
 
-function hasAggressive(array $card): bool
+/* ── Phase G1（T-051）：道具授予宿主的可宣言特殊能力白名单（读时派生，不落盘 gr[]）──
+   只收「100% 确定、自ターン中、破弃自身道具」的最小试点 3 张：
+     · IT-0054 / IT-0054B「木登り」：[無][無][無] / 自ターン中に使用する / このアイテムを破棄する
+     · IT-0127「げんこつおこし」：[無][無][無] / 自ターン中に使用する / このアイテムを破棄する
+   白名单外一律返回 null（不做通用文本能力解析器）。 */
+function itemGrantAbilitySpec(string $itemCid): ?array
+{
+    static $map = [
+        'IT-0054'  => [
+            'name' => '木登り', 'cost' => ['Star', 'Star', 'Star'],
+            'timing' => 'ownTurn', 'action' => 'trashSourceItem',
+            'text' => '自ターン中に使用する。このアイテムを破棄する。',
+        ],
+        'IT-0054B' => [
+            'name' => '木登り', 'cost' => ['Star', 'Star', 'Star'],
+            'timing' => 'ownTurn', 'action' => 'trashSourceItem',
+            'text' => '自ターン中に使用する。このアイテムを破棄する。',
+        ],
+        'IT-0127'  => [
+            'name' => 'げんこつおこし', 'cost' => ['Star', 'Star', 'Star'],
+            'timing' => 'ownTurn', 'action' => 'trashSourceItem',
+            'text' => '自ターン中に使用する。このアイテムを破棄する。',
+        ],
+    ];
+    return $map[$itemCid] ?? null;
+}
+
+/* ── Phase G2（T-052）：道具授予宿主的基本能力白名单（读时派生，不落盘 gr[]）──
+   复用既有 slotItems()，仅收「无条件・仅限宿主自身」的 IT 卡（排除 IT-0071 同列、
+   IT-0120 战斗条件、IT-0132 支援诱发、IT-0052 战时特殊能力）。 */
+function itemGrantBasicTags(array $r, string $seat, int $charI): array
+{
+    static $map = [
+        'IT-0098' => ['アグレッシブ'],                   // 特濃緑茶
+        'IT-0228' => ['アグレッシブ'],                   // スーパーアホ毛
+        'IT-0164' => ['ダッシュ', 'アグレッシブ'],       // 精霊契約
+        'IT-0033' => ['ダッシュ'],                       // ダッシュ
+        'IT-0180' => ['ダッシュ'],                       // 宝具・干将・莫耶オーバーエッジ
+        'IT-0213' => ['ダッシュ'],                       // やけ食い
+    ];
+    if ($charI <= 0) return [];
+    $tags = [];
+    foreach (slotItems($r['zones'][$seat] ?? [], $charI) as $it) {
+        if (!is_array($it)) continue;
+        $cid = sstr($it['c'] ?? '');
+        if (!isset($map[$cid])) continue;
+        foreach ($map[$cid] as $t) $tags[$t] = true;
+    }
+    return array_keys($tags);
+}
+
+function charHasBasicAbility(array $card, string $name, ?array $r = null, string $seat = ''): bool
 {
     $granted = false;
     foreach (($card['gr'] ?? []) as $g) {
@@ -3453,20 +3515,33 @@ function hasAggressive(array $card): bool
         $m = sstr($g['m'] ?? '');
         $k = sstr($g['k'] ?? '');
         $n = sstr($g['n'] ?? '');
-        if ($m === 'lose' && ($k === 'allBasic' || ($k === 'basic' && $n === 'アグレッシブ'))) {
-            return false;   // lose 优先于卡面与 grant
+        if ($m === 'lose' && ($k === 'allBasic' || ($k === 'basic' && $n === $name))) {
+            return false;   // lose 优先于卡面、grant 与道具派生
         }
-        if ($m === 'grant' && $k === 'basic' && $n === 'アグレッシブ') {
+        if ($m === 'grant' && $k === 'basic' && $n === $name) {
             $granted = true;
         }
     }
     if ($granted) return true;
+    if ($r !== null && $seat !== '' && in_array($name, itemGrantBasicTags($r, $seat, (int)($card['i'] ?? 0)), true)) {
+        return true;
+    }
     $cn = sstr($card['c'] ?? '');
     if ($cn === '' || !function_exists('lycee_card_abilities')) return false;
     foreach (lycee_card_abilities($cn) as $a) {
-        if (sstr($a['name'] ?? '') === 'アグレッシブ') return true;
+        if (sstr($a['name'] ?? '') === $name) return true;
     }
     return false;
+}
+
+function hasAggressive(array $card, ?array $r = null, string $seat = ''): bool
+{
+    return charHasBasicAbility($card, 'アグレッシブ', $r, $seat);
+}
+
+function charHasDash(array $r, string $seat, array $card): bool
+{
+    return charHasBasicAbility($card, 'ダッシュ', $r, $seat);
 }
 
 /* 登场时打标记。$srcZn 决定「是不是真的登场了」：
@@ -3493,9 +3568,9 @@ function clearJustPlayed(array &$r, string $seat): void
 }
 
 /* 攻击 / [T] 支付前的限制检查。$what = '攻击' | '支付 [T]'。返回 '' = 放行。 */
-function turnLimitDeny(array $card, string $what): string
+function turnLimitDeny(array $card, string $what, ?array $r = null, string $seat = ''): string
 {
-    if (hasAggressive($card)) return '';
+    if (hasAggressive($card, $r, $seat)) return '';
     if (empty($card['jt']) && empty($card['et'])) return '';
     return '这个角色刚登场，本回合不能' . $what . '（到自己回合开始时才解除）';
 }
@@ -4035,10 +4110,33 @@ function selectionPrecheck(array $r, string $seat, array $op): string {
     $exp = (int)($sel['expiresRev'] ?? 0);
     if ($exp > 0 && (int)($r['rev'] ?? 0) > $exp) return '这次选择已经过期，请重新表态';
 
+    $kind = sstr($sel['kind'] ?? 'card');
+    $count = max(1, (int)($sel['count'] ?? 1));
+
+    // T-049：selection.kind='slot'（mode='col'）严格校验 cols，且与 ids 互斥（绝不静默择一）。
+    if ($kind === 'slot') {
+        if (array_key_exists('ids', $op)) return '选列时不能同时传 ids 参数';
+        $cols = $op['cols'] ?? null;
+        if (!is_array($cols)) return '请选择要作用的一列';
+        $cols = array_values($cols);
+        if (count($cols) !== $count) return '请选择恰好 ' . $count . ' 列';
+        $allowedCols = [];
+        foreach (($sel['candidates'] ?? []) as $c) {
+            if (is_array($c) && isset($c['col']) && is_int($c['col'])) $allowedCols[$c['col']] = true;
+        }
+        $seen = [];
+        foreach ($cols as $one) {
+            if (!is_int($one)) return '所选列号无效';
+            if (!isset($allowedCols[$one])) return '所选列不在候选内';
+            if (isset($seen[$one])) return '同一列不能重复选择';
+            $seen[$one] = true;
+        }
+        return '';
+    }
+
     $ids = $op['ids'] ?? null;
     if (!is_array($ids)) return '请选择要作用的目标';
     $ids = array_values($ids);
-    $count = max(1, (int)($sel['count'] ?? 1));
     if (count($ids) !== $count) return '请选择恰好 ' . $count . ' 个目标';
 
     $allowed = [];
@@ -4142,7 +4240,71 @@ function abilityTargetSelection(array $r, string $seat, array $item, array $ab, 
     ];
 }
 
-/* ── S2b-4 / S2b-5：宣言型能力的「禁止标记自动结算」白名单 ──────────────────
+/* ── T-049：选列 selection 构造 & 同列目标枚举（复用 sameColSlots()，不另写几何）── */
+function colForbidTargets(array $r, string $anchorSeat, string $anchorSlot, array $spec): array
+{
+    if (!in_array(sstr($spec['flag'] ?? ''), ['noBattle', 'noTargetOpp', 'noWakeup', 'noMove'], true)) return [];
+    if (!in_array(sstr($spec['dur'] ?? ''), ['turn', 'perm'], true)) return [];
+    $seen = [];
+    $out = [];
+    foreach (sameColSlots($anchorSeat, $anchorSlot) as $p) {
+        $s = sstr($p['seat'] ?? '');
+        $sl = sstr($p['slot'] ?? '');
+        foreach (($r['zones'][$s]['field'] ?? []) as $c) {
+            if (!is_array($c)) continue;
+            if (sstr($c['slot'] ?? '') !== $sl) continue;
+            $lay = sstr($c['layer'] ?? '');
+            if ($lay === '') $lay = cardLayer(sstr($c['c'] ?? ''));
+            if ($lay !== 'char') continue;
+            if (empty($c['f'])) continue;                  // 盖伏卡不计入、不标记
+            $i = (int)($c['i'] ?? 0);
+            if ($i <= 0) continue;
+            $k = $s . ':' . $i;
+            if (isset($seen[$k])) continue;
+            $seen[$k] = true;
+            $out[] = ['seat' => $s, 'i' => $i];
+        }
+    }
+    return $out;
+}
+
+function colSelectionBuild(array $r, string $seat, array $item, array $ab, string $text, array $fSpec): array
+{
+    $cols = [
+        ['col' => 0, 'slot' => 'G', 'label' => '左列'],
+        ['col' => 1, 'slot' => 'H', 'label' => '中列'],
+        ['col' => 2, 'slot' => 'I', 'label' => '右列'],
+    ];
+    $cands = [];
+    foreach ($cols as $def) {
+        $cnt = count(colForbidTargets($r, $seat, $def['slot'], $fSpec));
+        $cands[] = [
+            'col' => $def['col'],
+            'anchor' => ['seat' => $seat, 'slot' => $def['slot']],
+            'label' => $def['label'],
+            'count' => $cnt,
+        ];
+    }
+    $an = sstr($ab['name'] ?? '');
+    return [
+        'id' => 'sel|' . ((int)($r['rev'] ?? 0) + 1) . '|' . (int)($item['seq'] ?? 0),
+        'seat' => $seat,
+        'source' => 'ability',
+        'kind' => 'slot',
+        'mode' => 'col',
+        'candidates' => $cands,
+        'count' => 1,
+        'prompt' => ($an !== '' ? '能力「' . $an . '」：' : '') . '请选择要作用的一列（左 / 中 / 右）',
+        'raw' => $text,
+        'ctx' => [
+            'ability' => array_merge($ab, ['seq' => (int)($item['seq'] ?? 0)]),
+            'forbidSpec' => $fSpec,
+        ],
+        'expiresRev' => (int)($r['rev'] ?? 0) + 1,
+    ];
+}
+
+/* ── S2b-4 / S2b-5 / T-049：宣言型能力的「禁止标记自动结算」白名单 ──────────
    唯一真源：只有下面这两组（イカサマ 3 张 n=3 / 精密射撃 2 张 n=0）。
    **不许泛化到其他卡号、不许写正则** —— 自动结算的每一步都必须是「一眼定死」的，
    认不出的宁可维持原文提示（AGENTS §0）。
@@ -4167,6 +4329,8 @@ function abilityForbidSpec(string $cid, int $n): ?array
         'CH-4231C' => [3 => ['flag' => 'noTargetOpp', 'dur' => 'turn', 'who' => 'selfCol']],
         'CH-1071'  => [0 => ['flag' => 'noBattle', 'dur' => 'turn', 'who' => 'oppAll', 'timing' => 'oppTurn']],
         'CH-1071A' => [0 => ['flag' => 'noBattle', 'dur' => 'turn', 'who' => 'oppAll', 'timing' => 'oppTurn']],
+        'CH-0321'  => [0 => ['flag' => 'noBattle', 'dur' => 'turn', 'who' => 'pickedCol', 'timing' => 'oppTurn', 'selection' => 'col']],
+        'CH-0321A' => [0 => ['flag' => 'noBattle', 'dur' => 'turn', 'who' => 'pickedCol', 'timing' => 'oppTurn', 'selection' => 'col']],
     ];
     return $map[$cid][$n] ?? null;
 }
@@ -4399,16 +4563,26 @@ function chainAbilityArg(array $op): ?array {
     $n = $a['n'] ?? null;
     if (!is_scalar($i) || (int)$i <= 0) return ['err' => '能力对应要指定自己场上的角色'];
     if (!is_scalar($n) || (int)$n < 0) return ['err' => '能力对应要指定能力序号'];
-    return ['i' => (int)$i, 'n' => (int)$n];
+    $src = sstr($a['src'] ?? 'printed');
+    if ($src === '') $src = 'printed';
+    if (!in_array($src, ['printed', 'item'], true)) return ['err' => '能力来源 src 只支持 printed 或 item'];
+    $srcI = 0;
+    if ($src === 'item') {
+        $rawSrcI = $a['srcI'] ?? null;
+        if (!is_scalar($rawSrcI) || (int)$rawSrcI <= 0) return ['err' => '道具授予能力必须指定道具实例 srcI'];
+        $srcI = (int)$rawSrcI;
+    }
+    return ['i' => (int)$i, 'n' => (int)$n, 'src' => $src, 'srcI' => $srcI];
 }
-// 把一个 (角色实例 id, 能力序号) 落到能力条目上。**只读**，不做任何状态变更（预检与执行两处共用）。
+// 把一个 (角色实例 id, 能力序号 [, src, srcI]) 落到能力条目上。**只读**，不做任何状态变更（预检与执行两处共用）。
 // 返回 ['ok'=>true, 'i','n','cid','name','text'] 或 ['ok'=>false,'msg'=>拒绝原因]。
 // 四条判据，一条都不能省：
 //   ① 角色必须在自己座位的 field 上（不是手牌 / 墓地 / 对方场地）；
 //   ② 它必须是角色层（道具 / 场地没有「能力」这回事）；
 //   ③ 能力序号必须在条目范围内（越界 = 拒绝，绝不夹到 0 或最后一条）；
 //   ④ 该条能力必须 declarable===true（没有使用代偿的能力不是「使用型」，不能宣言）。
-function chainAbilityEntry(array $r, string $seat, int $i, int $n): array {
+// G1（T-051）：$src='item' 时校验绑定道具 $srcI ∈ itemGrantAbilitySpec()（读时派生，不落盘 gr[]）。
+function chainAbilityEntry(array $r, string $seat, int $i, int $n, string $src = 'printed', int $srcI = 0): array {
     $card = null;
     foreach (($r['zones'][$seat]['field'] ?? []) as $c)
         if ((int)($c['i'] ?? 0) === $i) { $card = $c; break; }
@@ -4416,7 +4590,36 @@ function chainAbilityEntry(array $r, string $seat, int $i, int $n): array {
     $lay = sstr($card['layer'] ?? '');
     if (!in_array($lay, ['char', 'area', 'item', 'other'], true)) $lay = cardLayer(sstr($card['c'] ?? ''));
     if ($lay !== 'char') return ['ok' => false, 'msg' => '只有场上的角色可以使用能力'];
-    $cid  = sstr($card['c'] ?? '');
+    $cid = sstr($card['c'] ?? '');
+
+    if ($src === 'item') {
+        $itemCard = null;
+        foreach (($r['zones'][$seat]['field'] ?? []) as $fc) {
+            if ((int)($fc['i'] ?? 0) === $srcI) { $itemCard = $fc; break; }
+        }
+        if ($itemCard === null) return ['ok' => false, 'msg' => '指定的道具不在自己场上'];
+        $iLay = sstr($itemCard['layer'] ?? '');
+        if (!in_array($iLay, ['char', 'area', 'item', 'other'], true)) $iLay = cardLayer(sstr($itemCard['c'] ?? ''));
+        if ($iLay !== 'item' || (int)($itemCard['host'] ?? 0) !== $i)
+            return ['ok' => false, 'msg' => '指定的道具没有装备在该角色上'];
+        $itemCid = sstr($itemCard['c'] ?? '');
+        $gSpec = itemGrantAbilitySpec($itemCid);
+        if ($gSpec === null) return ['ok' => false, 'msg' => '该道具当前没有已接入的授予能力'];
+        if ($n !== 0) return ['ok' => false, 'msg' => '该道具授予的能力序号越界'];
+        if (sstr($gSpec['timing'] ?? '') === 'ownTurn' && sstr($r['turn']['tp'] ?? '') !== $seat)
+            return ['ok' => false, 'msg' => '这条能力只能在自己的回合使用'];
+        $cost = (isset($gSpec['cost']) && is_array($gSpec['cost'])) ? $gSpec['cost'] : [];
+        return [
+            'ok' => true, 'i' => $i, 'n' => 0, 'cid' => $cid,
+            'src' => 'item', 'srcI' => $srcI, 'itemCid' => $itemCid,
+            'action' => sstr($gSpec['action'] ?? ''),
+            'cost' => $cost,
+            'name' => sstr($gSpec['name'] ?? ''),
+            'text' => sstr($gSpec['text'] ?? ''),
+            'limit' => 0, 'used' => 0,
+        ];
+    }
+
     $list = lycee_card_abilities($cid);
     if ($n < 0 || $n >= count($list)) return ['ok' => false, 'msg' => '这张角色没有这条能力（能力序号越界）'];
     $e = $list[$n];
@@ -4470,11 +4673,18 @@ function chainAbilityEntry(array $r, string $seat, int $i, int $n): array {
 //   所以不接 payCost 这条路；结算阶段一步都不执行，代偿与效果一起交给玩家手动处理（见 resolve 分支）
 //   ability={i,n,name,text,cid}：resolve 阶段照它把能力原文提示给玩家（没有卡号可回读）
 function chainAbilityItem(string $seat, int $seq, array $hit): array {
+    $ab = ['i' => (int)$hit['i'], 'n' => (int)$hit['n'],
+           'cid' => sstr($hit['cid'] ?? ''), 'name' => sstr($hit['name'] ?? ''),
+           'text' => sstr($hit['text'] ?? '')];
+    if (sstr($hit['src'] ?? '') === 'item') {
+        $ab['src'] = 'item';
+        $ab['srcI'] = (int)($hit['srcI'] ?? 0);
+        $ab['itemCid'] = sstr($hit['itemCid'] ?? '');
+        $ab['action'] = sstr($hit['action'] ?? '');
+    }
     return ['seq' => $seq, 'seat' => $seat, 'i' => 0, 'cards' => [], 'card' => '',
             'layer' => 'other', 'dst' => null, 'needsCost' => false, 'paid' => true,
-            'ability' => ['i' => (int)$hit['i'], 'n' => (int)$hit['n'],
-                          'cid' => sstr($hit['cid'] ?? ''), 'name' => sstr($hit['name'] ?? ''),
-                          'text' => sstr($hit['text'] ?? '')],
+            'ability' => $ab,
             'ast' => ['type' => 'unknown', 'raw' => '能力宣言（没有卡：效果与使用代偿都请手动处理）']];
 }
 // 一次宣言要处理的卡：现在恒为 1 张（预检已拒 ids.length>1）；数组形状保留给调用方。
@@ -4886,7 +5096,7 @@ function chainPrecheck(array $r, string $seat, array $op): string {
                 // 能力宣言：必须带 ability（否则不知道是哪条能力，无法判 1850）
                 if ($cid === 0) {
                     if ($abil === null) return '战斗中的能力宣言要指定角色与能力序号';
-                    $hitA = chainAbilityEntry($r, $seat, (int)$abil['i'], (int)$abil['n']);
+                    $hitA = chainAbilityEntry($r, $seat, (int)$abil['i'], (int)$abil['n'], sstr($abil['src'] ?? 'printed'), (int)($abil['srcI'] ?? 0));
                     if (($hitA['ok'] ?? false) !== true) return (string)($hitA['msg'] ?? '这条能力现在不能宣言');
                     $denyA = battleAbilityDeny($hitA);
                     if ($denyA !== '') return $denyA;
@@ -4936,7 +5146,7 @@ function chainPrecheck(array $r, string $seat, array $op): string {
             // 原子支付（规则 0603 / 1197）：本请求里带的 costIds / tapIds 当场校验。
             $abilCost = [];
             if ($abil !== null) {
-                $hitC = chainAbilityEntry($r, $seat, (int)$abil['i'], (int)$abil['n']);
+                $hitC = chainAbilityEntry($r, $seat, (int)$abil['i'], (int)$abil['n'], sstr($abil['src'] ?? 'printed'), (int)($abil['srcI'] ?? 0));
                 if (($hitC['ok'] ?? false) !== true) return (string)($hitC['msg'] ?? '这条能力现在不能宣言');
                 $abilCost = (isset($hitC['cost']) && is_array($hitC['cost'])) ? $hitC['cost'] : [];
             }
@@ -5012,7 +5222,7 @@ function chainPrecheck(array $r, string $seat, array $op): string {
             // 与下面那条「从手牌选卡」互斥：$abil !== null 时走这里，卡一动不动（规则 1462）。
             // 窗口与优先权已在上方判过（复用的是同一套判据，没有另写一份）。
             if ($abil !== null) {
-                $hit = chainAbilityEntry($r, $seat, (int)$abil['i'], (int)$abil['n']);
+                $hit = chainAbilityEntry($r, $seat, (int)$abil['i'], (int)$abil['n'], sstr($abil['src'] ?? 'printed'), (int)($abil['srcI'] ?? 0));
                 if (($hit['ok'] ?? false) !== true) return (string)($hit['msg'] ?? '这条能力现在不能用于对应');
                 // 规则 1850：战斗中（含对应宣言）不许使用 ステップ系 / 写明「バトル中に使用できない」的能力
                 $bB = battleOf($r);
@@ -6549,12 +6759,74 @@ function applyOps(array &$r, string $seat, array $ops): array {
                目标，只按 ids 里玩家给的那个 i 执行。合法性已在压快照前由 selectionPrecheck 校验。 */
             case 'selectTarget': {
                 $sel = $r['selection'];
-                $ids = is_array($op['ids'] ?? null) ? array_values($op['ids']) : [];
-                $chosen = (int)($ids[0] ?? 0);
+                $selKind = sstr($sel['kind'] ?? 'card');
+                $selMode = sstr($sel['mode'] ?? '');
                 $ctx = (isset($sel['ctx']) && is_array($sel['ctx'])) ? $sel['ctx'] : [];
                 // 成功即结清：先存 ctx 再 unset，防重入 / 轮询重复弹窗（前端按 sel.id 去重）。
                 $r['selection'] = null;
                 $tag = '目标选择结算：';
+
+                // T-049：selection.kind='slot'（mode='col'）选列结算（CH-0321/A「局地地震」等）
+                if ($selKind === 'slot' && $selMode === 'col') {
+                    $cols = is_array($op['cols'] ?? null) ? array_values($op['cols']) : [];
+                    $pickedCol = isset($cols[0]) && is_int($cols[0]) ? $cols[0] : -1;
+                    $pickedCand = null;
+                    foreach (($sel['candidates'] ?? []) as $cd) {
+                        if (is_array($cd) && (int)($cd['col'] ?? -1) === $pickedCol) { $pickedCand = $cd; break; }
+                    }
+                    $fSpec = (isset($ctx['forbidSpec']) && is_array($ctx['forbidSpec'])) ? $ctx['forbidSpec'] : null;
+                    $ab = (isset($ctx['ability']) && is_array($ctx['ability'])) ? $ctx['ability'] : [];
+                    $an = sstr($ab['name'] ?? '');
+                    if ($pickedCand !== null && $fSpec !== null && sstr($fSpec['who'] ?? '') === 'pickedCol') {
+                        $anchor = (isset($pickedCand['anchor']) && is_array($pickedCand['anchor'])) ? $pickedCand['anchor'] : [];
+                        $aSeat = sstr($anchor['seat'] ?? '');
+                        $aSlot = sstr($anchor['slot'] ?? '');
+                        $lbl = sstr($pickedCand['label'] ?? ('列 ' . $pickedCol));
+                        $targets = ($aSeat !== '' && $aSlot !== '') ? colForbidTargets($r, $aSeat, $aSlot, $fSpec) : [];
+                        $flag = sstr($fSpec['flag'] ?? '');
+                        $dur = sstr($fSpec['dur'] ?? '');
+                        $flagTxt = [
+                            'noBattle' => '不能指定为战斗参加角色',
+                            'noTargetOpp' => '不能成为对方事件/特殊能力的目标',
+                            'noWakeup' => 'ウェイクアップ不回未行动',
+                            'noMove' => '不能被移动',
+                        ][$flag] ?? $flag;
+                        $durTxt = ($dur === 'turn') ? '至回合结束' : '离场前';
+                        if (!$targets) {
+                            addLog($r, $seat, '能力自动结算' . ($an !== '' ? '「' . $an . '」' : '')
+                                . '：所选「' . $lbl . '」无正面角色，本次无标记', 'activation');
+                        } else {
+                            foreach ($targets as $t) {
+                                forbidApply($r, sstr($t['seat']), [(int)$t['i']], $flag, $dur);
+                            }
+                            addLog($r, $seat, '能力自动结算' . ($an !== '' ? '「' . $an . '」' : '')
+                                . '：所选「' . $lbl . '」' . count($targets) . ' 名角色获得「' . $flagTxt . '」（' . $durTxt . '）', 'activation');
+                            // 对齐 CH-0321 官方 QA：战斗中若攻击角色被标记 noBattle，攻击宣言失败、战斗中断。
+                            // 仅在 defend / battle 阶段触发，不强行篡改已进入结算窗口（result）的战斗。
+                            if ($flag === 'noBattle') {
+                                $b = battleOf($r);
+                                if ($b !== null && in_array(sstr($b['ph'] ?? ''), ['defend', 'battle'], true)) {
+                                    $atkSeat = sstr($b['seat'] ?? '');
+                                    $atkI = (int)($b['a'] ?? 0);
+                                    foreach ($targets as $t) {
+                                        if (sstr($t['seat']) === $atkSeat && (int)$t['i'] === $atkI) {
+                                            $r['battle'] = null;
+                                            addLog($r, $seat, '攻击角色已不能指定为战斗参加角色，攻击宣言失败，战斗中断', 'activation');
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        $rawTxt = sstr($sel['raw'] ?? '');
+                        if ($rawTxt !== '') addLog($r, $seat, '需手动处理：' . $rawTxt, 'activation');
+                    }
+                    break;
+                }
+
+                $ids = is_array($op['ids'] ?? null) ? array_values($op['ids']) : [];
+                $chosen = (int)($ids[0] ?? 0);
                 if (isset($ctx['ability']) && is_array($ctx['ability'])) {
                     // ctx.ability 支路（能力条目选完目标后执行）：把玩家选的 i 作为效果主体交给
                     // applyEffect 或等价路径 —— 目标由玩家定，服务端只做合法性校验 + 结算。
@@ -7045,7 +7317,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 if ($card === null && array_key_exists('ability', $op)) {
                     $abil = chainAbilityArg($op);
                     if (isset($abil['err'])) break;
-                    $hit = chainAbilityEntry($r, $seat, (int)$abil['i'], (int)$abil['n']);
+                    $hit = chainAbilityEntry($r, $seat, (int)$abil['i'], (int)$abil['n'], sstr($abil['src'] ?? 'printed'), (int)($abil['srcI'] ?? 0));
                     if (($hit['ok'] ?? false) !== true) break;
                     abilityMarkBoth($r, $seat, $hit);
                     chainCommitAtomicCost($r, $seat, $op, $seqNext);
@@ -7181,7 +7453,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 if (array_key_exists('ability', $op)) {
                     $abil = chainAbilityArg($op);
                     if (isset($abil['err'])) break;
-                    $hit = chainAbilityEntry($r, $seat, (int)$abil['i'], (int)$abil['n']);
+                    $hit = chainAbilityEntry($r, $seat, (int)$abil['i'], (int)$abil['n'], sstr($abil['src'] ?? 'printed'), (int)($abil['srcI'] ?? 0));
                     if (($hit['ok'] ?? false) !== true) break;
                     // 次数加算必须落在**预检通过之后**（规则 1143-1144：在主要素指定时加算）。
                     // 被拒的操作绝不能加算 —— 否则玩家点两次被拒的能力，第三次真用就成了「已超限」。
@@ -7271,12 +7543,44 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     // S2b-4 / S2b-5：宣言型能力的「禁止标记自动结算」白名单（CH-4231 系 n=3「イカサマ」
                     // 同列 noTargetOpp / CH-1071 系 n=0「精密射撃」对手全场 noBattle）。
                     // 命中时走这条，下面三档（① 零选择 / ② 选目标 / ③ 原文提示）整段进 else 一字不动。
-                    $fSpec = abilityForbidSpec(sstr($ab['cid'] ?? ''), (int)($ab['n'] ?? 0));
+                    $fSpec = (sstr($ab['src'] ?? '') === 'item')
+                        ? null : abilityForbidSpec(sstr($ab['cid'] ?? ''), (int)($ab['n'] ?? 0));
                     $sel = null;
-                    if ($fSpec === null && $zeroSteps === null && $at !== '' && ($r['selection'] ?? null) === null) {
+                    if (sstr($ab['src'] ?? '') !== 'item' && $fSpec === null && $zeroSteps === null && $at !== '' && ($r['selection'] ?? null) === null) {
                         $sel = abilityTargetSelection($r, $ownSeat, $item, $ab, $at, $ast);
                     }
-                    if ($fSpec !== null) {
+                    if (sstr($ab['src'] ?? '') === 'item' && sstr($ab['action'] ?? '') === 'trashSourceItem') {
+                        // Phase G1（T-051）：道具授予的「このアイテムを破棄する」自动结算。
+                        $srcI = (int)($ab['srcI'] ?? 0);
+                        $hostI = (int)($ab['i'] ?? 0);
+                        $trashed = false;
+                        foreach (($r['zones'][$ownSeat]['field'] ?? []) as $fk => $fc) {
+                            if ((int)($fc['i'] ?? 0) !== $srcI) continue;
+                            $fLay = sstr($fc['layer'] ?? '');
+                            if (!in_array($fLay, ['char', 'area', 'item', 'other'], true)) $fLay = cardLayer(sstr($fc['c'] ?? ''));
+                            if ($fLay !== 'item' || (int)($fc['host'] ?? 0) !== $hostI) break;
+                            $gone = $fc;
+                            array_splice($r['zones'][$ownSeat]['field'], $fk, 1);
+                            unset($gone['slot'], $gone['layer'], $gone['host'], $gone['fromSlot'], $gone['x'], $gone['y'], $gone['gr'], $gone['fb'], $gone['et']);
+                            $gone['f'] = true; $gone['r'] = 0;
+                            $r['zones'][$ownSeat]['trash'][] = $gone;
+                            $trashed = true;
+                            addLog($r, $ownSeat, '能力自动结算「' . $an . '」：道具卡 ' . $srcI
+                                . '（' . sstr($gone['c'] ?? '') . '）破棄 → 墓地', 'activation');
+                            break;
+                        }
+                        if (!$trashed) {
+                            addLog($r, $ownSeat, '能力「' . $an . '」结算时绑定道具已不在宿主身上，未执行破弃', 'activation');
+                        }
+                    } elseif ($fSpec !== null && sstr($fSpec['selection'] ?? '') === 'col') {
+                        // T-049：选列型 forbid 能力（CH-0321/A「局地地震」）→ 挂起 kind='slot' 等玩家选列。
+                        if (($r['selection'] ?? null) === null) {
+                            $r['selection'] = colSelectionBuild($r, $ownSeat, $item, $ab, $at, $fSpec);
+                            addLog($r, $ownSeat, '请为目标选择表态'
+                                . ($an !== '' ? '「' . $an . '」' : '（角色 ' . (int)($ab['i'] ?? 0) . '）'), 'activation');
+                        }
+                        if ($at !== '') addLog($r, $ownSeat, '能力原文：' . $at, 'activation');
+                    } elseif ($fSpec !== null) {
                         // 源卡 = 能力持有角色；找不到就什么都不做（不猜「大概在这格」）
                         $srcCard = null;
                         foreach (($r['zones'][$ownSeat]['field'] ?? []) as $fc)

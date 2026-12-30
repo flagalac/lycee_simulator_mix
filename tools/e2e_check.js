@@ -9511,6 +9511,312 @@ echo json_encode([
       'dur=turn 的 noMove 由 clearTurnGrFb 清理，不得永久残留');
   }
 
+  /* ---------- GM. T-049 selection.kind='slot'（mode='col'）选列 + CH-0321/A「局地地震」 ----------
+     共 8 条：GM-01 自己回合被拒 · GM-02 挂起 selection + 脱敏校验 · GM-03 cols/ids 互斥与越界 ·
+              GM-04 跨座位镜像选列结算（盖伏不计） · GM-05 选空列允许 · GM-06 turnPass 清理 ·
+              GM-07 QA 攻击列战斗中断 · GM-08 反例非攻击列不中断。 */
+  section('GM · T-049 selection.kind=slot（选列）+ CH-0321/A「局地地震」');
+  {
+    const DECK_GM = ['CH-0321', 'CH-0009', 'CH-4630', 'CH-2041', 'CH-0062', 'CH-3045',
+      'CH-0009', 'CH-4630', 'CH-2041', 'CH-0062', 'CH-0009', 'CH-4630', 'CH-2041', 'CH-0062'];
+    const mkGM = async (name) => {
+      const rm = await mkRoom(name, '');
+      const j2 = await srvPost('join', { player: 'P2gm', room: rm.room, pass: '' });
+      const t1 = rm.token, t2 = j2.json.token;
+      await op(rm.room, t1, '', [{ op: 'init', open: 0, cards: DECK_GM, noshuffle: 1 }, { op: 'draw', n: 8 }]);
+      await op(rm.room, t2, '', [{ op: 'init', open: 0, cards: DECK_GM, noshuffle: 1 }, { op: 'draw', n: 8 }]);
+      await op(rm.room, t1, '', [{ op: 'janken', choice: 1 }]);
+      await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]); // P1 胜 = TP
+      const s = await state(rm.room, t1, '', 0);
+      if (s.turn && s.turn.phase === 'start') await op(rm.room, t1, '', [{ op: 'phaseNext' }]);
+      return { room: rm.room, t1, t2 };
+    };
+    const tokGM = (c, seat) => (seat === '1' ? c.t1 : c.t2);
+    const placeGM = async (c, seat, cid, slot) => {
+      const s = await state(c.room, tokGM(c, seat), '', 0);
+      const h = (s.zones[seat].hand || []).find(x => x.c === cid);
+      if (!h) return null;
+      await op(c.room, tokGM(c, seat), '', [{ op: 'move', ids: [h.i], zone: 'field', slot, testNoTurnLimit: 1 }]);
+      return h.i;
+    };
+    const findGM = (st, seat, id) => ((st.zones[seat] || {}).field || []).find(x => x.i === id) || null;
+    const warnsGM = (res) => ((res && res.secret && res.secret.warn) || []).map(x => x.msg || '');
+    const logTailGM = (st, n) => ((st && st.log) || []).slice(-(n || 8)).map(l => l.m);
+    const fbHasGM = (f, flag, dur) => !!(f && Array.isArray(f.fb) && f.fb.some(x => x && x.f === flag && x.d === dur));
+
+    // GM-01 ~ GM-06
+    {
+      const c = await mkGM('gm-01');
+      // P2 放置 CH-0321（poslimit wRw/RRR → J 可放）于 2:J，CH-0062 于 2:I（右列，面向 P1 左列 G）
+      const p2Owner = await placeGM(c, '2', 'CH-0321', 'J');
+      const p2Right = await placeGM(c, '2', 'CH-0062', 'I');
+      // P1 放置 CH-0009 于 1:G（左列，与 2:I 同列），CH-4630 于 1:J（同列，且盖伏测试不计入），CH-2041 于 1:H（中列）
+      const p1Left = await placeGM(c, '1', 'CH-0009', 'G');
+      const p1LeftFD = await placeGM(c, '1', 'CH-4630', 'J');
+      const p1Mid = await placeGM(c, '1', 'CH-2041', 'H');
+      await op(c.room, c.t1, '', [{ op: 'flip', ids: [p1LeftFD], f: false }]);
+
+      // GM-01：P2 自己回合前是 P1 回合；先测 P1 放 CH-0321 自己回合宣言被拒
+      const p1Owner = await placeGM(c, '1', 'CH-0321', 'K');
+      const st0 = await state(c.room, c.t1, '', 0);
+      const cost1 = (st0.zones['1'].hand || []).find(x => x.c === 'CH-4630' || x.c === 'CH-2041' || x.c === 'CH-0009');
+      const dSelf = await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: p1Owner, n: 0 }, tapIds: [p1Owner], costIds: cost1 ? [cost1.i] : [] }]);
+      chk('GM-01', 'CH-0321 时机制限：自己回合宣言被拒（timing=oppTurn ⑧）',
+        'turn.tp="1" 时 P1 declare 被拒且 warn 含「只能在对方的回合使用」',
+        `tp=${(st0.turn || {}).tp} warns=${JSON.stringify(warnsGM(dSelf))}`,
+        warnsGM(dSelf).some(m => m.includes('只能在对方的回合使用')),
+        'CH-0321 与 CH-1071 复用同一条 abilityOppTurnOnly 判据');
+
+      // 交棒到 P1 回合 → P2 宣言（此时 TP=1，对 P2 是相手ターン！）
+      const stP20 = await state(c.room, c.t2, '', 0);
+      const cost2 = (stP20.zones['2'].hand || []).find(x => x.c === 'CH-0009' || x.c === 'CH-4630' || x.c === 'CH-2041');
+      await op(c.room, c.t2, '', [{ op: 'declare', ability: { i: p2Owner, n: 0 }, tapIds: [p2Owner], costIds: cost2 ? [cost2.i] : [] }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      const stRes = await op(c.room, c.t2, '', [{ op: 'resolve' }]);
+      const selP2 = stRes.selection;
+      const stP1View = await state(c.room, c.t1, '', 0);
+      const selP1 = stP1View.selection;
+      const col2Cand = selP2 && (selP2.candidates || []).find(x => x.col === 2);
+      const col1Cand = selP2 && (selP2.candidates || []).find(x => x.col === 1);
+      chk('GM-02', 'selection.kind=slot 挂起与脱敏：回答者拿 anchor 与 count（盖伏不计）；对手剥 ctx/source/anchor',
+        'selP2 kind=slot/mode=col/3列；col=2(2:I↔1:G) count=2（不含盖伏1:J）；selP1 无 ctx/source/anchor',
+        `selP2=${JSON.stringify(selP2 && { kind: selP2.kind, mode: selP2.mode, cols: (selP2.candidates || []).map(x => [x.col, x.count, !!x.anchor]) })}；`
+        + `selP1=${JSON.stringify(selP1 && { hasCtx: 'ctx' in selP1, hasSrc: 'source' in selP1, hasAnchor: (selP1.candidates || []).some(x => 'anchor' in x) })}`,
+        !!selP2 && selP2.kind === 'slot' && selP2.mode === 'col' && (selP2.candidates || []).length === 3
+        && !!col2Cand && col2Cand.count === 2 && !!col2Cand.anchor
+        && !!col1Cand && col1Cand.count === 2
+        && !!selP1 && !('ctx' in selP1) && !('source' in selP1) && !(selP1.candidates || []).some(x => 'anchor' in x),
+        '盖伏角色 1:J 不得计入列 count；对手/观战不得拿到内部 ctx 或 anchor');
+
+      // GM-03：非回答者 / 同时传 ids / 缺 cols / 越界 col=3 全部被拒
+      const rWrongSeat = await op(c.room, c.t1, '', [{ op: 'selectTarget', cols: [2] }]);
+      const rBoth = await op(c.room, c.t2, '', [{ op: 'selectTarget', cols: [2], ids: [1] }]);
+      const rMiss = await op(c.room, c.t2, '', [{ op: 'selectTarget' }]);
+      const rOob = await op(c.room, c.t2, '', [{ op: 'selectTarget', cols: [3] }]);
+      chk('GM-03', 'selectTarget 选列校验：非回答者、ids/cols 混传、缺 cols、越界 col=3 均被拒',
+        '四条请求均返回 warn 且 selection 仍保留',
+        `wSeat=${warnsGM(rWrongSeat).length} wBoth=${warnsGM(rBoth).length} wMiss=${warnsGM(rMiss).length} wOob=${warnsGM(rOob).length} keep=${!!rOob.selection}`,
+        warnsGM(rWrongSeat).length > 0 && warnsGM(rBoth).length > 0 && warnsGM(rMiss).length > 0
+        && warnsGM(rOob).length > 0 && !!rOob.selection,
+        'kind=slot 必须严格互斥校验 cols 与 ids');
+
+      // GM-04：P2 选自己右列 col=2（anchor 2:I），跨座位镜像命中 2:I 与 1:G；盖伏 1:J 与中列 1:H 不标记
+      const stPick = await op(c.room, c.t2, '', [{ op: 'selectTarget', cols: [2] }]);
+      const f2I = findGM(stPick, '2', p2Right), f1G = findGM(stPick, '1', p1Left);
+      const f1J = findGM(stPick, '1', p1LeftFD), f1H = findGM(stPick, '1', p1Mid);
+      chk('GM-04', '跨座位镜像选列结算：P2 选右列(col=2) 给 2:I 与 1:G 标记 noBattle，盖伏 1:J 与他列 1:H 无 fb',
+        'selection 清空；2:I/1:G 带 fb{noBattle,turn}；1:J/1:H 无 fb',
+        `sel=${stPick.selection} 2:I=${JSON.stringify(f2I && f2I.fb)} 1:G=${JSON.stringify(f1G && f1G.fb)} noFb=[${!('fb' in (f1J || {}))},${!('fb' in (f1H || {}))}]`,
+        stPick.selection === null && fbHasGM(f2I, 'noBattle', 'turn') && fbHasGM(f1G, 'noBattle', 'turn')
+        && !!f1J && !('fb' in f1J) && !!f1H && !('fb' in f1H),
+        'anchor 经 sameColSlots 镜像解析，不得写错列或标记盖伏角色');
+
+      // GM-06：turnPass 后 fb 全部清除
+      const stPass = await op(c.room, c.t1, '', [{ op: 'turnPass' }]);
+      chk('GM-06', 'turnPass 清理：选列产生的 noBattle（dur=turn）在交棒后清除',
+        '2:I 与 1:G 均无 fb 键',
+        `hasFb=[${'fb' in (findGM(stPass, '2', p2Right) || {})},${'fb' in (findGM(stPass, '1', p1Left) || {})}]`,
+        !('fb' in (findGM(stPass, '2', p2Right) || {})) && !('fb' in (findGM(stPass, '1', p1Left) || {})),
+        'clearTurnGrFb 统一清除 dur=turn 标记');
+    }
+
+    // GM-05：选空列（count=0）允许且正常结算
+    {
+      const c = await mkGM('gm-05');
+      const p2Owner = await placeGM(c, '2', 'CH-0321', 'J'); // 2:J 左列，仅 1 人；右列 col=2 空
+      const stP20 = await state(c.room, c.t2, '', 0);
+      const cost2 = (stP20.zones['2'].hand || []).find(x => x.c === 'CH-0009' || x.c === 'CH-4630' || x.c === 'CH-2041');
+      await op(c.room, c.t2, '', [{ op: 'declare', ability: { i: p2Owner, n: 0 }, tapIds: [p2Owner], costIds: cost2 ? [cost2.i] : [] }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      const stRes = await op(c.room, c.t2, '', [{ op: 'resolve' }]);
+      const emptyCol = (stRes.selection.candidates || []).find(x => x.col === 2);
+      const stPick = await op(c.room, c.t2, '', [{ op: 'selectTarget', cols: [2] }]);
+      const logs = logTailGM(stPick, 4);
+      chk('GM-05', '边界：允许选择空列（count=0），正常结清 selection 并写日志',
+        'col=2 count=0；选择后 selection=null、无 warn、日志含「无正面角色」',
+        `emptyCount=${emptyCol && emptyCol.count} sel=${stPick.selection} logs=${JSON.stringify(logs)}`,
+        !!emptyCol && emptyCol.count === 0 && stPick.selection === null && warnsGM(stPick).length === 0
+        && logs.some(m => m.includes('无正面角色')),
+        '不替玩家过滤掉空列');
+    }
+
+    // GM-07 / GM-08：官方 QA 战斗中断（攻击列中断、非攻击列不中断）
+    for (const [id, pickCol, expectAbort] of [['GM-07', 2, true], ['GM-08', 0, false]]) {
+      const c = await mkGM(id.toLowerCase());
+      const p1Atk = await placeGM(c, '1', 'CH-0009', 'G'); // P1 左列 = P2 右列(col=2)
+      const p2Owner = await placeGM(c, '2', 'CH-0321', 'J'); // P2 左列(col=0)
+      await op(c.room, c.t1, '', [{ op: 'attack', ids: [p1Atk] }]);
+      await op(c.room, c.t2, '', [{ op: 'defend', ids: [] }]);
+      await op(c.room, c.t1, '', [{ op: 'battlePass' }]); // 优先权交 P2（battle 窗口）
+      const stP20 = await state(c.room, c.t2, '', 0);
+      const cost2 = (stP20.zones['2'].hand || []).find(x => x.c === 'CH-4630' || x.c === 'CH-2041' || x.c === 'CH-0009');
+      await op(c.room, c.t2, '', [{ op: 'declare', ability: { i: p2Owner, n: 0 }, tapIds: [p2Owner], costIds: cost2 ? [cost2.i] : [] }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t2, '', [{ op: 'resolve' }]);
+      const stPick = await op(c.room, c.t2, '', [{ op: 'selectTarget', cols: [pickCol] }]);
+      const logs = logTailGM(stPick, 6);
+      const aborted = stPick.battle === null;
+      chk(id, expectAbort ? '官方 QA：战斗中选攻击者所在列 → 战斗中断' : '反例：战斗中选非攻击列 → 战斗继续',
+        expectAbort ? 'battle=null 且日志含「战斗中断」' : 'battle 非空且日志不含「战斗中断」',
+        `pickCol=${pickCol} battle=${stPick.battle ? stPick.battle.ph : 'null'} logs=${JSON.stringify(logs)}`,
+        expectAbort ? (aborted && logs.some(m => m.includes('战斗中断'))) : (!aborted && !logs.some(m => m.includes('战斗中断'))),
+        expectAbort ? '攻击角色获得 noBattle 时攻击宣言失败、中断战斗' : '无关列不得中断当前战斗');
+    }
+  }
+
+  /* ---------- GR. Phase G1/G2：道具授予能力 src='item'（木登り）与基本能力派生（アグレッシブ） ----------
+     共 6 条：GR-01 ownTurn 守门 · GR-02 src=item 参数/归属守门 · GR-03 木登り闭环解除 noWakeup ·
+              GR-04 IT-0098 赋予 アグレッシブ 可当回合攻击 · GR-05 lose 优先于道具派生 · GR-06 离场即失效。 */
+  section('GR · Phase G1/G2：道具授予能力（IT-0054 木登り）+ 基本能力派生（IT-0098 アグレッシブ）');
+  {
+    const DECK_GR = ['CH-0062', 'IT-0054', 'IT-0098', 'CH-0009', 'CH-4630', 'CH-2041',
+      'CH-0062', 'CH-0009', 'CH-4630', 'CH-2041', 'CH-0009', 'CH-4630'];
+    const mkGR = async (name) => {
+      const rm = await mkRoom(name, '');
+      const j2 = await srvPost('join', { player: 'P2gr', room: rm.room, pass: '' });
+      const t1 = rm.token, t2 = j2.json.token;
+      await op(rm.room, t1, '', [{ op: 'init', open: 0, cards: DECK_GR, noshuffle: 1 }, { op: 'draw', n: 8 }]);
+      await op(rm.room, t2, '', [{ op: 'init', open: 0, cards: DECK_GR, noshuffle: 1 }, { op: 'draw', n: 8 }]);
+      await op(rm.room, t1, '', [{ op: 'janken', choice: 1 }]);
+      await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]); // P1 胜 = TP
+      const s = await state(rm.room, t1, '', 0);
+      if (s.turn && s.turn.phase === 'start') await op(rm.room, t1, '', [{ op: 'phaseNext' }]);
+      return { room: rm.room, t1, t2 };
+    };
+    const warnsGR = (res) => ((res && res.secret && res.secret.warn) || []).map(x => x.msg || '');
+    const logTailGR = (st, n) => ((st && st.log) || []).slice(-(n || 6)).map(l => l.m);
+
+    // GR-01 / GR-02 / GR-03：IT-0054 木登り 完整闭环
+    {
+      const c = await mkGR('gr-g1');
+      const st0 = await state(c.room, c.t1, '', 0);
+      const host = (st0.zones['1'].hand || []).find(x => x.c === 'CH-0062').i;
+      const it54 = (st0.zones['1'].hand || []).find(x => x.c === 'IT-0054').i;
+      const it98 = (st0.zones['1'].hand || []).find(x => x.c === 'IT-0098').i;
+      const payA = (st0.zones['1'].hand || []).find(x => x.c === 'CH-0009').i;
+      const payB = (st0.zones['1'].hand || []).find(x => x.c === 'CH-4630').i;
+      await op(c.room, c.t1, '', [{ op: 'move', ids: [host], zone: 'field', slot: 'G', testNoTurnLimit: 1 }]);
+      await op(c.room, c.t1, '', [{ op: 'move', ids: [it54], zone: 'field', slot: 'G' }]);
+      // 先 pay 使宿主 r=1，验证装备 IT-0054 时 wakeup 被 noWakeup 跳过（日志含「跳过唤醒」、r 仍为 1）
+      await op(c.room, c.t1, '', [{ op: 'pay', ids: [host] }]);
+      const wkBlk = await op(c.room, c.t1, '', [{ op: 'wakeup', ids: [host] }]);
+      const wkHostBlk = ((wkBlk.zones['1'] || {}).field || []).find(x => x.i === host);
+      const wkBlocked = !!wkHostBlk && Number(wkHostBlk.r) === 1
+        && logTailGR(wkBlk, 4).some(m => m.includes('跳过唤醒'));
+
+      // GR-02 参数与归属校验
+      const rBadSrc = await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: host, n: 0, src: 'bogus', srcI: it54 } }]);
+      const rNoSrcI = await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: host, n: 0, src: 'item' } }]);
+      const rNotEq = await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: host, n: 0, src: 'item', srcI: it98 } }]);
+      const rOobN = await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: host, n: 1, src: 'item', srcI: it54 } }]);
+      chk('GR-02', 'G1 src=item 守门：非法 src、缺 srcI、未装备道具、序号越界均被拒',
+        '四条请求均返回 warn',
+        `badSrc=${warnsGR(rBadSrc).length} noSrcI=${warnsGR(rNoSrcI).length} notEq=${warnsGR(rNotEq).length} oobN=${warnsGR(rOobN).length}`,
+        warnsGR(rBadSrc).length > 0 && warnsGR(rNoSrcI).length > 0 && warnsGR(rNotEq).length > 0 && warnsGR(rOobN).length > 0,
+        '不得夹取或猜道具归属');
+
+      // GR-03 自己回合付 [Star][Star][Star]（2 张 EX=2 非 Star 卡）宣言木登り → IT-0054 破弃 → wakeup 恢复可用
+      const dOk = await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: host, n: 0, src: 'item', srcI: it54 }, costIds: [payA, payB] }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const stRes = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const inTrash = ((stRes.zones['1'] || {}).trash || []).some(x => x.i === it54);
+      const stillOnField = ((stRes.zones['1'] || {}).field || []).some(x => x.i === it54);
+      const wkOk = await op(c.room, c.t1, '', [{ op: 'wakeup', ids: [host] }]);
+      const hostAfter = ((wkOk.zones['1'] || {}).field || []).find(x => x.i === host);
+      chk('GR-03', 'G1 完整闭环：装备 IT-0054 时 wakeup 被拒 → 宣言「木登り」破弃道具 → 宿主立刻恢复可唤醒',
+        'wkBlocked=true；宣言无 warn；IT-0054 进墓且离场；随后 wakeup 成功（r=0）',
+        `wkBlocked=${wkBlocked} wDecl=${JSON.stringify(warnsGR(dOk))} inTrash=${inTrash} onField=${stillOnField} r=${hostAfter && hostAfter.r} logs=${JSON.stringify(logTailGR(stRes, 4))}`,
+        wkBlocked && warnsGR(dOk).length === 0 && inTrash && !stillOnField && hostAfter && Number(hostAfter.r) === 0,
+        '读时派生：道具进墓即自动解除 noWakeup，零清理残留');
+
+      // GR-01 ownTurn 守门：给 P2 装 IT-0054，在 P1 回合（非 P2 自己回合）宣言必须被拒
+      const stP20 = await state(c.room, c.t2, '', 0);
+      const p2Host = (stP20.zones['2'].hand || []).find(x => x.c === 'CH-0062').i;
+      const p2It54 = (stP20.zones['2'].hand || []).find(x => x.c === 'IT-0054').i;
+      const p2PayA = (stP20.zones['2'].hand || []).find(x => x.c === 'CH-0009').i;
+      const p2PayB = (stP20.zones['2'].hand || []).find(x => x.c === 'CH-4630').i;
+      await op(c.room, c.t2, '', [{ op: 'move', ids: [p2Host], zone: 'field', slot: 'G', testNoTurnLimit: 1 }]);
+      await op(c.room, c.t2, '', [{ op: 'move', ids: [p2It54], zone: 'field', slot: 'G' }]);
+      const dOppTurn = await op(c.room, c.t1, '', []); // nop
+      const rOpp = await op(c.room, c.t2, '', [{ op: 'declare', ability: { i: p2Host, n: 0, src: 'item', srcI: p2It54 }, costIds: [p2PayA, p2PayB] }]);
+      chk('GR-01', 'G1 ownTurn 守门：对手回合内宣言「木登り」被拒',
+        'turn.tp="1" 时 P2 宣言被拒且 warn 含「只能在自己的回合使用」',
+        `tp=${(dOppTurn.turn || {}).tp} warns=${JSON.stringify(warnsGR(rOpp))}`,
+        warnsGR(rOpp).some(m => m.includes('只能在自己的回合使用')),
+        '与 abilityOppTurnOnly 对称守门');
+    }
+
+    // GR-04 / GR-05 / GR-06：G2 IT-0098 赋予 アグレッシブ（读时派生 / lose 优先 / 离场即失效）
+    {
+      const c = await mkGR('gr-g2');
+      const st0 = await state(c.room, c.t1, '', 0);
+      const host = (st0.zones['1'].hand || []).find(x => x.c === 'CH-0062').i; // 无 アグレッシブ
+      const it98 = (st0.zones['1'].hand || []).find(x => x.c === 'IT-0098').i;
+      // **显式传 testNoTurnLimit: 0**（否则 op() 助手会自动注入 1）：真实触发登场回合限制 jt=1
+      await op(c.room, c.t1, '', [{ op: 'move', ids: [host], zone: 'field', slot: 'G', testNoTurnLimit: 0 }]);
+      const atkBefore = await op(c.room, c.t1, '', [{ op: 'attack', ids: [host] }]);
+      const blockedBefore = warnsGR(atkBefore).some(m => m.includes('刚登场'));
+
+      // 装备 IT-0098（读时派生 アグレッシブ，不写 gr 键）→ 当回合可攻击
+      const stEq = await op(c.room, c.t1, '', [{ op: 'move', ids: [it98], zone: 'field', slot: 'G' }]);
+      const hostEq = ((stEq.zones['1'] || {}).field || []).find(x => x.i === host);
+      const noGrKey = !!hostEq && !('gr' in hostEq);
+      const atkAfter = await op(c.room, c.t1, '', [{ op: 'attack', ids: [host] }]);
+      chk('GR-04', 'G2 正例：装备 IT-0098（读时派生 アグレッシブ，不落盘 gr）后刚登场角色当回合可攻击',
+        '装备前攻击被「刚登场」拦截；装备后宿主无 gr 键且 attack 成功（battle.ph=defend）',
+        `blockedBefore=${blockedBefore} noGrKey=${noGrKey} battlePh=${atkAfter.battle && atkAfter.battle.ph} warns=${JSON.stringify(warnsGR(atkAfter))}`,
+        blockedBefore && noGrKey && warnsGR(atkAfter).length === 0 && atkAfter.battle && atkAfter.battle.ph === 'defend',
+        'itemGrantBasicTags 复用 slotItems()，零落盘');
+
+      // 结束本场战斗（defend 后优先权先给守方 P2 → t2 battlePass → t1 battlePass → battleResolve → battleDamage）
+      await op(c.room, c.t2, '', [{ op: 'defend', ids: [] }]);
+      await op(c.room, c.t2, '', [{ op: 'battlePass' }]);
+      await op(c.room, c.t1, '', [{ op: 'battlePass' }]);
+      await op(c.room, c.t1, '', [{ op: 'battleResolve' }]);
+      // 无防御者伤害需 P2 结算完 battleDamage 才会清空 battle
+      await op(c.room, c.t2, '', [{ op: 'battleDamage', via: 'deck', times: 5 }]);
+      await op(c.room, c.t1, '', [{ op: 'wakeup', ids: [host] }]);
+
+      // GR-05：lose 优先于道具派生
+      await op(c.room, c.t1, '', [{ op: 'grantAbility', seat: '1', ids: [host], mode: 'lose', kind: 'basic', name: 'アグレッシブ', dur: 'turn' }]);
+      const atkLose = await op(c.room, c.t1, '', [{ op: 'attack', ids: [host] }]);
+      chk('GR-05', 'G2 优先级：lose アグレッシブ 覆盖道具派生，攻击再次被「刚登场」拦截',
+        'grantAbility lose 后 attack 被拒且 warn 含「刚登场」',
+        `warns=${JSON.stringify(warnsGR(atkLose))} battle=${atkLose.battle}`,
+        warnsGR(atkLose).some(m => m.includes('刚登场')) && !atkLose.battle,
+        'lose 必须高于 printed、grant 与 itemGrantBasicTags');
+
+      // GR-06：用另一名不同名刚登场角色（CH-4630，避开规则 1406 同名拦截）验「道具离场即失效」
+      const host2 = (st0.zones['1'].hand || []).find(x => x.c === 'CH-4630');
+      const host2Id = host2 ? host2.i : null;
+      if (host2Id) {
+        const stH2 = await op(c.room, c.t1, '', [{ op: 'move', ids: [host2Id], zone: 'field', slot: 'H', testNoTurnLimit: 0 }]);
+        await op(c.room, c.t1, '', [{ op: 'move', ids: [it98], zone: 'trash' }]);
+        await op(c.room, c.t1, '', [{ op: 'move', ids: [it98], zone: 'field', slot: 'H' }]);
+        const atkH2On = await op(c.room, c.t1, '', [{ op: 'attack', ids: [host2Id] }]);
+        await op(c.room, c.t2, '', [{ op: 'defend', ids: [] }]);
+        await op(c.room, c.t2, '', [{ op: 'battlePass' }]);
+        await op(c.room, c.t1, '', [{ op: 'battlePass' }]);
+        await op(c.room, c.t1, '', [{ op: 'battleResolve' }]);
+        await op(c.room, c.t2, '', [{ op: 'battleDamage', via: 'deck', times: 5 }]);
+        await op(c.room, c.t1, '', [{ op: 'wakeup', ids: [host2Id] }]);
+        await op(c.room, c.t1, '', [{ op: 'move', ids: [it98], zone: 'trash' }]);
+        const atkH2Off = await op(c.room, c.t1, '', [{ op: 'attack', ids: [host2Id] }]);
+        chk('GR-06', 'G2 离场即失效：IT-0098 在宿主上可攻击，移至墓地后立刻重新被「刚登场」拦截',
+          '装备时 battle.ph=defend；道具进墓后 attack 被拒且 warn 含「刚登场」',
+          `onPh=${atkH2On.battle && atkH2On.battle.ph} offWarns=${JSON.stringify(warnsGR(atkH2Off))}`,
+          !!stH2 && atkH2On.battle && atkH2On.battle.ph === 'defend' && warnsGR(atkH2Off).some(m => m.includes('刚登场')),
+          '证明道具派生无残留状态');
+      } else {
+        chk('GR-06', 'G2 离场即失效：测试卡准备失败', 'DECK_GR 含 CH-4630', '缺失', false);
+      }
+    }
+  }
+
   /* ---------- 汇总 ---------- */
   console.log('\n══════════ 汇总 ══════════');
   const pass = R.filter(x => x.ok).length, fail = R.filter(x => !x.ok);

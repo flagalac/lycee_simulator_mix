@@ -496,7 +496,11 @@ v4.0 起默认开启自动结算（`AGENTS.md §0`），但前端仍保留大量
   `triggerOnLeave()` 增可选参数 `$dst='trash'`，`case 'move'` 显式传 `$dstZn`（确保回手/除外/回牌库不误触发「ゴミ箱に置かれたとき」）；
   `triggerResolveOne()` 对 `meta.forbidSpec` 复用既有 `forbidApply()`（无新 op，op 仍 55）。
   e2e 新增 `GL-01~GL-07`（正例含 FAQ 勘误 `CH-3472` / 攻防实际拦截 / `sex=both` `CH-3310` 不猜 / 回手不触发 / 盖伏不触发 / `turnPass` 清理 / `エスケープ` 自爆触发 + `CH-0072` 不泛化），基线 407→**414**。
-  **下一步 S2b-6b+**：`CH-0321` 选列（需 `selection.kind='slot'`，docs/45 §4.5 明写不在 S1）或 `CH-0673` 隣接味方（且原文无「相手の」→ 语义未定）· 授予句 `IT-0054` 一族（能力授予执行器）。
+  **T-049 + Phase G1/G2 已落地（2026-12-31）**：
+  - T-049（S2b-6c）：`selection.kind='slot'`（`mode='col'`，复用 `selectTarget`，不新增 op，严格互斥 `cols`/`ids`）+ `CH-0321/A`「局地地震」（`sameColSlots()` 跨座 4 格、空列允许、官方 QA 攻击列中断战斗）；`web/app.js` 补 `.sel-col-btn` 三列弹窗；`e2e GM-01~08` + `ui_flow SL-01`。
+  - Phase G1（T-051）：`itemGrantAbilitySpec()` + `chainAbilityArg/Entry/Item` 支持 `src='item'` + `srcI`（不落盘 `gr[]`），接入 `IT-0054/54B`「木登り」与 `IT-0127`「げんこつおこし」（`ownTurn` + `trashSourceItem`）；`e2e GR-01~03`。
+  - Phase G2（T-052）：`itemGrantBasicTags()`（复用 `slotItems($r['zones'][$seat] ?? [], $charI)`）接入 6 张无条件宿主型 IT（`[アグレッシブ]`/`[ダッシュ]`）并抽 `charHasBasicAbility()` + `charHasDash()`，`lose` 优先于道具派生；`e2e GR-04~06`。
+  **下一步**：按需继续 S2b 剩余单卡或 EV 通道（`EV-0583` 寝言）。
 
 **已同步项**：`AGENTS.md §3`（js 25 · e2e 357 · ui_flow 176 · op 53）· `docs/03` op 全集 50→53 ·
 `docs/32 §3.1 ②` 标注被 1-A 推翻 · `docs/46 §7`（本节）· `docs/README.md` 索引 ·

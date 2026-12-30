@@ -4411,6 +4411,39 @@ function tapOps(w) {
     // 复原：清掉注入的 pending + 重新起轮询，别把冻结状态带给后面的用例
     w35.eval('S.turn.pending = null; startPolling();');
     await sleep(200);
+
+    /* ── SL-01（T-049）：selection.kind='slot'（mode='col'）选列弹窗与 wire ── */
+    w35.eval('clearInterval(polling);');
+    sent35.length = 0;
+    w35.eval(`S.selection = {
+      id: 'sel|sl01|1', seat: mySeat(), kind: 'slot', mode: 'col', count: 1,
+      prompt: '请选择要作用的一列（左 / 中 / 右）',
+      raw: '列１つのキャラ全てはターン終了時までバトル参加キャラに指定できない。',
+      candidates: [
+        { col: 0, label: '左列', count: 1, anchor: { seat: '1', slot: 'G' } },
+        { col: 1, label: '中列', count: 0, anchor: { seat: '1', slot: 'H' } },
+        { col: 2, label: '右列', count: 2, anchor: { seat: '1', slot: 'I' } }
+      ],
+      ctx: { ability: { name: '局地地震', n: 0 } }
+    }; renderTable();`);
+    await sleep(120);
+    const colBtns = Array.from(w35.document.querySelectorAll('.sel-col-btn'));
+    const colTexts = colBtns.map(b => b.textContent.trim());
+    if (colBtns[2]) colBtns[2].dispatchEvent(new w35.MouseEvent('click', { bubbles: true }));
+    await sleep(250);
+    const wireSL = sent35.filter(o => o && o.op === 'selectTarget');
+    w35.eval('S.selection = null; startPolling();');
+    chk('SL-01', 'T-049 选列弹窗：渲染左/中/右 3 枚 .sel-col-btn（含正面角色数），点击发 {op:"selectTarget",cols:[2]} 且无 ids',
+      '3 枚按钮文本含「左列/中列/右列」与计数；点击右列发出 {"op":"selectTarget","cols":[2]}',
+      `btns=${JSON.stringify(colTexts)} wire=${JSON.stringify(wireSL)}`,
+      colBtns.length === 3
+      && colTexts[0].includes('左列') && colTexts[0].includes('1')
+      && colTexts[1].includes('中列') && colTexts[1].includes('0')
+      && colTexts[2].includes('右列') && colTexts[2].includes('2')
+      && wireSL.length === 1 && wireSL[0].op === 'selectTarget'
+      && JSON.stringify(wireSL[0].cols) === '[2]' && !('ids' in wireSL[0]),
+      'kind=slot 复用 modal 与 shownSelIds 去重，且 wire 互斥传 cols 不传 ids');
+
     c35.dom.window.close();
   }
 
