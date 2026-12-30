@@ -3338,28 +3338,55 @@ function sameColForbidTags(array $r, string $seat, array $card): array
     return array_keys($tags);
 }
 
-/* 角色最终禁止标记判定（只读）：实例 fb OR 静态白名单 OR 装备在该角色上的道具 OR 同座位·同格エリア OR 同列角色派生。
-   7 个读口（攻击/防御/noTargetOpp 两处/唤醒两处/auto move）统一走这里，不要各自拼一份判据。 */
+/* ── T-055：己方全场光环派生禁止标记（读时派生，不落盘 fb）──
+   白名单仅收 CH-4804 / CH-4804B「パラス・アテナ」第 1 句：
+   「味方キャラ全ては相手のイベント・特殊能力の対象に指定できない。」
+   （⚠️ 第 2 句「回合开始破弃己方场上对方所有的エリア・アイテム」本期不执行） */
+function sameSeatAuraForbidTags(array $r, string $seat, array $card): array
+{
+    if (empty($card['f'])) return [];
+    $lay = sstr($card['layer'] ?? '');
+    if ($lay === '') $lay = cardLayer(sstr($card['c'] ?? ''));
+    if ($lay !== 'char') return [];
+    foreach (($r['zones'][$seat]['field'] ?? []) as $src) {
+        if (!is_array($src) || empty($src['f'])) continue;
+        $sLay = sstr($src['layer'] ?? '');
+        if ($sLay === '') $sLay = cardLayer(sstr($src['c'] ?? ''));
+        if ($sLay !== 'char') continue;
+        $scid = sstr($src['c'] ?? '');
+        if ($scid === 'CH-4804' || $scid === 'CH-4804B') return ['noTargetOpp'];
+    }
+    return [];
+}
+
+/* 角色最终禁止标记判定（只读）：实例 fb OR 静态白名单 OR 装备在该角色上的道具 OR 同座位·同格エリア OR 同列角色派生 OR 己方全场光环。
+   8 个读口（攻击/防御/noTargetOpp 两处/唤醒两处/auto move/EV-0583）统一走这里，不要各自拼一份判据。 */
 function charHasForbid(array $r, string $seat, array $card, string $flag): bool
 {
     if (hasForbid($card, $flag)) return true;
     if (in_array($flag, itemForbidTags($r, $seat, (int)($card['i'] ?? 0)), true)) return true;
     if (in_array($flag, areaForbidTags($r, $seat, sstr($card['slot'] ?? '')), true)) return true;
-    return in_array($flag, sameColForbidTags($r, $seat, $card), true);
+    if (in_array($flag, sameColForbidTags($r, $seat, $card), true)) return true;
+    return in_array($flag, sameSeatAuraForbidTags($r, $seat, $card), true);
 }
 
-/* 回合结束清理双方场上 d==='turn' 的 gr / fb 项（空则 unset 键，保持 state 干净）。
+/* 回合结束清理双方场上 d==='turn'（以及对方回合结束时 d==='oppTurn'）的 gr / fb 项（空则 unset 键，保持 state 干净）。
    必须在 turn_end 诱发解决之后、TP 切换之前调用（先让ターン終了時看到加成，再消失）。 */
-function clearTurnGrFb(array &$r): void
+function clearTurnGrFb(array &$r, string $endingTp = ''): void
 {
     foreach (['1', '2'] as $p) {
         if (!isset($r['zones'][$p]['field']) || !is_array($r['zones'][$p]['field'])) continue;
+        $isOppEnd = ($endingTp !== '' && $endingTp !== $p);
         foreach ($r['zones'][$p]['field'] as $k => $c) {
             if (!is_array($c)) continue;
             if (isset($c['gr']) && is_array($c['gr'])) {
                 $keep = [];
                 foreach ($c['gr'] as $g) {
-                    if (is_array($g) && sstr($g['d'] ?? '') !== 'turn') $keep[] = $g;
+                    if (!is_array($g)) continue;
+                    $d = sstr($g['d'] ?? '');
+                    if ($d === 'turn') continue;
+                    if ($d === 'oppTurn' && $isOppEnd) continue;
+                    $keep[] = $g;
                 }
                 if ($keep) $r['zones'][$p]['field'][$k]['gr'] = $keep;
                 else unset($r['zones'][$p]['field'][$k]['gr']);
@@ -3367,7 +3394,11 @@ function clearTurnGrFb(array &$r): void
             if (isset($c['fb']) && is_array($c['fb'])) {
                 $keep = [];
                 foreach ($c['fb'] as $fb) {
-                    if (is_array($fb) && sstr($fb['d'] ?? '') !== 'turn') $keep[] = $fb;
+                    if (!is_array($fb)) continue;
+                    $d = sstr($fb['d'] ?? '');
+                    if ($d === 'turn') continue;
+                    if ($d === 'oppTurn' && $isOppEnd) continue;
+                    $keep[] = $fb;
                 }
                 if ($keep) $r['zones'][$p]['field'][$k]['fb'] = $keep;
                 else unset($r['zones'][$p]['field'][$k]['fb']);
@@ -4360,6 +4391,89 @@ function colSelectionBuild(array $r, string $seat, array $item, array $ab, strin
    字段含义：flag = 禁止标记（fb.f）/ dur = 持续时间（fb.d）/ who = 目标范围 /
              timing = 使用时机限制（缺省 = 无限制）。
    n 的含义：lycee_card_abilities() 的该卡能力序号（逐卡不同：イカサマ=3、精密射撃=0）。 */
+/* ── T-055 共用助手：战斗中攻击角色被标 noBattle 时中断战斗（defend / battle 阶段）── */
+function battleAbortIfNoBattle(array &$r, string $logSeat, string $tgtSeat, int $tgtI): void
+{
+    $b = battleOf($r);
+    if ($b !== null && in_array(sstr($b['ph'] ?? ''), ['defend', 'battle'], true)
+        && sstr($b['seat'] ?? '') === $tgtSeat && (int)($b['a'] ?? 0) === $tgtI) {
+        $r['battle'] = null;
+        addLog($r, $logSeat, '攻击角色已不能指定为战斗参加角色，攻击宣言失败，战斗中断', 'activation');
+    }
+}
+
+/* ── T-055 共用助手：给源角色实例写入「失能特殊能力」gr 标记（perm / oppTurn）── */
+function abilityLoseMark(array &$r, string $seat, int $charI, string $name, string $dur): void
+{
+    if ($charI <= 0 || $name === '' || !in_array($dur, ['perm', 'oppTurn', 'turn'], true)) return;
+    foreach (($r['zones'][$seat]['field'] ?? []) as $k => $c) {
+        if ((int)($c['i'] ?? 0) !== $charI) continue;
+        $list = (isset($c['gr']) && is_array($c['gr'])) ? $c['gr'] : [];
+        foreach ($list as $ex) {
+            if (is_array($ex) && sstr($ex['m'] ?? '') === 'lose' && sstr($ex['k'] ?? '') === 'special'
+                && sstr($ex['n'] ?? '') === $name && sstr($ex['d'] ?? '') === $dur) {
+                return;
+            }
+        }
+        $list[] = ['m' => 'lose', 'k' => 'special', 'n' => $name, 'd' => $dur, 'raw' => ''];
+        $r['zones'][$seat]['field'][$k]['gr'] = $list;
+        return;
+    }
+}
+
+/* ── T-055：单目标能力 forbid 候选构造（CH-5529 / CH-2880·A / CH-2947·B）── */
+function abilityForbidCardSelection(array $r, string $seat, array $item, array $ab, string $text, array $fSpec): ?array
+{
+    $targetMode = sstr($fSpec['target'] ?? '');
+    $opp = chainSeat($seat);
+    $seats = ($targetMode === 'ownChar') ? [$seat]
+           : (($targetMode === 'oppCharNotUsedDengeki') ? [$opp]
+           : (($targetMode === 'anyCharMaxDp2') ? ['1', '2'] : []));
+    if (!$seats) return null;
+
+    $cands = [];
+    foreach ($seats as $cs) {
+        foreach (($r['zones'][$cs]['field'] ?? []) as $fc) {
+            if (!is_array($fc) || empty($fc['f'])) continue;
+            $fLay = sstr($fc['layer'] ?? '');
+            if ($fLay === '') $fLay = cardLayer(sstr($fc['c'] ?? ''));
+            if ($fLay !== 'char') continue;
+            $fcid = sstr($fc['c'] ?? '');
+            if ($cs === $opp && charHasForbid($r, $cs, $fc, 'noTargetOpp')) continue;
+            if ($targetMode === 'anyCharMaxDp2') {
+                $dp = cardStat($fcid, 'dp');
+                if ($dp === null || $dp > 2) continue;
+            }
+            if ($targetMode === 'oppCharNotUsedDengeki') {
+                $ne = roomNameEntry($r, $fcid);
+                if ($ne !== null && gameEffectDone($r, 'dengeki|' . $seat . '|' . $ne['n'])) continue;
+            }
+            $cands[] = ['seat' => $cs, 'zone' => 'field', 'i' => (int)($fc['i'] ?? 0), 'c' => $fcid];
+        }
+    }
+    if (!$cands) return null;
+
+    $an = sstr($ab['name'] ?? '');
+    $flagTxt = (sstr($fSpec['flag'] ?? '') === 'noTargetOpp')
+        ? '至回合结束不能成为对方事件/特殊能力的目标'
+        : '至回合结束不能指定为战斗参加角色';
+    return [
+        'id' => 'sel|' . ((int)($r['rev'] ?? 0) + 1) . '|' . (int)($item['seq'] ?? 0),
+        'seat' => $seat,
+        'source' => 'ability',
+        'kind' => 'card',
+        'candidates' => $cands,
+        'count' => 1,
+        'prompt' => ($an !== '' ? '能力「' . $an . '」：' : '') . '请选择 1 名角色（' . $flagTxt . '）',
+        'raw' => $text,
+        'ctx' => [
+            'ability' => array_merge($ab, ['seq' => (int)($item['seq'] ?? 0)]),
+            'forbidSpec' => $fSpec,
+        ],
+        'expiresRev' => (int)($r['rev'] ?? 0) + 1,
+    ];
+}
+
 function abilityForbidSpec(string $cid, int $n): ?array
 {
     static $map = [
@@ -4370,6 +4484,12 @@ function abilityForbidSpec(string $cid, int $n): ?array
         'CH-1071A' => [0 => ['flag' => 'noBattle', 'dur' => 'turn', 'who' => 'oppAll', 'timing' => 'oppTurn']],
         'CH-0321'  => [0 => ['flag' => 'noBattle', 'dur' => 'turn', 'who' => 'pickedCol', 'timing' => 'oppTurn', 'selection' => 'col']],
         'CH-0321A' => [0 => ['flag' => 'noBattle', 'dur' => 'turn', 'who' => 'pickedCol', 'timing' => 'oppTurn', 'selection' => 'col']],
+        // T-055：单目标能力 forbid 白名单
+        'CH-2880'  => [2 => ['flag' => 'noBattle', 'dur' => 'turn', 'who' => 'pickedCard', 'target' => 'anyCharMaxDp2', 'timing' => 'oppTurn', 'selection' => 'card']],
+        'CH-2880A' => [2 => ['flag' => 'noBattle', 'dur' => 'turn', 'who' => 'pickedCard', 'target' => 'anyCharMaxDp2', 'timing' => 'oppTurn', 'selection' => 'card']],
+        'CH-5529'  => [3 => ['flag' => 'noBattle', 'dur' => 'turn', 'who' => 'pickedCard', 'target' => 'oppCharNotUsedDengeki', 'deckCost' => 1, 'loseAfter' => 'oppTurn', 'selection' => 'card']],
+        'CH-2947'  => [2 => ['flag' => 'noTargetOpp', 'dur' => 'turn', 'who' => 'pickedCard', 'target' => 'ownChar', 'noRespond' => true, 'loseAfter' => 'perm', 'selection' => 'card']],
+        'CH-2947B' => [2 => ['flag' => 'noTargetOpp', 'dur' => 'turn', 'who' => 'pickedCard', 'target' => 'ownChar', 'noRespond' => true, 'loseAfter' => 'perm', 'selection' => 'card']],
     ];
     return $map[$cid][$n] ?? null;
 }
@@ -4692,18 +4812,35 @@ function chainAbilityEntry(array $r, string $seat, int $i, int $n, string $src =
             return ['ok' => false, 'msg' => '这条能力本局已经用过 ' . $gUsed . ' 次（上限 ' . $gLimit . ' 次）'];
     }
 
+    // T-055：检查印刷特殊能力是否已被 gr[] 标记失能（lose special / allSpecial）
+    $abName0 = sstr($e['name'] ?? '');
+    foreach (($card['gr'] ?? []) as $g) {
+        if (!is_array($g) || sstr($g['m'] ?? '') !== 'lose') continue;
+        $gk = sstr($g['k'] ?? '');
+        if ($gk === 'allSpecial' || ($gk === 'special' && sstr($g['n'] ?? '') === $abName0 && $abName0 !== '')) {
+            return ['ok' => false, 'msg' => '这条特殊能力当前已失能，无法使用'];
+        }
+    }
+
     // ⑧ 使用时机（S2b-5）：「相手ターン中に使用する」= 只能在**对方的回合**使用。
     //    判据来自 abilityForbidSpec 白名单的 timing 字段（唯一真源），**不扫描卡文、不泛化**：
     //    白名单外的能力一律放行，行为一字不变。declare 与 respond 两条路共用这一处判据。
     if (!abilityOppTurnOnly($r, $seat, $cid, $n))
         return ['ok' => false, 'msg' => '这条能力只能在对方的回合使用'];
 
+    // ⑨ 青文字牌库代偿检查（T-055：CH-5529「電撃」需破弃自己牌库顶 1 张）
+    $fSpecE = abilityForbidSpec($cid, $n);
+    $deckCostE = (is_array($fSpecE)) ? (int)($fSpecE['deckCost'] ?? 0) : 0;
+    if ($deckCostE > 0 && count($r['zones'][$seat]['deck'] ?? []) < $deckCostE)
+        return ['ok' => false, 'msg' => '牌库剩余不足 ' . $deckCostE . ' 张，无法支付能力使用代偿'];
+
     return ['ok' => true, 'i' => $i, 'n' => $n, 'cid' => $cid,
             // cost 一并回传：原子支付（tapIds）要判「这条能力是否要求 [T]」，
             // 判据只能来自 abilities.php 的解析结果，绝不在调用点重新解析 eff。
             'cost' => (isset($e['cost']) && is_array($e['cost'])) ? $e['cost'] : [],
             'name' => sstr($e['name'] ?? ''), 'text' => sstr($e['text'] ?? ''),
-            'limit' => $limit, 'used' => $limit > 0 ? abilityUsedCount($r, $seat, $i, $n) : 0];
+            'limit' => $limit, 'used' => $limit > 0 ? abilityUsedCount($r, $seat, $i, $n) : 0,
+            'deckCost' => $deckCostE];
 }
 // 能力对应的 chain item。形状与「有卡的宣言」保持一致，只是**卡字段全部为空**：
 //   i=0 / card='' / cards=[] / dst=null（卡不移动，所以没有落点）
@@ -4796,7 +4933,7 @@ function chainDst(array $r, string $seat, string $layer, array $op): ?array {
     }
     return null;
 }
-/* ── T-053：事件卡自动结算首张白名单（EV-0583「寝言」）──────────────────────
+/* ── T-053 / T-055：事件卡自动结算白名单（EV-0583「寝言」/ EV-0760「雨宿り」）──
    只收「逐张核对为：明确目标 + 既有 forbid 标记 + 明确结算去向」的事件卡；
    白名单外一律返回 null（仍走原有 applyEffect / 提示原文）。 */
 function eventResolveSpec(string $cid): ?array
@@ -4808,6 +4945,14 @@ function eventResolveSpec(string $cid): ?array
             'flag'   => 'noBattle',
             'dur'    => 'turn',
             'target' => 'anyChar',   // 双方场上正面角色 1 体（排除对方 noTargetOpp）
+        ],
+        'EV-0760' => [
+            'name'      => '雨宿り',
+            'dst'       => 'trash',
+            'flag'      => 'noBattle',
+            'dur'       => 'turn',
+            'target'    => 'oppTrashCharExileSameName', // 除外对手墓地角色 1 张 + 同名角色本回合 noBattle
+            'turnLimit' => 1,
         ],
     ];
     return $map[$cid] ?? null;
@@ -5212,6 +5357,15 @@ function chainPrecheck(array $r, string $seat, array $op): string {
                 if (($hitC['ok'] ?? false) !== true) return (string)($hitC['msg'] ?? '这条能力现在不能宣言');
                 $abilCost = (isset($hitC['cost']) && is_array($hitC['cost'])) ? $hitC['cost'] : [];
             }
+            if ($src !== null) {
+                $evPreSpec = eventResolveSpec(sstr($src['c'] ?? ''));
+                if ($evPreSpec !== null && (int)($evPreSpec['turnLimit'] ?? 0) > 0) {
+                    $evNo = (int)($r['turn']['no'] ?? 1);
+                    $evKey = $evNo . '|' . $seat . '|' . sstr($src['c'] ?? '') . '|0';
+                    if ((int)($r['abilityUse'][$evKey] ?? 0) >= (int)$evPreSpec['turnLimit'])
+                        return '「' . sstr($evPreSpec['name'] ?? '') . '」本回合已经使用过（上限 ' . (int)$evPreSpec['turnLimit'] . ' 次）';
+                }
+            }
             $payErr = chainAtomicCostError($r, $seat, $op, $src !== null ? sstr($src['c'] ?? '') : '', $cid, $abilCost);
             if ($payErr !== '') return $payErr;
             return '';
@@ -5280,6 +5434,12 @@ function chainPrecheck(array $r, string $seat, array $op): string {
             // 能力对应也必须过这一关：能力是对应，不是宣言，判据一条都不许少。
             $last = end($ch['items']);
             if (sstr($last['seat'] ?? '') === $seat) return '不能对应自己的宣言';
+            // T-055：CH-2947/B「＠ちゃんねらー」等标明「相手は、この特殊能力の宣言に対応して宣言できない」
+            if (isset($last['ability']) && is_array($last['ability'])) {
+                $lastSpec = abilityForbidSpec(sstr($last['ability']['cid'] ?? ''), (int)($last['ability']['n'] ?? -1));
+                if (is_array($lastSpec) && !empty($lastSpec['noRespond']))
+                    return '对方不能对应这条特殊能力的宣言';
+            }
             // ── 能力对应支路（P2-b，规则 1105 的第一/第二类）──
             // 与下面那条「从手牌选卡」互斥：$abil !== null 时走这里，卡一动不动（规则 1462）。
             // 窗口与优先权已在上方判过（复用的是同一套判据，没有另写一份）。
@@ -5310,6 +5470,13 @@ function chainPrecheck(array $r, string $seat, array $op): string {
             if (chainDst($r, $seat, $lay, $op) === null)
                 return '道具的 host 必须指向自己场上那张角色（先把角色宣言结算落场，再宣言道具）';
             // 原子支付：与 declare 同一份判据（费用卡当场校验，属性不足整条拒绝）
+            $evPreSpecR = eventResolveSpec(sstr($src['c'] ?? ''));
+            if ($evPreSpecR !== null && (int)($evPreSpecR['turnLimit'] ?? 0) > 0) {
+                $evNoR = (int)($r['turn']['no'] ?? 1);
+                $evKeyR = $evNoR . '|' . $seat . '|' . sstr($src['c'] ?? '') . '|0';
+                if ((int)($r['abilityUse'][$evKeyR] ?? 0) >= (int)$evPreSpecR['turnLimit'])
+                    return '「' . sstr($evPreSpecR['name'] ?? '') . '」本回合已经使用过（上限 ' . (int)$evPreSpecR['turnLimit'] . ' 次）';
+            }
             $payErrR = chainAtomicCostError($r, $seat, $op, sstr($src['c'] ?? ''), $cid, []);
             if ($payErrR !== '') return $payErrR;
             return '';
@@ -6889,14 +7056,55 @@ function applyOps(array &$r, string $seat, array $ops): array {
 
                 $ids = is_array($op['ids'] ?? null) ? array_values($op['ids']) : [];
                 $chosen = (int)($ids[0] ?? 0);
-                // T-053：事件卡选单目标 forbid 结算（EV-0583「寝言」等），复用 forbidApply()
-                if (isset($ctx['forbidSpec']) && is_array($ctx['forbidSpec']) && sstr($ctx['forbidSpec']['who'] ?? '') === 'pickedCard') {
+                // T-053 / T-055：事件卡与能力单目标 forbid 结算，以及 EV-0760「除外对手墓地角色 + 同名角色 noBattle」
+                if (isset($ctx['forbidSpec']) && is_array($ctx['forbidSpec']) && sstr($ctx['forbidSpec']['who'] ?? '') === 'exileOppTrashSameName') {
+                    $fSpec = $ctx['forbidSpec'];
+                    $ab = (isset($ctx['ability']) && is_array($ctx['ability'])) ? $ctx['ability'] : [];
+                    $an = sstr($ab['name'] ?? '');
+                    $opp = chainSeat($seat);
+                    $exiled = null;
+                    foreach (($r['zones'][$opp]['trash'] ?? []) as $tk => $tc) {
+                        if ((int)($tc['i'] ?? 0) === $chosen) {
+                            $exiled = $tc;
+                            array_splice($r['zones'][$opp]['trash'], $tk, 1);
+                            break;
+                        }
+                    }
+                    if ($exiled !== null) {
+                        $exiled['f'] = true; $exiled['r'] = 0;
+                        $r['zones'][$opp]['exile'][] = $exiled;
+                        $exCid = sstr($exiled['c'] ?? '');
+                        $hitCnt = 0;
+                        foreach (['1', '2'] as $ts) {
+                            foreach (($r['zones'][$ts]['field'] ?? []) as $fc) {
+                                if (!is_array($fc) || empty($fc['f'])) continue;
+                                $fLay = sstr($fc['layer'] ?? '');
+                                if ($fLay === '') $fLay = cardLayer(sstr($fc['c'] ?? ''));
+                                if ($fLay !== 'char') continue;
+                                if (!roomSameName($r, sstr($fc['c'] ?? ''), $exCid)) continue;
+                                $fi = (int)($fc['i'] ?? 0);
+                                $hitCnt += forbidApply($r, $ts, [$fi], sstr($fSpec['flag'] ?? 'noBattle'), sstr($fSpec['dur'] ?? 'turn'));
+                                battleAbortIfNoBattle($r, $seat, $ts, $fi);
+                            }
+                        }
+                        addLog($r, $seat, '事件自动结算「' . $an . '」：P' . $opp . ' 墓地卡 ' . $chosen
+                            . '（' . $exCid . '）→ 除外；双方同名正面角色 ' . $hitCnt . ' 名获得「不能指定为战斗参加角色」（至回合结束）', 'activation');
+                    } else {
+                        $rawTxt = sstr($sel['raw'] ?? '');
+                        if ($rawTxt !== '') addLog($r, $seat, '需手动处理：' . $rawTxt, 'activation');
+                    }
+                } elseif (isset($ctx['forbidSpec']) && is_array($ctx['forbidSpec']) && sstr($ctx['forbidSpec']['who'] ?? '') === 'pickedCard') {
                     $fSpec = $ctx['forbidSpec'];
                     $ab = (isset($ctx['ability']) && is_array($ctx['ability'])) ? $ctx['ability'] : [];
                     $an = sstr($ab['name'] ?? '');
                     $candSeat = '';
+                    $candCid = '';
                     foreach (($sel['candidates'] ?? []) as $cd) {
-                        if (is_array($cd) && (int)($cd['i'] ?? 0) === $chosen) { $candSeat = sstr($cd['seat'] ?? ''); break; }
+                        if (is_array($cd) && (int)($cd['i'] ?? 0) === $chosen) {
+                            $candSeat = sstr($cd['seat'] ?? '');
+                            $candCid = sstr($cd['c'] ?? '');
+                            break;
+                        }
                     }
                     $flag = sstr($fSpec['flag'] ?? '');
                     $dur = sstr($fSpec['dur'] ?? '');
@@ -6907,16 +7115,22 @@ function applyOps(array &$r, string $seat, array $ops): array {
                         'noMove' => '不能被移动',
                     ][$flag] ?? $flag;
                     $durTxt = ($dur === 'turn') ? '至回合结束' : '离场前';
+                    $srcKind = (sstr($sel['source'] ?? '') === 'ability') ? '能力自动结算' : '事件自动结算';
                     if ($candSeat !== '' && $chosen > 0 && forbidApply($r, $candSeat, [$chosen], $flag, $dur) > 0) {
-                        addLog($r, $seat, '事件自动结算' . ($an !== '' ? '「' . $an . '」' : '')
+                        addLog($r, $seat, $srcKind . ($an !== '' ? '「' . $an . '」' : '')
                             . '：P' . $candSeat . ' 卡 ' . $chosen . ' 获得「' . $flagTxt . '」（' . $durTxt . '）', 'activation');
+                        // CH-5529「電撃」：整局内同一玩家的「電撃」不能再指定同名角色
+                        if (sstr($fSpec['target'] ?? '') === 'oppCharNotUsedDengeki') {
+                            $ne = roomNameEntry($r, $candCid);
+                            if ($ne !== null) gameEffectMark($r, 'dengeki|' . $seat . '|' . $ne['n']);
+                        }
+                        // CH-5529 / CH-2947·B：结算后源角色失去该特殊能力
+                        $loseAfter = sstr($fSpec['loseAfter'] ?? '');
+                        if ($loseAfter !== '' && $an !== '') {
+                            abilityLoseMark($r, $seat, (int)($ab['i'] ?? 0), $an, $loseAfter);
+                        }
                         if ($flag === 'noBattle') {
-                            $b = battleOf($r);
-                            if ($b !== null && in_array(sstr($b['ph'] ?? ''), ['defend', 'battle'], true)
-                                && sstr($b['seat'] ?? '') === $candSeat && (int)($b['a'] ?? 0) === $chosen) {
-                                $r['battle'] = null;
-                                addLog($r, $seat, '攻击角色已不能指定为战斗参加角色，攻击宣言失败，战斗中断', 'activation');
-                            }
+                            battleAbortIfNoBattle($r, $seat, $candSeat, $chosen);
                         }
                     } else {
                         $rawTxt = sstr($sel['raw'] ?? '');
@@ -7051,7 +7265,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $nTurnEnd = triggerOnTurnTiming($r, $tp, 'turn_end', ['ターン終了時', '自ターン終了時']);
                 if ($nTurnEnd > 0) triggerResolveAll($r, $tp, 'immediate');
                 // S2a：必须在 turn_end 诱发解决之后、TP 切换之前清除双方场上 dur='turn' 的 gr/fb。
-                clearTurnGrFb($r);
+                clearTurnGrFb($r, $tp);
                 $r['turn']['no'] = $no + 1;
                 $r['turn']['tp'] = ($tp === '1') ? '2' : '1';
                 $r['turn']['phase'] = 'start';
@@ -7415,6 +7629,16 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     $hit = chainAbilityEntry($r, $seat, (int)$abil['i'], (int)$abil['n'], sstr($abil['src'] ?? 'printed'), (int)($abil['srcI'] ?? 0));
                     if (($hit['ok'] ?? false) !== true) break;
                     abilityMarkBoth($r, $seat, $hit);
+                    // T-055：CH-5529「電撃」等青文字牌库代偿（破弃牌库顶 N 张）
+                    $dkN = (int)($hit['deckCost'] ?? 0);
+                    if ($dkN > 0) {
+                        for ($di = 0; $di < $dkN; $di++) {
+                            if (empty($r['zones'][$seat]['deck'])) break;
+                            $dc = array_shift($r['zones'][$seat]['deck']);
+                            trashCard($r, $seat, $dc);
+                        }
+                        addLog($r, $seat, '能力使用代偿「' . sstr($hit['name'] ?? '') . '」：牌库顶破弃 ' . $dkN . ' 张 → 墓地');
+                    }
                     chainCommitAtomicCost($r, $seat, $op, $seqNext);
                     $items[] = chainAbilityItem($seat, $seqNext, $hit);
                     $r['chain'] = ['items' => array_values($items), 'priority' => chainSeat($seat),
@@ -7430,6 +7654,12 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 }
                 $cardId = $card ? sstr($card['c'] ?? '') : '';
                 $layer  = $card ? $got[0]['layer'] : 'other';
+                $evTurnSpec = ($layer === 'other' && $cardId !== '') ? eventResolveSpec($cardId) : null;
+                if ($evTurnSpec !== null && (int)($evTurnSpec['turnLimit'] ?? 0) > 0) {
+                    $evKey = (int)($r['turn']['no'] ?? 1) . '|' . $seat . '|' . $cardId . '|0';
+                    if (!isset($r['abilityUse']) || !is_array($r['abilityUse'])) $r['abilityUse'] = [];
+                    $r['abilityUse'][$evKey] = (int)($r['abilityUse'][$evKey] ?? 0) + 1;
+                }
                 // docs/28 §3.1：**卡的实际位置 = zones[seat].decl（dq=seq）** —— 宣言阶段卡就已经离开手牌。
                 // chain.items 只是元数据索引，不另存卡本体（存两份 = 迟早对不上，还多一份要 undo 的东西）。
                 // dst 在 declare 时一次定死：结算时照着送，不在结算那一刻再算一遍。
@@ -7553,6 +7783,16 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     // 次数加算必须落在**预检通过之后**（规则 1143-1144：在主要素指定时加算）。
                     // 被拒的操作绝不能加算 —— 否则玩家点两次被拒的能力，第三次真用就成了「已超限」。
                     abilityMarkBoth($r, $seat, $hit);
+                    // T-055：对应支路与 declare 对齐，同步执行青文字牌库代偿（CH-5529 等）
+                    $dkNR = (int)($hit['deckCost'] ?? 0);
+                    if ($dkNR > 0) {
+                        for ($di = 0; $di < $dkNR; $di++) {
+                            if (empty($r['zones'][$seat]['deck'])) break;
+                            $dc = array_shift($r['zones'][$seat]['deck']);
+                            trashCard($r, $seat, $dc);
+                        }
+                        addLog($r, $seat, '能力使用代偿「' . sstr($hit['name'] ?? '') . '」：牌库顶破弃 ' . $dkNR . ' 张 → 墓地');
+                    }
                     // 使用代偿里的 [T] 与属性费用在**对应成立的这一刻**支付（规则 0603/1164/1197）。
                     // 与 declare 的能力支路同一口径；漏掉这一行，tapIds 会「预检通过、执行不扣」——
                     // 前端看到「已支付」，场上角色却仍是未行动，等于白嫖一次 [T]。
@@ -7574,6 +7814,12 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $card = $got[0]['card'];
                 $cardId = sstr($card['c'] ?? '');
                 $layer  = $got[0]['layer'];
+                $evTurnSpecR = ($layer === 'other' && $cardId !== '') ? eventResolveSpec($cardId) : null;
+                if ($evTurnSpecR !== null && (int)($evTurnSpecR['turnLimit'] ?? 0) > 0) {
+                    $evKeyR = (int)($r['turn']['no'] ?? 1) . '|' . $seat . '|' . $cardId . '|0';
+                    if (!isset($r['abilityUse']) || !is_array($r['abilityUse'])) $r['abilityUse'] = [];
+                    $r['abilityUse'][$evKeyR] = (int)($r['abilityUse'][$evKeyR] ?? 0) + 1;
+                }
                 $dst = chainDst($r, $seat, $layer, $op);
                 // 与 declare 完全相同的一条路（同一条 dq、cards[] 恒为一张）
                 $cards0 = chainPullDecl($r, $seat, $got, $seqNext);
@@ -7675,6 +7921,18 @@ function applyOps(array &$r, string $seat, array $ops): array {
                                 . ($an !== '' ? '「' . $an . '」' : '（角色 ' . (int)($ab['i'] ?? 0) . '）'), 'activation');
                         }
                         if ($at !== '') addLog($r, $ownSeat, '能力原文：' . $at, 'activation');
+                    } elseif ($fSpec !== null && sstr($fSpec['selection'] ?? '') === 'card') {
+                        // T-055：单目标能力 forbid（CH-2880/A、CH-5529、CH-2947/B）→ 挂起 kind='card' 等玩家选角色。
+                        $cSel = (($r['selection'] ?? null) === null)
+                            ? abilityForbidCardSelection($r, $ownSeat, $item, $ab, $at, $fSpec) : null;
+                        if ($cSel !== null) {
+                            $r['selection'] = $cSel;
+                            addLog($r, $ownSeat, '请为目标选择表态'
+                                . ($an !== '' ? '「' . $an . '」' : '（角色 ' . (int)($ab['i'] ?? 0) . '）'), 'activation');
+                        } else {
+                            addLog($r, $ownSeat, '能力「' . $an . '」：场上无可选合法目标，本次无标记', 'activation');
+                        }
+                        if ($at !== '') addLog($r, $ownSeat, '能力原文：' . $at, 'activation');
                     } elseif ($fSpec !== null) {
                         // 源卡 = 能力持有角色；找不到就什么都不做（不猜「大概在这格」）
                         $srcCard = null;
@@ -7728,7 +7986,43 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 } else {
                     $w = chainSendCard($r, $ownSeat, $item, $items);
                     $evSpec = (sstr($item['layer'] ?? '') === 'other') ? eventResolveSpec(sstr($item['card'] ?? '')) : null;
-                    if ($evSpec !== null && sstr($evSpec['target'] ?? '') === 'anyChar') {
+                    if ($evSpec !== null && sstr($evSpec['target'] ?? '') === 'oppTrashCharExileSameName') {
+                        // T-055：EV-0760「雨宿り」—— 挂起 kind='card' 选对手墓地角色 1 张除外，并给双方同名正面角色上 noBattle
+                        $opp = chainSeat($ownSeat);
+                        $cands = [];
+                        foreach (($r['zones'][$opp]['trash'] ?? []) as $tc) {
+                            if (!is_array($tc)) continue;
+                            $tLay = sstr($tc['layer'] ?? '');
+                            if ($tLay === '') $tLay = cardLayer(sstr($tc['c'] ?? ''));
+                            if ($tLay !== 'char') continue;
+                            $cands[] = ['seat' => $opp, 'zone' => 'trash', 'i' => (int)($tc['i'] ?? 0), 'c' => sstr($tc['c'] ?? '')];
+                        }
+                        $evRaw = function_exists('lycee_card_eff') ? lycee_card_eff(sstr($item['card'] ?? '')) : '';
+                        $evName = sstr($evSpec['name'] ?? '');
+                        if (!$cands) {
+                            addLog($r, $ownSeat, '事件「' . $evName . '」：对手墓地无角色卡，本次无效果', 'activation');
+                        } elseif (($r['selection'] ?? null) === null) {
+                            $r['selection'] = [
+                                'id' => 'sel|' . ((int)($r['rev'] ?? 0) + 1) . '|' . $bseq,
+                                'seat' => $ownSeat,
+                                'source' => 'event',
+                                'kind' => 'card',
+                                'candidates' => $cands,
+                                'count' => 1,
+                                'prompt' => '事件「' . $evName . '」：请选择对手墓地 1 名角色除外（同名角色本回合不能参加战斗）',
+                                'raw' => $evRaw,
+                                'ctx' => [
+                                    'ability' => ['name' => $evName, 'n' => 0, 'cid' => sstr($item['card'] ?? ''), 'i' => 0],
+                                    'forbidSpec' => ['flag' => sstr($evSpec['flag']), 'dur' => sstr($evSpec['dur']), 'who' => 'exileOppTrashSameName'],
+                                ],
+                                'expiresRev' => (int)($r['rev'] ?? 0) + 1,
+                            ];
+                            addLog($r, $ownSeat, '请为目标选择表态「' . $evName . '」', 'activation');
+                        } else {
+                            addLog($r, $ownSeat, '事件「' . $evName . '」：当前有待处理的选择，请手动处理', 'activation');
+                        }
+                        if ($evRaw !== '') addLog($r, $ownSeat, '事件原文：' . $evRaw, 'activation');
+                    } elseif ($evSpec !== null && sstr($evSpec['target'] ?? '') === 'anyChar') {
                         // T-053：EV-0583「寝言」—— 挂起 kind='card' 选 1 名双方正面角色（排除对方 noTargetOpp）
                         $opp = chainSeat($ownSeat);
                         $cands = [];

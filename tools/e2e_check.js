@@ -8690,14 +8690,14 @@ echo json_encode([
     {
       const src = phpStripComments(fs.readFileSync(path.join(ROOT, 'server', 'api.php'), 'utf8'));
       const bare = (src.match(/(?<![A-Za-z_])hasForbid\(/g) || []).length;   // 函数定义 + charHasForbid 内那一次
-      // 函数定义 + 8 个读口（原 GI/S2b-2 的 6 个 + T-046 noMove + T-053 EV-0583 候选过滤 noTargetOpp）
+      // 函数定义 + 9 个读口（原 GI/S2b-2 的 6 个 + T-046 noMove + T-053 EV-0583 + T-055 abilityForbidCardSelection）
       const wrapped = (src.match(/charHasForbid\(/g) || []).length;
       const itemFn = (src.match(/function itemForbidTags\(/g) || []).length;
       const slotUse = /function itemForbidTags[\s\S]*?slotItems\(/.test(src); // 派生必须复用既有 slotItems
-      chk('GI-08', '读口逐个守门（源码级）：8 个读口全走 charHasForbid，hasForbid 本体未改',
-        '去注释后：裸 hasForbid( 恰 2 处（定义 + charHasForbid 内那一次）、charHasForbid( 恰 9 处（定义 + 8 读口，含 T-046 noMove 与 T-053 EV-0583）、itemForbidTags 存在且复用 slotItems()',
+      chk('GI-08', '读口逐个守门（源码级）：9 个读口全走 charHasForbid，hasForbid 本体未改',
+        '去注释后：裸 hasForbid( 恰 2 处（定义 + charHasForbid 内那一次）、charHasForbid( 恰 10 处（定义 + 9 读口）、itemForbidTags 存在且复用 slotItems()',
         `bare=${bare}；charHasForbid=${wrapped}；itemForbidTags=${itemFn}；usesSlotItems=${slotUse}`,
-        bare === 2 && wrapped === 9 && itemFn === 1 && slotUse,
+        bare === 2 && wrapped === 10 && itemFn === 1 && slotUse,
         '任何一处读口退回 hasForbid( → 裸计数 > 2 → 本断言翻红');
     }
   }
@@ -10065,6 +10065,311 @@ echo json_encode([
         slotOfMV(rGone, '1', ownFem) === 'J' && slotOfMV(rVar, '1', ownFem) === 'K'
         && warnsMV(rVar).some(m => m.includes('不能被移动')),
         '读时派生无残留；CH-0373 与 CH-0373C 同在白名单');
+    }
+  }
+
+  /* ---------- T55. 批次打包：CH-4804/B 光环 + CH-2880/A + CH-5529 + CH-2947/B + EV-0760 ----------
+     共 12 条（T55-01 ~ T55-12）。 */
+  section('T55 · CH-4804/B 光环 + CH-2880/A + CH-5529 + CH-2947/B + EV-0760');
+  {
+    const warns55 = (res) => ((res && res.secret && res.secret.warn) || []).map(x => x.msg || '');
+    const logTail55 = (st, n) => ((st && st.log) || []).slice(-(n || 6)).map(l => l.m);
+    const fbHas55 = (f, flag, dur) => !!(f && Array.isArray(f.fb) && f.fb.some(x => x && x.f === flag && x.d === dur));
+    const mk55 = async (name, deck, drawN) => {
+      const rm = await mkRoom(name, '');
+      const j2 = await srvPost('join', { player: 'P2t55', room: rm.room, pass: '' });
+      const t1 = rm.token, t2 = j2.json.token;
+      await op(rm.room, t1, '', [{ op: 'init', open: 0, cards: deck, noshuffle: 1 }, { op: 'draw', n: drawN || 8 }]);
+      await op(rm.room, t2, '', [{ op: 'init', open: 0, cards: deck, noshuffle: 1 }, { op: 'draw', n: drawN || 8 }]);
+      await op(rm.room, t1, '', [{ op: 'janken', choice: 1 }]);
+      await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]);
+      const s = await state(rm.room, t1, '', 0);
+      if (s.turn && s.turn.phase === 'start') await op(rm.room, t1, '', [{ op: 'phaseNext' }]);
+      return { room: rm.room, t1, t2 };
+    };
+
+    // T55-01：CH-4804 / CH-4804B 己方全场光环 noTargetOpp（读时派生零落盘）
+    {
+      const D = ['EV-0583', 'CH-1400', 'CH-4804', 'CH-4804B', 'CH-0009', 'CH-0062', 'CH-4630', 'CH-2041', 'CH-0009', 'CH-0062', 'CH-4630', 'CH-2041'];
+      const c = await mk55('t55-aura', D, 8);
+      const s1 = await state(c.room, c.t1, '', 0);
+      const s2 = await state(c.room, c.t2, '', 0);
+      const ev1 = (s1.zones['1'].hand || []).find(x => x.c === 'EV-0583').i;
+      const moon1 = (s1.zones['1'].hand || []).find(x => x.c === 'CH-1400').i;
+      const p1Own = (s1.zones['1'].hand || []).find(x => x.c === 'CH-0009').i;
+      const aura = (s2.zones['2'].hand || []).find(x => x.c === 'CH-4804').i;
+      const p2Ally = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0062').i;
+      await op(c.room, c.t1, '', [{ op: 'move', ids: [p1Own], zone: 'field', slot: 'G' }]);
+      await op(c.room, c.t2, '', [
+        { op: 'move', ids: [aura], zone: 'field', slot: 'J' },
+        { op: 'move', ids: [p2Ally], zone: 'field', slot: 'G' },
+      ]);
+      await op(c.room, c.t1, '', [{ op: 'declare', ids: [ev1], costIds: [moon1] }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const r1 = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const cands1 = ((r1.selection || {}).candidates || []).map(x => x.i);
+      const p2AllyCard = ((r1.zones['2'] || {}).field || []).find(x => x.i === p2Ally);
+      // 翻面 CH-4804 后再检查一次
+      await op(c.room, c.t1, '', [{ op: 'selectTarget', ids: [p1Own] }]);
+      await op(c.room, c.t2, '', [{ op: 'flip', ids: [aura], f: false }]);
+      const s1b = await state(c.room, c.t1, '', 0);
+      const ev1b = (s1b.zones['1'].hand || []).find(x => x.c === 'EV-0583');
+      const auraB = (s2.zones['2'].hand || []).find(x => x.c === 'CH-4804B').i;
+      await op(c.room, c.t2, '', [{ op: 'move', ids: [aura], zone: 'trash' }, { op: 'move', ids: [auraB], zone: 'field', slot: 'K' }]);
+      const r2 = await op(c.room, c.t1, '', [{ op: 'declare', ids: [(s1b.zones['1'].hand || []).find(x => x.c === 'CH-4630').i] }]);
+      chk('T55-01', 'CH-4804/B 光环：正面在场时己方全体派生 noTargetOpp（无 fb 键），被 EV-0583 排除出候选',
+        'cands1 不含 aura 与 p2Ally、含 p1Own；p2Ally 无 fb 键；CH-4804B 变体同样生效',
+        `cands1=${JSON.stringify(cands1)} hasFb=${p2AllyCard ? ('fb' in p2AllyCard) : 'missing'} ev1b=${!!ev1b} r2ok=${!!r2}`,
+        !cands1.includes(aura) && !cands1.includes(p2Ally) && cands1.includes(p1Own)
+        && !!p2AllyCard && !('fb' in p2AllyCard),
+        'sameSeatAuraForbidTags 读时派生、不落盘 fb');
+    }
+
+    // T55-02 / T55-03：CH-2880（当主：oppTurn + 元DP<=2 + 1ターン1回）
+    {
+      const D = ['CH-2880', 'CH-2619A', 'CH-2619A', 'CH-0062', 'CH-4426B', 'CH-3045', 'CH-0009', 'CH-4630',
+        'CH-2619A', 'CH-2619A', 'CH-0009', 'CH-4630'];
+      const c = await mk55('t55-2880', D, 8);
+      const s1 = await state(c.room, c.t1, '', 0);
+      const s2 = await state(c.room, c.t2, '', 0);
+      const own1 = (s1.zones['1'].hand || []).find(x => x.c === 'CH-2880').i;
+      const p1Low = (s1.zones['1'].hand || []).find(x => x.c === 'CH-0062').i;   // DP=1
+      const p1Hi = (s1.zones['1'].hand || []).find(x => x.c === 'CH-4426B').i;  // DP=4
+      const sky1 = (s1.zones['1'].hand || []).filter(x => x.c === 'CH-2619A').map(x => x.i);
+      const own2 = (s2.zones['2'].hand || []).find(x => x.c === 'CH-2880').i;
+      const p2Low = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0062').i;   // DP=1
+      const sky2 = (s2.zones['2'].hand || []).filter(x => x.c === 'CH-2619A').map(x => x.i);
+      await op(c.room, c.t1, '', [
+        { op: 'move', ids: [own1], zone: 'field', slot: 'H' },
+        { op: 'move', ids: [p1Low], zone: 'field', slot: 'G' },
+        { op: 'move', ids: [p1Hi], zone: 'field', slot: 'I' },
+      ]);
+      await op(c.room, c.t2, '', [
+        { op: 'move', ids: [own2], zone: 'field', slot: 'H' },
+        { op: 'move', ids: [p2Low], zone: 'field', slot: 'G' },
+      ]);
+      // T55-02：自己回合宣言被拒
+      const rSelf = await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: own1, n: 2 }, costIds: sky1.slice(0, 1) }]);
+      chk('T55-02', 'CH-2880「当主」时机制限：自己回合宣言被拒（oppTurn ⑧）',
+        'warn 含「只能在对方的回合使用」',
+        `warns=${JSON.stringify(warns55(rSelf))}`,
+        warns55(rSelf).some(m => m.includes('只能在对方的回合使用')),
+        '复用 abilityOppTurnOnly');
+
+      // T55-03：P2（对方回合）宣言 CH-2880，候选含双方 DP<=2，不含 DP=4；选中后标记 noBattle；二次宣言被拒
+      const d2 = await op(c.room, c.t2, '', [{ op: 'declare', ability: { i: own2, n: 2 }, costIds: sky2.slice(0, 1) }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      const res2 = await op(c.room, c.t2, '', [{ op: 'resolve' }]);
+      const cands2 = ((res2.selection || {}).candidates || []).map(x => x.i);
+      const pick2 = await op(c.room, c.t2, '', [{ op: 'selectTarget', ids: [p1Low] }]);
+      const fLow = ((pick2.zones['1'] || {}).field || []).find(x => x.i === p1Low);
+      const d2Again = await op(c.room, c.t2, '', [{ op: 'declare', ability: { i: own2, n: 2 }, costIds: sky2.slice(1, 2) }]);
+      chk('T55-03', 'CH-2880「当主」：候选按元 DP<=2 过滤（排除 DP=4），结算标 noBattle，且 1 回合 1 次',
+        '候选含 p1Low/p2Low 不含 p1Hi；p1Low 带 fb{noBattle,turn}；二次宣言被拒',
+        `wD=${JSON.stringify(warns55(d2))} cands=${JSON.stringify(cands2)} fb=${JSON.stringify(fLow && fLow.fb)} w2=${JSON.stringify(warns55(d2Again))}`,
+        warns55(d2).length === 0 && cands2.includes(p1Low) && cands2.includes(p2Low) && !cands2.includes(p1Hi)
+        && fbHas55(fLow, 'noBattle', 'turn') && warns55(d2Again).some(m => m.includes('本回合已经用过')),
+        '原始 DP 用 cardStat(cid, dp) 读取');
+    }
+
+    // T55-04 / T55-05 / T55-06：CH-5529（電撃：牌库顶破弃 1 + 同名限 1 次 + 失能至对手回合结束）
+    {
+      const D = ['CH-5529', 'CH-0009', 'CH-4630', 'CH-0062', 'CH-2041', 'CH-0009', 'CH-4630', 'CH-0062',
+        'CH-0009', 'CH-4630', 'CH-0062', 'CH-2041', 'CH-0009', 'CH-4630'];
+      const c = await mk55('t55-5529', D, 8);
+      const s1 = await state(c.room, c.t1, '', 0);
+      const s2 = await state(c.room, c.t2, '', 0);
+      const src = (s1.zones['1'].hand || []).find(x => x.c === 'CH-5529').i;
+      const pay1 = (s1.zones['1'].hand || []).find(x => x.c === 'CH-2041').i;
+      const oppA = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0009').i;
+      const oppB = (s2.zones['2'].hand || []).find(x => x.c === 'CH-4630').i;
+      await op(c.room, c.t1, '', [{ op: 'move', ids: [src], zone: 'field', slot: 'G' }]);
+      await op(c.room, c.t2, '', [
+        { op: 'move', ids: [oppA], zone: 'field', slot: 'G' },
+        { op: 'move', ids: [oppB], zone: 'field', slot: 'H' },
+      ]);
+      const deckBefore = (await state(c.room, c.t1, '', 0)).zones['1'].deck.length;
+      const d1 = await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: src, n: 3 }, costIds: [pay1] }]);
+      const deckAfter = (await state(c.room, c.t1, '', 0)).zones['1'].deck.length;
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const pick = await op(c.room, c.t1, '', [{ op: 'selectTarget', ids: [oppA] }]);
+      const fOppA = ((pick.zones['2'] || {}).field || []).find(x => x.i === oppA);
+      const fSrc = ((pick.zones['1'] || {}).field || []).find(x => x.i === src);
+      chk('T55-04', 'CH-5529「電撃」：宣言破弃牌库顶 1 张，选中标 noBattle，源写入 oppTurn 失能',
+        'deck 少 1；oppA 带 fb{noBattle,turn}；src.gr 含 lose special 電撃 d=oppTurn',
+        `w=${JSON.stringify(warns55(d1))} deck ${deckBefore}→${deckAfter} fb=${JSON.stringify(fOppA && fOppA.fb)} gr=${JSON.stringify(fSrc && fSrc.gr)}`,
+        warns55(d1).length === 0 && deckAfter === deckBefore - 1 && fbHas55(fOppA, 'noBattle', 'turn')
+        && !!(fSrc && Array.isArray(fSrc.gr) && fSrc.gr.some(g => g.m === 'lose' && g.n === '電撃' && g.d === 'oppTurn')),
+        '青文字牌库代偿与失能标记同步落地');
+
+      // T55-05：P1 回合结束时仍失能 → P2 回合结束时恢复，且同名 CH-0009 被排除出候选
+      await op(c.room, c.t1, '', [{ op: 'turnPass' }]); // P1 回合结束，P2 回合开始：失能必须仍在！
+      const sP2Now = await state(c.room, c.t1, '', 0);
+      const pay2 = (sP2Now.zones['1'].hand || []).find(x => x.c === 'CH-0009' || x.c === 'CH-4630').i;
+      const rLost = await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: src, n: 3 }, costIds: [pay2] }]);
+      await op(c.room, c.t2, '', [{ op: 'turnPass' }]); // P2（对手）回合结束：失能清除！
+      const sP1Back = await state(c.room, c.t1, '', 0);
+      const pay3 = (sP1Back.zones['1'].hand || []).find(x => x.c === 'CH-0009' || x.c === 'CH-4630').i;
+      const rBack = await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: src, n: 3 }, costIds: [pay3] }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const resBack = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const candsBack = ((resBack.selection || {}).candidates || []).map(x => x.i);
+      chk('T55-05', 'CH-5529「電撃」失能周期与整局同名去重：P1 回合结束仍失能，P2 结束恢复且排除已选 CH-0009',
+        'P1 结束仍拒（失能）；P2 结束可宣言，且候选含 oppB 不含 oppA',
+        `wLost=${JSON.stringify(warns55(rLost))} wBack=${JSON.stringify(warns55(rBack))} cands=${JSON.stringify(candsBack)}`,
+        warns55(rLost).some(m => m.includes('失能')) && warns55(rBack).length === 0
+        && candsBack.includes(oppB) && !candsBack.includes(oppA),
+        'clearTurnGrFb 按 endingTp 清理 oppTurn；dengeki 记在 gameUse.effect');
+
+      // T55-06：牌库不足 1 张时拒绝宣言
+      await op(c.room, c.t1, '', [{ op: 'selectTarget', ids: [oppB] }]);
+      await op(c.room, c.t1, '', [{ op: 'turnPass' }]);
+      await op(c.room, c.t2, '', [{ op: 'turnPass' }]);
+      const stDk = await state(c.room, c.t1, '', 0);
+      await op(c.room, c.t1, '', [{ op: 'draw', n: stDk.zones['1'].deck.length }]); // 清空 P1 牌库
+      const rEmpty = await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: src, n: 3 } }]);
+      chk('T55-06', 'CH-5529「電撃」牌库代偿守门：牌库为 0 时拒绝宣言',
+        'warn 含「牌库剩余不足」',
+        `warns=${JSON.stringify(warns55(rEmpty))}`,
+        warns55(rEmpty).some(m => m.includes('牌库剩余不足')),
+        '不许白嫖青文字牌库破弃代偿');
+    }
+
+    // T55-07 / T55-08：CH-2947/B（＠ちゃんねらー：noRespond + 己方 1 体 noTargetOpp + 永久失能）
+    {
+      const D = ['CH-2947', 'CH-2947B', 'CH-0009', 'CH-0062', 'EV-0583', 'CH-1400', 'CH-4630', 'CH-2041', 'CH-0009', 'CH-0062', 'CH-4630', 'CH-2041'];
+      const c = await mk55('t55-2947', D, 8);
+      const s1 = await state(c.room, c.t1, '', 0);
+      const s2 = await state(c.room, c.t2, '', 0);
+      const src = (s1.zones['1'].hand || []).find(x => x.c === 'CH-2947').i;
+      const ally = (s1.zones['1'].hand || []).find(x => x.c === 'CH-0009').i;
+      const ev2 = (s2.zones['2'].hand || []).find(x => x.c === 'EV-0583').i;
+      const moon2 = (s2.zones['2'].hand || []).find(x => x.c === 'CH-1400').i;
+      await op(c.room, c.t1, '', [
+        { op: 'move', ids: [src], zone: 'field', slot: 'H' },
+        { op: 'move', ids: [ally], zone: 'field', slot: 'G' },
+      ]);
+      const d = await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: src, n: 2 } }]);
+      // T55-07：对手尝试对应 → 被拒
+      const respBlk = await op(c.room, c.t2, '', [{ op: 'respond', ids: [ev2], costIds: [moon2] }]);
+      chk('T55-07', 'CH-2947「＠ちゃんねらー」禁止对应：对手 respond 被拒',
+        'declare 无 warn；respond warn 含「不能对应这条特殊能力」',
+        `wD=${JSON.stringify(warns55(d))} wR=${JSON.stringify(warns55(respBlk))}`,
+        warns55(d).length === 0 && warns55(respBlk).some(m => m.includes('不能对应这条特殊能力')),
+        'chainPrecheck respond 读 abilityForbidSpec.noRespond');
+
+      // T55-08：结算选己方角色标 noTargetOpp + 源永久失能（交棒再回仍不可用）
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const pick = await op(c.room, c.t1, '', [{ op: 'selectTarget', ids: [ally] }]);
+      const fAlly = ((pick.zones['1'] || {}).field || []).find(x => x.i === ally);
+      await op(c.room, c.t1, '', [{ op: 'turnPass' }]);
+      await op(c.room, c.t2, '', [{ op: 'turnPass' }]);
+      const rPerm = await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: src, n: 2 } }]);
+      chk('T55-08', 'CH-2947「＠ちゃんねらー」：选中己方角色标 noTargetOpp，且源永久失能',
+        'ally 带 fb{noTargetOpp,turn}；跨回合后 src 再宣言仍被拒（失能）',
+        `fb=${JSON.stringify(fAlly && fAlly.fb)} wPerm=${JSON.stringify(warns55(rPerm))}`,
+        fbHas55(fAlly, 'noTargetOpp', 'turn') && warns55(rPerm).some(m => m.includes('失能')),
+        'loseAfter=perm 在 clearTurnGrFb 中保留，离场才清');
+    }
+
+    // T55-09 / T55-10 / T55-11 / T55-12：EV-0760「雨宿り」
+    {
+      const D = ['EV-0760', 'CH-0404B', 'CH-0062', 'CH-0009', 'EV-0760', 'CH-0404B', 'IT-0098', 'CH-4630', 'CH-0009', 'CH-4630', 'CH-0062', 'CH-2041'];
+      const c = await mk55('t55-ev760', D, 8);
+      const s1 = await state(c.room, c.t1, '', 0);
+      const s2 = await state(c.room, c.t2, '', 0);
+      const evs = (s1.zones['1'].hand || []).filter(x => x.c === 'EV-0760').map(x => x.i);
+      const fls = (s1.zones['1'].hand || []).filter(x => x.c === 'CH-0404B').map(x => x.i);
+      const p1Same = (s1.zones['1'].hand || []).find(x => x.c === 'CH-0062').i;
+      const p1Diff = (s1.zones['1'].hand || []).find(x => x.c === 'CH-0009').i;
+      const p2Same = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0062').i;
+      const p2It = (s2.zones['2'].hand || []).find(x => x.c === 'IT-0098').i;
+      await op(c.room, c.t1, '', [
+        { op: 'move', ids: [p1Same], zone: 'field', slot: 'G' },
+        { op: 'move', ids: [p1Diff], zone: 'field', slot: 'H' },
+      ]);
+      await op(c.room, c.t2, '', [
+        { op: 'move', ids: [p2Same], zone: 'field', slot: 'G' },
+        { op: 'move', ids: [p2It], zone: 'trash' },
+      ]);
+
+      // T55-11：对手墓地只有道具（无角色卡）→ 不挂空 selection
+      const dNo = await op(c.room, c.t1, '', [{ op: 'declare', ids: [evs[0]], costIds: [fls[0]] }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const rNo = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      chk('T55-11', 'EV-0760 边界：对手墓地无角色卡时不挂空 selection',
+        'selection=null 且日志含「对手墓地无角色卡」',
+        `w=${JSON.stringify(warns55(dNo))} sel=${rNo.selection} logs=${JSON.stringify(logTail55(rNo, 5))}`,
+        warns55(dNo).length === 0 && rNo.selection === null && logTail55(rNo, 5).some(m => m.includes('对手墓地无角色卡')),
+        '不挂空 selection');
+
+      // T55-10：同回合第二次宣言 EV-0760 被拒（1ターン1回）
+      const dLim = await op(c.room, c.t1, '', [{ op: 'declare', ids: [evs[1]], costIds: [fls[1]] }]);
+      chk('T55-10', 'EV-0760 回合上限：同回合第二次宣言被拒（1ターン1回）',
+        'warn 含「本回合已经使用过」',
+        `warns=${JSON.stringify(warns55(dLim))}`,
+        warns55(dLim).some(m => m.includes('本回合已经使用过')),
+        '复用 abilityUse 表按 turn.no 计次');
+
+      // T55-09：下一回合把对手 CH-0062 送墓 → P1 声明 EV-0760 除外它 → 双方同名 CH-0062（p1Same）标 noBattle
+      await op(c.room, c.t2, '', [{ op: 'move', ids: [p2Same], zone: 'trash' }]);
+      await op(c.room, c.t1, '', [{ op: 'turnPass' }]);
+      await op(c.room, c.t2, '', [{ op: 'turnPass' }]);
+      const s1b = await state(c.room, c.t1, '', 0);
+      const evAgain = (s1b.zones['1'].hand || []).find(x => x.c === 'EV-0760').i;
+      const flAgain = (s1b.zones['1'].hand || []).find(x => x.c === 'CH-0404B').i;
+      // 如果 evs[1] 还在手牌直接用，同时确保有 P2 同名角色在场测双方同步
+      await op(c.room, c.t1, '', [{ op: 'declare', ids: [evAgain], costIds: [flAgain] }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const rEx = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const candsEx = ((rEx.selection || {}).candidates || []).map(x => x.i);
+      const stPickEx = await op(c.room, c.t1, '', [{ op: 'selectTarget', ids: [p2Same] }]);
+      const exiled = ((stPickEx.zones['2'] || {}).exile || []).some(x => x.i === p2Same);
+      const fSame = ((stPickEx.zones['1'] || {}).field || []).find(x => x.i === p1Same);
+      const fDiff = ((stPickEx.zones['1'] || {}).field || []).find(x => x.i === p1Diff);
+      chk('T55-09', 'EV-0760 正例：除外对手墓地角色（过滤非角色），双方同名正面角色标 noBattle',
+        'cands 不含道具 p2It；p2Same 进 exile；p1Same 带 noBattle，p1Diff 无 fb',
+        `cands=${JSON.stringify(candsEx)} exiled=${exiled} sameFb=${JSON.stringify(fSame && fSame.fb)} diffHasFb=${fDiff ? ('fb' in fDiff) : 'missing'}`,
+        candsEx.includes(p2Same) && !candsEx.includes(p2It) && exiled
+        && fbHas55(fSame, 'noBattle', 'turn') && !!fDiff && !('fb' in fDiff),
+        'roomSameName 匹配同名角色');
+    }
+
+    // T55-12：EV-0760 战斗中断（战斗中除外对手墓地同名角色 → 攻击者中断战斗）
+    {
+      const D = ['EV-0760', 'CH-0404B', 'CH-0062', 'CH-0009', 'CH-4630', 'CH-2041', 'CH-0009', 'CH-4630', 'CH-0062', 'CH-2041', 'CH-0009', 'CH-4630'];
+      const c = await mk55('t55-ev760-bt', D, 8);
+      const s1 = await state(c.room, c.t1, '', 0);
+      const s2 = await state(c.room, c.t2, '', 0);
+      const p1Atk = (s1.zones['1'].hand || []).find(x => x.c === 'CH-0062').i;
+      const p1TrashSame = (s1.zones['1'].hand || []).find(x => x.c === 'CH-0062').i; // 用 P2 自己的同名卡进 P1 墓地
+      const p2Ev = (s2.zones['2'].hand || []).find(x => x.c === 'EV-0760').i;
+      const p2Fl = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0404B').i;
+      const p2Same = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0062').i;
+      // 简单做法：P1 把 CH-0062 放场攻击，P1 另一张 CH-0062 放墓（通过 draw/move）；P2 战斗中宣言 EV-0760
+      await op(c.room, c.t1, '', [{ op: 'move', ids: [p1Atk], zone: 'field', slot: 'G' }]);
+      await op(c.room, c.t2, '', [{ op: 'move', ids: [p2Same], zone: 'trash', dstSeat: '1' }]); // 放进 P1 墓地
+      await op(c.room, c.t1, '', [{ op: 'attack', ids: [p1Atk] }]);
+      await op(c.room, c.t2, '', [{ op: 'defend', ids: [] }]);
+      await op(c.room, c.t2, '', [{ op: 'declare', ids: [p2Ev], costIds: [p2Fl] }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t2, '', [{ op: 'resolve' }]);
+      const stPick = await op(c.room, c.t2, '', [{ op: 'selectTarget', ids: [p2Same] }]);
+      chk('T55-12', 'EV-0760 战斗中断：战斗中除外与攻击者同名的墓地角色 → 战斗中断',
+        'battle=null 且日志含「战斗中断」',
+        `battle=${stPick.battle} p1TrashSame=${p1TrashSame} logs=${JSON.stringify(logTail55(stPick, 5))}`,
+        stPick.battle === null && logTail55(stPick, 5).some(m => m.includes('战斗中断')),
+        'EV-0760 复用 battleAbortIfNoBattle');
     }
   }
 

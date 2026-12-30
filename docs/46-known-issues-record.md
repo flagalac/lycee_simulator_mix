@@ -503,6 +503,13 @@ v4.0 起默认开启自动结算（`AGENTS.md §0`），但前端仍保留大量
   **T-053 + T-054 已落地（2026-12-31）**：
   - T-053（S2b-6d，`EV-0583`「寝言」）：新增 `eventResolveSpec()`，首个事件卡自动结算——`chainSendCard()` 例外句重定向至 `exile`（不进墓），`resolve` 挂起 `kind='card'` 选双方正面角色（排除对方 `noTargetOpp`），`selectTarget` 复用 `forbidApply()` 写入 `noBattle`（战斗中选攻击者即中断）；`e2e EV-01~05`。
   - T-054（`noMove` 派生白名单）：新增 `sameColForbidTags()` 并接入 `charHasForbid()`（不落盘 `fb`；因 T-053 EV-0583 新增第 8 读口，`GI-08` 同步更新为 8 读口 / 9 处），覆盖 `CH-5652`（同列对方 `noMove`，⚠️ 原文限能力移动，当前接在 `auto` 模式 `field→field`）与 `CH-0373`/`CH-0373C`（同列双方正面女性 `noMove`，`both` 不猜；第 1/2 句暂不执行）；`e2e MV-01~06`。
+  **T-055 四批打包已落地（2026-12-31，Master 选「以上都做」）**：
+  - `CH-4804/4804B`「パラス・アテナ」第 1 句：`sameSeatAuraForbidTags()` 读时派生己方全场正面角色 `noTargetOpp`（第 2 句暂不执行）。
+  - `CH-2880/2880A`「当主」：`timing='oppTurn'` + `anyCharMaxDp2`（原始 `cardStat(dp)<=2`）单目标 `noBattle` + 1 回合 1 次。
+  - `CH-5529`「電撃」：青文字 `deckCost=1`（预检+执行破弃牌库顶 1 张，declare/respond 双端对齐）+ `gameUse.effect` 同名整局去重 + `oppTurn` 失能（`clearTurnGrFb($r, $tp)`）。
+  - `CH-2947/2947B`「＠ちゃんねらー」：`noRespond=true`（`chainPrecheck respond` 禁止对应）+ 己方单目标 `noTargetOpp` + 永久失能（`loseAfter='perm'`）。
+  - `EV-0760`「雨宿り」：`turnLimit=1` + 选对手墓地角色除外 + `roomSameName()` 双方同名正面角色 `noBattle` + 战斗中断。
+  - 源码守门 `GI-08` 同步为 **9 读口 / 10 处**；`e2e` 新增 `T55-01~T55-12`（443→**455**）。
   **下一步**：按需评估剩余待办或 EV/触发类白名单扩展。
 
 **已同步项**：`AGENTS.md §3`（js 25 · e2e 357 · ui_flow 176 · op 53）· `docs/03` op 全集 50→53 ·
