@@ -8690,14 +8690,14 @@ echo json_encode([
     {
       const src = phpStripComments(fs.readFileSync(path.join(ROOT, 'server', 'api.php'), 'utf8'));
       const bare = (src.match(/(?<![A-Za-z_])hasForbid\(/g) || []).length;   // 函数定义 + charHasForbid 内那一次
-      // 函数定义 + 7 个读口（原 GI/S2b-2 的 6 个 + T-046/Q4=A case 'move' 的 noMove 第 7 个读口）
+      // 函数定义 + 8 个读口（原 GI/S2b-2 的 6 个 + T-046 noMove + T-053 EV-0583 候选过滤 noTargetOpp）
       const wrapped = (src.match(/charHasForbid\(/g) || []).length;
       const itemFn = (src.match(/function itemForbidTags\(/g) || []).length;
       const slotUse = /function itemForbidTags[\s\S]*?slotItems\(/.test(src); // 派生必须复用既有 slotItems
-      chk('GI-08', '读口逐个守门（源码级）：7 个读口全走 charHasForbid，hasForbid 本体未改',
-        '去注释后：裸 hasForbid( 恰 2 处（定义 + charHasForbid 内那一次）、charHasForbid( 恰 8 处（定义 + 7 读口，含 T-046 noMove）、itemForbidTags 存在且复用 slotItems()',
+      chk('GI-08', '读口逐个守门（源码级）：8 个读口全走 charHasForbid，hasForbid 本体未改',
+        '去注释后：裸 hasForbid( 恰 2 处（定义 + charHasForbid 内那一次）、charHasForbid( 恰 9 处（定义 + 8 读口，含 T-046 noMove 与 T-053 EV-0583）、itemForbidTags 存在且复用 slotItems()',
         `bare=${bare}；charHasForbid=${wrapped}；itemForbidTags=${itemFn}；usesSlotItems=${slotUse}`,
-        bare === 2 && wrapped === 8 && itemFn === 1 && slotUse,
+        bare === 2 && wrapped === 9 && itemFn === 1 && slotUse,
         '任何一处读口退回 hasForbid( → 裸计数 > 2 → 本断言翻红');
     }
   }
@@ -9814,6 +9814,257 @@ echo json_encode([
       } else {
         chk('GR-06', 'G2 离场即失效：测试卡准备失败', 'DECK_GR 含 CH-4630', '缺失', false);
       }
+    }
+  }
+
+  /* ---------- EV. T-053 首个 EV 事件自动结算（EV-0583「寝言」：单目标 noBattle + 使用后除外） ----------
+     共 5 条：EV-01 结算进 exile 非 trash + 挂 selection · EV-02 选目标写 noBattle 拦攻击 ·
+              EV-03 排除对方 noTargetOpp 角色 · EV-04 无正面角色仍进 exile 不挂空 selection ·
+              EV-05 战斗中选攻击者中断战斗 & turnPass 清理。 */
+  section('EV · T-053 EV-0583「寝言」：使用后除外 + 选单目标 noBattle');
+  {
+    const DECK_EV = ['EV-0583', 'CH-1400', 'CH-0009', 'CH-3045', 'CH-0062', 'CH-4630',
+      'EV-0583', 'CH-1400', 'CH-0009', 'CH-4630', 'CH-0062', 'CH-1400', 'CH-0009', 'CH-4630'];
+    const mkEV = async (name) => {
+      const rm = await mkRoom(name, '');
+      const j2 = await srvPost('join', { player: 'P2ev', room: rm.room, pass: '' });
+      const t1 = rm.token, t2 = j2.json.token;
+      await op(rm.room, t1, '', [{ op: 'init', open: 0, cards: DECK_EV, noshuffle: 1 }, { op: 'draw', n: 8 }]);
+      await op(rm.room, t2, '', [{ op: 'init', open: 0, cards: DECK_EV, noshuffle: 1 }, { op: 'draw', n: 8 }]);
+      await op(rm.room, t1, '', [{ op: 'janken', choice: 1 }]);
+      await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]);
+      const s = await state(rm.room, t1, '', 0);
+      if (s.turn && s.turn.phase === 'start') await op(rm.room, t1, '', [{ op: 'phaseNext' }]);
+      return { room: rm.room, t1, t2 };
+    };
+    const warnsEV = (res) => ((res && res.secret && res.secret.warn) || []).map(x => x.msg || '');
+    const logTailEV = (st, n) => ((st && st.log) || []).slice(-(n || 6)).map(l => l.m);
+
+    // EV-01 / EV-02 / EV-03
+    {
+      const c = await mkEV('ev-01');
+      const st0 = await state(c.room, c.t1, '', 0);
+      const evId = (st0.zones['1'].hand || []).find(x => x.c === 'EV-0583').i;
+      const moonId = (st0.zones['1'].hand || []).find(x => x.c === 'CH-1400').i;
+      const p1Own = (st0.zones['1'].hand || []).find(x => x.c === 'CH-0009').i;
+      const stP20 = await state(c.room, c.t2, '', 0);
+      const p2Norm = (stP20.zones['2'].hand || []).find(x => x.c === 'CH-0062').i;
+      const p2Prot = (stP20.zones['2'].hand || []).find(x => x.c === 'CH-3045').i; // 静态 noTargetOpp
+      const p2FD = (stP20.zones['2'].hand || []).find(x => x.c === 'CH-4630').i;
+      await op(c.room, c.t1, '', [{ op: 'move', ids: [p1Own], zone: 'field', slot: 'G' }]);
+      await op(c.room, c.t2, '', [
+        { op: 'move', ids: [p2Norm], zone: 'field', slot: 'G' },
+        { op: 'move', ids: [p2Prot], zone: 'field', slot: 'H' },
+        { op: 'move', ids: [p2FD], zone: 'field', slot: 'I' },
+        { op: 'flip', ids: [p2FD], f: false },
+      ]);
+      const d = await op(c.room, c.t1, '', [{ op: 'declare', ids: [evId], costIds: [moonId] }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const stRes = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const inExile = ((stRes.zones['1'] || {}).exile || []).some(x => x.i === evId);
+      const inTrash = ((stRes.zones['1'] || {}).trash || []).some(x => x.i === evId);
+      const cands = ((stRes.selection || {}).candidates || []).map(x => x.i);
+      chk('EV-01', 'EV-0583 正例：结算后进 exile 非 trash，且挂起 kind=card 选单目标',
+        'exile 含 evId、trash 不含 evId；selection.kind=card 且候选含自己正面与对手正面角色',
+        `wDecl=${JSON.stringify(warnsEV(d))} inExile=${inExile} inTrash=${inTrash} sel=${stRes.selection && stRes.selection.kind} cands=${JSON.stringify(cands)}`,
+        warnsEV(d).length === 0 && inExile && !inTrash && !!stRes.selection && stRes.selection.kind === 'card'
+        && cands.includes(p1Own) && cands.includes(p2Norm),
+        '使用后除外例外句不得进墓地');
+
+      chk('EV-03', 'EV-0583 边界：排除对方 noTargetOpp（CH-3045）与盖伏角色',
+        '候选不含 p2Prot 与 p2FD',
+        `hasProt=${cands.includes(p2Prot)} hasFD=${cands.includes(p2FD)}`,
+        !cands.includes(p2Prot) && !cands.includes(p2FD),
+        '对方禁止成为目标的角色及盖伏角色不得入候选');
+
+      const stPick = await op(c.room, c.t1, '', [{ op: 'selectTarget', ids: [p1Own] }]);
+      const fOwn = ((stPick.zones['1'] || {}).field || []).find(x => x.i === p1Own);
+      const atkBlk = await op(c.room, c.t1, '', [{ op: 'attack', ids: [p1Own] }]);
+      chk('EV-02', 'EV-0583 选目标结算：选中角色获 fb{noBattle,turn} 且 attack 被拒',
+        'selection=null、fOwn.fb 含 {noBattle,turn}、attack 被拒且无 battle',
+        `sel=${stPick.selection} fb=${JSON.stringify(fOwn && fOwn.fb)} atkW=${JSON.stringify(warnsEV(atkBlk))}`,
+        stPick.selection === null && !!fOwn && Array.isArray(fOwn.fb) && fOwn.fb.some(x => x.f === 'noBattle' && x.d === 'turn')
+        && warnsEV(atkBlk).length > 0 && !atkBlk.battle,
+        'EV-0583 复用 forbidApply() 与既有 noBattle 读口');
+    }
+
+    // EV-04：双方场上无正面角色 → 仍进 exile、不挂空 selection
+    {
+      const c = await mkEV('ev-04');
+      const st0 = await state(c.room, c.t1, '', 0);
+      const evId = (st0.zones['1'].hand || []).find(x => x.c === 'EV-0583').i;
+      const moonId = (st0.zones['1'].hand || []).find(x => x.c === 'CH-1400').i;
+      await op(c.room, c.t1, '', [{ op: 'declare', ids: [evId], costIds: [moonId] }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const stRes = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const inExile = ((stRes.zones['1'] || {}).exile || []).some(x => x.i === evId);
+      const logs = logTailEV(stRes, 5);
+      chk('EV-04', 'EV-0583 边界：双方场上无正面角色时仍进 exile、不挂空 selection',
+        'inExile=true、selection=null、日志含「无可选正面角色」',
+        `inExile=${inExile} sel=${stRes.selection} logs=${JSON.stringify(logs)}`,
+        inExile && stRes.selection === null && logs.some(m => m.includes('无可选正面角色')),
+        '空候选不得挂起死锁 selection');
+    }
+
+    // EV-05：战斗中宣言 EV-0583 选攻击者 → 中断战斗；turnPass 清理 noBattle
+    {
+      const c = await mkEV('ev-05');
+      const st10 = await state(c.room, c.t1, '', 0);
+      const p1Atk = (st10.zones['1'].hand || []).find(x => x.c === 'CH-0009').i;
+      const st20 = await state(c.room, c.t2, '', 0);
+      const ev2 = (st20.zones['2'].hand || []).find(x => x.c === 'EV-0583').i;
+      const moon2 = (st20.zones['2'].hand || []).find(x => x.c === 'CH-1400').i;
+      await op(c.room, c.t1, '', [{ op: 'move', ids: [p1Atk], zone: 'field', slot: 'G' }]);
+      await op(c.room, c.t1, '', [{ op: 'attack', ids: [p1Atk] }]);
+      await op(c.room, c.t2, '', [{ op: 'defend', ids: [] }]);
+      await op(c.room, c.t2, '', [{ op: 'declare', ids: [ev2], costIds: [moon2] }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t2, '', [{ op: 'resolve' }]);
+      const stPick = await op(c.room, c.t2, '', [{ op: 'selectTarget', ids: [p1Atk] }]);
+      const aborted = stPick.battle === null;
+      const logs = logTailEV(stPick, 5);
+      const stClr = await op(c.room, c.t1, '', [{ op: 'turnPass' }]);
+      const fAfter = ((stClr.zones['1'] || {}).field || []).find(x => x.i === p1Atk);
+      chk('EV-05', 'EV-0583 战斗中断与回合清理：选攻击者中断战斗，turnPass 后清除 noBattle',
+        'battle=null、日志含「战斗中断」、turnPass 后无 fb 键',
+        `aborted=${aborted} hasFb=${fAfter ? ('fb' in fAfter) : 'missing'} logs=${JSON.stringify(logs)}`,
+        aborted && logs.some(m => m.includes('战斗中断')) && !!fAfter && !('fb' in fAfter),
+        '战斗中 EV 选目标使攻击者获 noBattle 即中断战斗');
+    }
+  }
+
+  /* ---------- MV. T-054 noMove 派生守门（CH-5652「よそ見禁止」 + CH-0373/C「３ない呪い」） ----------
+     共 6 条：MV-01 CH-5652 禁同列对方换格 · MV-02 CH-5652 不禁己方/不同列 ·
+              MV-03 CH-5652 盖伏/离场即失效 · MV-04 CH-0373 禁同列双方女性 ·
+              MV-05 CH-0373 不禁男性与 both（不猜） · MV-06 CH-0373C 变体与离场失效。 */
+  section('MV · T-054 CH-5652 / CH-0373 / CH-0373C：同列 noMove 读时派生（不落盘 fb）');
+  {
+    const DECK_MV = ['CH-5652', 'CH-0373', 'CH-0373C', 'CH-0009', 'CH-0062', 'CH-3310', 'CH-4630',
+      'CH-0009', 'CH-0062', 'CH-4630', 'CH-5652', 'CH-0373'];
+    const mkMV = async (name) => {
+      const rm = await mkRoom(name, '');
+      const j2 = await srvPost('join', { player: 'P2mv', room: rm.room, pass: '' });
+      const t1 = rm.token, t2 = j2.json.token;
+      await op(rm.room, t1, '', [{ op: 'init', open: 0, cards: DECK_MV, noshuffle: 1 }, { op: 'draw', n: 8 }]);
+      await op(rm.room, t2, '', [{ op: 'init', open: 0, cards: DECK_MV, noshuffle: 1 }, { op: 'draw', n: 8 }]);
+      await op(rm.room, t1, '', [{ op: 'janken', choice: 1 }]);
+      await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]);
+      const s = await state(rm.room, t1, '', 0);
+      if (s.turn && s.turn.phase === 'start') await op(rm.room, t1, '', [{ op: 'phaseNext' }]);
+      return { room: rm.room, t1, t2 };
+    };
+    const slotOfMV = (st, seat, id) => {
+      const c = ((st.zones[seat] || {}).field || []).find(x => x.i === id);
+      return c ? c.slot : null;
+    };
+    const warnsMV = (res) => ((res && res.secret && res.secret.warn) || []).map(x => x.msg || '');
+
+    // MV-01 / MV-02 / MV-03：CH-5652
+    {
+      const c = await mkMV('mv-5652');
+      const s1 = await state(c.room, c.t1, '', 0);
+      const s2 = await state(c.room, c.t2, '', 0);
+      const src = (s1.zones['1'].hand || []).find(x => x.c === 'CH-5652').i;
+      const ownSame = (s1.zones['1'].hand || []).find(x => x.c === 'CH-0009').i;
+      const oppSame = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0062').i;
+      const oppOther = (s2.zones['2'].hand || []).find(x => x.c === 'CH-4630').i;
+      await op(c.room, c.t1, '', [
+        { op: 'move', ids: [src], zone: 'field', slot: 'G' },
+        { op: 'move', ids: [ownSame], zone: 'field', slot: 'J' },
+      ]);
+      await op(c.room, c.t2, '', [
+        { op: 'move', ids: [oppSame], zone: 'field', slot: 'I' }, // 与 1:G 同列
+        { op: 'move', ids: [oppOther], zone: 'field', slot: 'G' }, // 不同列
+      ]);
+      await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'auto' }]);
+      // MV-01
+      const rBlk = await op(c.room, c.t2, '', [{ op: 'move', ids: [oppSame], zone: 'field', slot: 'H' }]);
+      const fOppSame = ((rBlk.zones['2'] || {}).field || []).find(x => x.i === oppSame);
+      chk('MV-01', 'CH-5652：auto 模式禁同列对方正面角色换格，且不落盘 fb',
+        'slot 留 I、warn 含「不能被移动」、实例无 fb 键',
+        `slot=${slotOfMV(rBlk, '2', oppSame)} warns=${JSON.stringify(warnsMV(rBlk))} hasFb=${fOppSame ? ('fb' in fOppSame) : 'missing'}`,
+        slotOfMV(rBlk, '2', oppSame) === 'I' && warnsMV(rBlk).some(m => m.includes('不能被移动')) && !!fOppSame && !('fb' in fOppSame),
+        'sameColForbidTags 读时派生');
+
+      // MV-02：己方同列与对方不同列均不受拦
+      const rOwn = await op(c.room, c.t1, '', [{ op: 'move', ids: [ownSame], zone: 'field', slot: 'K' }]);
+      const rOth = await op(c.room, c.t2, '', [{ op: 'move', ids: [oppOther], zone: 'field', slot: 'J' }]);
+      chk('MV-02', 'CH-5652：不拦己方同列角色，也不拦对方不同列角色',
+        'ownSame 移至 K、oppOther 移至 J',
+        `ownSlot=${slotOfMV(rOwn, '1', ownSame)} othSlot=${slotOfMV(rOth, '2', oppOther)}`,
+        slotOfMV(rOwn, '1', ownSame) === 'K' && slotOfMV(rOth, '2', oppOther) === 'J',
+        '原文严格限定「同列の相手キャラ」');
+
+      // MV-03：盖伏 CH-5652 后即刻放行
+      await op(c.room, c.t1, '', [{ op: 'flip', ids: [src], f: false }]);
+      const rFD = await op(c.room, c.t2, '', [{ op: 'move', ids: [oppSame], zone: 'field', slot: 'H' }]);
+      chk('MV-03', 'CH-5652：盖伏后同列对方角色立刻恢复可移动（读时派生零残留）',
+        'oppSame 从 I 移至 H 成功',
+        `slot=${slotOfMV(rFD, '2', oppSame)} warns=${JSON.stringify(warnsMV(rFD))}`,
+        slotOfMV(rFD, '2', oppSame) === 'H' && warnsMV(rFD).length === 0,
+        '盖伏角色不产生派生限制');
+    }
+
+    // MV-04 / MV-05 / MV-06：CH-0373 & CH-0373C
+    {
+      const c = await mkMV('mv-0373');
+      const s1 = await state(c.room, c.t1, '', 0);
+      const s2 = await state(c.room, c.t2, '', 0);
+      const src = (s1.zones['1'].hand || []).find(x => x.c === 'CH-0373').i;   // 1:H (中列)
+      const srcC = (s1.zones['1'].hand || []).find(x => x.c === 'CH-0373C').i; // 用于 MV-06
+      const ownFem = (s1.zones['1'].hand || []).find(x => x.c === 'CH-0009').i; // 1:K female
+      const oppFem = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0009').i; // 2:H female
+      const oppMale = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0062').i;// 2:K male
+      const oppBoth = (s2.zones['2'].hand || []).find(x => x.c === 'CH-3310').i;// both (先单独放)
+      await op(c.room, c.t1, '', [
+        { op: 'move', ids: [src], zone: 'field', slot: 'H' },
+        { op: 'move', ids: [ownFem], zone: 'field', slot: 'K' },
+      ]);
+      await op(c.room, c.t2, '', [
+        { op: 'move', ids: [oppFem], zone: 'field', slot: 'H' },
+        { op: 'move', ids: [oppMale], zone: 'field', slot: 'K' },
+      ]);
+      await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'auto' }]);
+      const rOF = await op(c.room, c.t1, '', [{ op: 'move', ids: [ownFem], zone: 'field', slot: 'J' }]);
+      const rPF = await op(c.room, c.t2, '', [{ op: 'move', ids: [oppFem], zone: 'field', slot: 'G' }]);
+      chk('MV-04', 'CH-0373：auto 模式禁同列双方正面女性角色换格（不落盘 fb）',
+        'ownFem 留 K、oppFem 留 H，两条均含「不能被移动」',
+        `ownSlot=${slotOfMV(rOF, '1', ownFem)} oppSlot=${slotOfMV(rPF, '2', oppFem)}`,
+        slotOfMV(rOF, '1', ownFem) === 'K' && slotOfMV(rPF, '2', oppFem) === 'H'
+        && warnsMV(rOF).some(m => m.includes('不能被移动')) && warnsMV(rPF).some(m => m.includes('不能被移动')),
+        '原文「同列の女性キャラ」（不含「相手の」）= 双方同列女性');
+
+      // MV-05：男性与 sex=both 均不被拦（不猜）
+      const rM = await op(c.room, c.t2, '', [{ op: 'move', ids: [oppMale], zone: 'field', slot: 'J' }]);
+      await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'manual' }]);
+      await op(c.room, c.t2, '', [{ op: 'move', ids: [oppBoth], zone: 'field', slot: 'K' }]);
+      await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'auto' }]);
+      const rB = await op(c.room, c.t2, '', [{ op: 'move', ids: [oppBoth], zone: 'field', slot: 'L' }]);
+      chk('MV-05', 'CH-0373：不拦同列男性角色，也不拦 sex=both（CH-3310，不猜）',
+        'oppMale 移至 J、oppBoth 移至 L',
+        `maleSlot=${slotOfMV(rM, '2', oppMale)} bothSlot=${slotOfMV(rB, '2', oppBoth)}`,
+        slotOfMV(rM, '2', oppMale) === 'J' && slotOfMV(rB, '2', oppBoth) === 'L',
+        '遵循 docs/43 §1：both 官方未裁定，不自动拦截');
+
+      // MV-06：离场失效 + CH-0373C 变体同源生效
+      await op(c.room, c.t1, '', [{ op: 'move', ids: [src], zone: 'trash' }]);
+      const rGone = await op(c.room, c.t1, '', [{ op: 'move', ids: [ownFem], zone: 'field', slot: 'J' }]);
+      await op(c.room, c.t1, '', [
+        { op: 'setMode', mode: 'manual' },
+        { op: 'move', ids: [srcC], zone: 'field', slot: 'H' },
+        { op: 'move', ids: [ownFem], zone: 'field', slot: 'K' },
+        { op: 'setMode', mode: 'auto' },
+      ]);
+      const rVar = await op(c.room, c.t1, '', [{ op: 'move', ids: [ownFem], zone: 'field', slot: 'J' }]);
+      chk('MV-06', 'CH-0373 离场即失效，且变体 CH-0373C 同样生效',
+        'src 离场后 ownFem 可移 J；换上 CH-0373C 后 ownFem 再次被拦留 K',
+        `goneSlot=${slotOfMV(rGone, '1', ownFem)} varSlot=${slotOfMV(rVar, '1', ownFem)}`,
+        slotOfMV(rGone, '1', ownFem) === 'J' && slotOfMV(rVar, '1', ownFem) === 'K'
+        && warnsMV(rVar).some(m => m.includes('不能被移动')),
+        '读时派生无残留；CH-0373 与 CH-0373C 同在白名单');
     }
   }
 

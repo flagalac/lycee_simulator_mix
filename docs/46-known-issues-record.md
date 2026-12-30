@@ -500,7 +500,10 @@ v4.0 起默认开启自动结算（`AGENTS.md §0`），但前端仍保留大量
   - T-049（S2b-6c）：`selection.kind='slot'`（`mode='col'`，复用 `selectTarget`，不新增 op，严格互斥 `cols`/`ids`）+ `CH-0321/A`「局地地震」（`sameColSlots()` 跨座 4 格、空列允许、官方 QA 攻击列中断战斗）；`web/app.js` 补 `.sel-col-btn` 三列弹窗；`e2e GM-01~08` + `ui_flow SL-01`。
   - Phase G1（T-051）：`itemGrantAbilitySpec()` + `chainAbilityArg/Entry/Item` 支持 `src='item'` + `srcI`（不落盘 `gr[]`），接入 `IT-0054/54B`「木登り」与 `IT-0127`「げんこつおこし」（`ownTurn` + `trashSourceItem`）；`e2e GR-01~03`。
   - Phase G2（T-052）：`itemGrantBasicTags()`（复用 `slotItems($r['zones'][$seat] ?? [], $charI)`）接入 6 张无条件宿主型 IT（`[アグレッシブ]`/`[ダッシュ]`）并抽 `charHasBasicAbility()` + `charHasDash()`，`lose` 优先于道具派生；`e2e GR-04~06`。
-  **下一步**：按需继续 S2b 剩余单卡或 EV 通道（`EV-0583` 寝言）。
+  **T-053 + T-054 已落地（2026-12-31）**：
+  - T-053（S2b-6d，`EV-0583`「寝言」）：新增 `eventResolveSpec()`，首个事件卡自动结算——`chainSendCard()` 例外句重定向至 `exile`（不进墓），`resolve` 挂起 `kind='card'` 选双方正面角色（排除对方 `noTargetOpp`），`selectTarget` 复用 `forbidApply()` 写入 `noBattle`（战斗中选攻击者即中断）；`e2e EV-01~05`。
+  - T-054（`noMove` 派生白名单）：新增 `sameColForbidTags()` 并接入 `charHasForbid()`（不落盘 `fb`；因 T-053 EV-0583 新增第 8 读口，`GI-08` 同步更新为 8 读口 / 9 处），覆盖 `CH-5652`（同列对方 `noMove`，⚠️ 原文限能力移动，当前接在 `auto` 模式 `field→field`）与 `CH-0373`/`CH-0373C`（同列双方正面女性 `noMove`，`both` 不猜；第 1/2 句暂不执行）；`e2e MV-01~06`。
+  **下一步**：按需评估剩余待办或 EV/触发类白名单扩展。
 
 **已同步项**：`AGENTS.md §3`（js 25 · e2e 357 · ui_flow 176 · op 53）· `docs/03` op 全集 50→53 ·
 `docs/32 §3.1 ②` 标注被 1-A 推翻 · `docs/46 §7`（本节）· `docs/README.md` 索引 ·
