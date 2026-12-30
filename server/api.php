@@ -5200,6 +5200,15 @@ function applyOps(array &$r, string $seat, array $ops): array {
                                      'msg' => '只有 TP 能交棒；当前 TP 是 P' . sstr($r['turn']['tp'] ?? '1')];
                 continue;                            // rev 不变、不压快照
             }
+            // Q1=A（2026-12-31 Master 裁决，docs/48 §5）：auto 模式下重置确认未处理时拒绝交棒，
+            // 防止跳过开局/回合初重置窗口或把旧 pending（wakeup / partial）直接覆盖。
+            $pendTP = $r['turn']['pending'] ?? null;
+            if (roomIsAuto($r) && is_array($pendTP) && !empty($pendTP)) {
+                $secret['warn'][] = ['op' => 'turnPass', 'ids' => [],
+                                     'msg' => '回合开始的重置确认还没处理（由 P' . sstr($pendTP['seat'] ?? '?')
+                                         . ' 决定）：先处理重置确认再结束回合'];
+                continue;                            // rev 不变、不压快照
+            }
             // 规则 0523 手顺 2：结束阶段的手札调整必须先把牌弃到 7 张以下才谈得上交棒。
             // 只在 auto 模式拦：纯手动桌面允许玩家自己掌握（旧行为）。
             $handN = count($r['zones'][$seat]['hand'] ?? []);
@@ -5588,6 +5597,17 @@ function applyOps(array &$r, string $seat, array $ops): array {
                         //    只允许搬**进**除外区，不允许搬出来 —— 静默跳过而不是拒绝，
                         //    与「越界/属对手/幻影」同一口径（move 是手动搬运，不逐条报错）。
                         if ($zn === 'exile' && $dst !== 'exile') break;
+                        // Q4=A（2026-12-31 Master 裁决，T-046）：auto 模式下 noMove 禁止场内换格（field→field）。
+                        // 放在 removeCard 之前探测：被拒时不改动数组顺序、不产生副作用；
+                        // manual 模式（纯手动桌面）与离场（field→trash/hand/exile/deck/shield）均不受拦。
+                        if (roomIsAuto($r) && $zn === 'field' && $dst === 'field') {
+                            $pLay = sstr($probe['layer'] ?? '');
+                            if (!in_array($pLay, ['char', 'area', 'item', 'other'], true)) $pLay = cardLayer(sstr($probe['c'] ?? ''));
+                            if ($pLay === 'char' && charHasForbid($r, $seat, $probe, 'noMove')) {
+                                $secret['warn'][] = ['op' => 'move', 'ids' => [(int)$cid], 'msg' => '这个角色不能被移动'];
+                                break;
+                            }
+                        }
                         $found = removeCard($r, $seat, $zn, (int)$cid);
                         $srcZn = $zn;                    // 来源区（P0-b 登场制限只对 hand 生效）
                         break;

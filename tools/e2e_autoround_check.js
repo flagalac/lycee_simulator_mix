@@ -14,6 +14,7 @@
  *   AR-09 非 pending 座位发 wakeupAll → 拒
  *   AR-10 第 1 回合开局即自动抽牌 + 建 pending（不点任何按钮）
  *   AR-11 wakeupDone 在「还没选部分重置」时被拒（明确文案，不静默）
+ *   AR-14 Q1=A：auto 模式下 pending（wakeup / partial）存在时 turnPass 被拒，manual 不受影响
  *
  * 规则依据：OVERTURE 0521（スタートフェイズ = ウェイクアップ → ウォームアップ，両方強制）、
  * 2005 版 p08（ウェイクアップ旧版允许部分）、规则 997（同回合同一角色只能指定一次）、
@@ -98,6 +99,8 @@ const DECK = ['CH-4630', 'CH-0062', 'CH-0067', 'CH-0009', 'CH-0006', 'CH-1126',
     // 猜拳结算（房间就绪 → 第 1 回合开局钩子会触发，见 AR-10）
     await op(c.room, c.t1, [{ op: 'janken', choice: 1 }]);
     await op(c.room, c.t2, [{ op: 'janken', choice: 2 }]);
+    // Q1=A：先结清第 1 回合开局 pending，再交棒
+    await op(c.room, c.t1, [{ op: 'wakeupDone' }]);
 
     const before = await state(c.room, c.t2, 0);
     const p2HandBefore = H(before, '2');
@@ -136,6 +139,7 @@ const DECK = ['CH-4630', 'CH-0062', 'CH-0067', 'CH-0009', 'CH-0006', 'CH-1126',
     await op(c.room, c.t2, [{ op: 'init', cards: DECK, open: 0, noshuffle: 1 }]);
     await op(c.room, c.t1, [{ op: 'janken', choice: 1 }]);
     await op(c.room, c.t2, [{ op: 'janken', choice: 2 }]);
+    await op(c.room, c.t1, [{ op: 'wakeupDone' }]);
     await op(c.room, c.t1, [{ op: 'turnPass' }]);          // → P2 是 TP，pending 等待重置确认
     const pre = await state(c.room, c.t2, 0);
     const revPre = pre.rev;
@@ -166,7 +170,8 @@ const DECK = ['CH-4630', 'CH-0062', 'CH-0067', 'CH-0009', 'CH-0006', 'CH-1126',
     await op(c.room, c.t2, [{ op: 'pay', ids: [cid.i] }]);
     const sPay = await state(c.room, c.t2, 0);
     const rBefore = fieldOf(sPay, '2').find(x => x.i === cid.i);
-    // 交棒 → P2 是新 TP，pending 等待重置确认
+    // Q1=A：先结清 P1 开局 pending，再交棒 → P2 是新 TP，pending 等待重置确认
+    await op(c.room, c.t1, [{ op: 'wakeupDone' }]);
     await op(c.room, c.t1, [{ op: 'turnPass' }]);
     const all = await op(c.room, c.t2, [{ op: 'wakeupAll' }]);
     const sAll = await state(c.room, c.t2, 0);
@@ -214,7 +219,8 @@ const DECK = ['CH-4630', 'CH-0062', 'CH-0067', 'CH-0009', 'CH-0006', 'CH-1126',
     const sPay = await state(c.room, c.t2, 0);
     const rOf = (st, i) => { const x = fieldOf(st, '2').find(y => y.i === i); return x ? Number(x.r) : -1; };
     const rBefore = { a: rOf(sPay, a.i), b: rOf(sPay, b.i), d: rOf(sPay, d.i) };
-    // 交棒 → P2 新 TP，pending 等待重置确认
+    // Q1=A：先结清 P1 开局 pending，再交棒 → P2 新 TP，pending 等待重置确认
+    await op(c.room, c.t1, [{ op: 'wakeupDone' }]);
     await op(c.room, c.t1, [{ op: 'turnPass' }]);
     // ① 选「部分重置」
     await op(c.room, c.t2, [{ op: 'wakeupSkip' }]);
@@ -290,6 +296,7 @@ const DECK = ['CH-4630', 'CH-0062', 'CH-0067', 'CH-0009', 'CH-0006', 'CH-1126',
     await op(c.room, c.t2, [{ op: 'init', cards: DECK, open: 0, noshuffle: 1 }]);
     await op(c.room, c.t1, [{ op: 'janken', choice: 1 }]);
     await op(c.room, c.t2, [{ op: 'janken', choice: 2 }]);
+    await op(c.room, c.t1, [{ op: 'wakeupDone' }]);
     await op(c.room, c.t1, [{ op: 'turnPass' }]);          // pending 归 P2
     const pre = await state(c.room, c.t1, 0);
     const revPre = pre.rev;
@@ -351,6 +358,7 @@ const DECK = ['CH-4630', 'CH-0062', 'CH-0067', 'CH-0009', 'CH-0006', 'CH-1126',
     await op(c.room, c.t2, [{ op: 'pay', ids: [cid.i] }]);
     const sPay = await state(c.room, c.t2, 0);
     const rBefore = Number((fieldOf(sPay, '2').find(x => x.i === cid.i) || {}).r);
+    await op(c.room, c.t1, [{ op: 'wakeupDone' }]);
     await op(c.room, c.t1, [{ op: 'turnPass' }]);        // pending.type = 'wakeup'
     // 弹窗第三个按钮「不重置，直接进入主要阶段」→ wakeupDone
     const r = await op(c.room, c.t2, [{ op: 'wakeupDone' }]);
@@ -376,6 +384,7 @@ const DECK = ['CH-4630', 'CH-0062', 'CH-0067', 'CH-0009', 'CH-0006', 'CH-1126',
     await op(c.room, c.t2, [{ op: 'init', cards: DECK, open: 0, noshuffle: 1 }]);
     await op(c.room, c.t1, [{ op: 'janken', choice: 1 }]);
     await op(c.room, c.t2, [{ op: 'janken', choice: 2 }]);
+    await op(c.room, c.t1, [{ op: 'wakeupDone' }]);
     await op(c.room, c.t1, [{ op: 'turnPass' }]);
     await op(c.room, c.t2, [{ op: 'wakeupSkip' }]);      // pending.type = 'partial'
     const rAll = await op(c.room, c.t2, [{ op: 'wakeupAll' }]);
@@ -426,6 +435,36 @@ const DECK = ['CH-4630', 'CH-0062', 'CH-0067', 'CH-0009', 'CH-0006', 'CH-1126',
       && /回合开始/.test(drawLog),
       'restart 会把 first 归零、牌桌清空 → 重新猜拳 + 重新装卡组之后，开局钩子必须能再触发一次；'
       + '否则「重开局」= 死局（auto 模式没有抽牌按钮也没有下一阶段按钮）。');
+  }
+
+  /* ══════════ AR-14：Q1=A pending 存在时 turnPass 被拒（wakeup 与 partial） ══════════ */
+  section('AR-14 · Q1=A：auto 模式下重置确认未处理时不许直接交棒');
+  {
+    const c = await mkAuto('AR-Q1A交棒闸门');
+    await op(c.room, c.t1, [{ op: 'init', cards: DECK, open: 0, noshuffle: 1 }]);
+    await op(c.room, c.t2, [{ op: 'init', cards: DECK, open: 0, noshuffle: 1 }]);
+    await op(c.room, c.t1, [{ op: 'janken', choice: 1 }]);
+    await op(c.room, c.t2, [{ op: 'janken', choice: 2 }]); // P1 pending.type='wakeup'
+    const pre1 = await state(c.room, c.t1, 0);
+    const r1 = await op(c.room, c.t1, [{ op: 'turnPass' }]);
+    const w1 = warnOf(r1);
+    const mid = await state(c.room, c.t1, 0);
+    // 切到 partial 后再试一次 turnPass，同样必须被拒
+    await op(c.room, c.t1, [{ op: 'wakeupSkip' }]);
+    const pre2 = await state(c.room, c.t1, 0);
+    const r2 = await op(c.room, c.t1, [{ op: 'turnPass' }]);
+    const w2 = warnOf(r2);
+    const post = await state(c.room, c.t1, 0);
+    chk('AR-14', 'Q1=A：auto 模式 pending=wakeup/partial 时 turnPass 均被拒，rev 与 pending 不变',
+      '① wakeup 态 turnPass warn 含「重置确认」、rev 不变、pending 仍在；② partial 态同理；③ turn.tp 仍为 "1"',
+      `w1=${JSON.stringify(w1)} rev1 ${pre1.rev}→${mid.rev} pend1=${JSON.stringify((mid.turn || {}).pending)}；`
+      + `w2=${JSON.stringify(w2)} rev2 ${pre2.rev}→${post.rev} pend2=${JSON.stringify((post.turn || {}).pending)}`,
+      w1.length === 1 && /重置确认/.test(w1[0]) && mid.rev === pre1.rev
+      && ((mid.turn || {}).pending || {}).type === 'wakeup'
+      && w2.length === 1 && /重置确认/.test(w2[0]) && post.rev === pre2.rev
+      && ((post.turn || {}).pending || {}).type === 'partial'
+      && String((post.turn || {}).tp) === '1',
+      'Q1=A（2026-12-31 裁决）：阻止绕过重置确认窗口或静默覆盖旧 pending。');
   }
 
   /* ─────────── 汇总 ─────────── */

@@ -453,7 +453,8 @@ v4.0 起默认开启自动结算（`AGENTS.md §0`），但前端仍保留大量
   `turn.tp` 与 `turn.mainPri`（先攻方 = 第 1 回合 TP，规则 1005/1011，唯一真源）；此前 `newRoom` 把 `tp` 固定为 `'1'`，
   先攻为座位 2 时一律抽 2 张。`e2e T37-01~T37-05` 钉住（平局不改写 · P2 先攻抽 1 张 · 交棒 P1 抽 2 张 · restart 重猜 · P1 路径回归）。
   `e2e` 基线 357 → **362**。
-- `turnPass` 在 pending 存在时**不被拒**（契约只挡 `phaseNext`），传棒后新 pending 会覆盖旧的。
+- **T-046 工程债已收口（2026-12-31，裁决 Q1=A / Q4=A）**：`auto` 模式下 `turn.pending`（`wakeup`/`partial`）存在时 `turnPass` 已被拒（`e2e_autoround AR-14`，基线 13→**14**）；
+  `noMove` 已接通 `case 'move'` 读口（仅 `auto` 模式 `field→field` 角色换格，`manual` 与离场不受拦，`e2e NM-01~04`，基线 414→**418**）。
 - `wakeup`（单张唤醒）在 pending 期间仍可发起 —— 这正是「部分重置」的实现方式。
 - **S2 能力授予/丧失 + 禁止效果**：调研提案见 `.collab/tasks/T-038-proposal.md`；
   **S2a 基础设施已落地（T-039，2026-12-27）** —— 新增 op `grantAbility` / `forbidEffect`（op 53→**55**）、

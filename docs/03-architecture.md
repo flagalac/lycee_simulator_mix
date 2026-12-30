@@ -169,7 +169,7 @@ rev 相同返回 `{same:true}` 空荷，省流量。
 {"op":"grantAbility","seat":"1","ids":[12],"mode":"grant","kind":"basic","name":"アグレッシブ","dur":"turn","raw":""}
 //   mode=grant|lose · kind=basic|special|allBasic|allSpecial · dur=turn|perm · raw **只存不执行**
 {"op":"forbidEffect","seat":"2","ids":[7],"flag":"noBattle","dur":"turn"}
-//   flag 白名单 noBattle|noTargetOpp|noWakeup|noMove（noMove 暂只存不读）
+//   flag 白名单 noBattle|noTargetOpp|noWakeup|noMove（noMove 已接 auto 模式 move 场内换格读口）
 ```
 
 > `grantAbility`/`forbidEffect` 写卡实例字段 `gr[]` / `fb[]`（空则 unset 键）；`hideCard()` 剥离；

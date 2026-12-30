@@ -8690,13 +8690,14 @@ echo json_encode([
     {
       const src = phpStripComments(fs.readFileSync(path.join(ROOT, 'server', 'api.php'), 'utf8'));
       const bare = (src.match(/(?<![A-Za-z_])hasForbid\(/g) || []).length;   // 函数定义 + charHasForbid 内那一次
-      const wrapped = (src.match(/charHasForbid\(/g) || []).length;          // 函数定义 + 6 个读口
+      // 函数定义 + 7 个读口（原 GI/S2b-2 的 6 个 + T-046/Q4=A case 'move' 的 noMove 第 7 个读口）
+      const wrapped = (src.match(/charHasForbid\(/g) || []).length;
       const itemFn = (src.match(/function itemForbidTags\(/g) || []).length;
       const slotUse = /function itemForbidTags[\s\S]*?slotItems\(/.test(src); // 派生必须复用既有 slotItems
-      chk('GI-08', '读口逐个守门（源码级）：6 个读口全走 charHasForbid，hasForbid 本体未改',
-        '去注释后：裸 hasForbid( 恰 2 处（定义 + charHasForbid 内那一次）、charHasForbid( 恰 7 处（定义 + 6 读口）、itemForbidTags 存在且复用 slotItems()',
+      chk('GI-08', '读口逐个守门（源码级）：7 个读口全走 charHasForbid，hasForbid 本体未改',
+        '去注释后：裸 hasForbid( 恰 2 处（定义 + charHasForbid 内那一次）、charHasForbid( 恰 8 处（定义 + 7 读口，含 T-046 noMove）、itemForbidTags 存在且复用 slotItems()',
         `bare=${bare}；charHasForbid=${wrapped}；itemForbidTags=${itemFn}；usesSlotItems=${slotUse}`,
-        bare === 2 && wrapped === 7 && itemFn === 1 && slotUse,
+        bare === 2 && wrapped === 8 && itemFn === 1 && slotUse,
         '任何一处读口退回 hasForbid( → 裸计数 > 2 → 本断言翻红');
     }
   }
@@ -9427,6 +9428,87 @@ echo json_encode([
         && logsEsc.some(m => m.includes('男嫌い')),
         'エスケープ自爆分支调 triggerOnLeave 并随后 triggerResolveAll；CH-0072 不在白名单不得误写 fb');
     }
+  }
+
+  /* ---------- NM. T-046（Q4=A）noMove 读口接线：auto 模式禁 field→field 换格 ----------
+     共 4 条：NM-01 auto 禁场内换格 · NM-02 未标记照常移动 & 被标记可离场进墓 ·
+              NM-03 manual 模式纯手动桌面不受拦 · NM-04 turnPass 清除后恢复可移动。 */
+  section('NM · T-046（Q4=A）：noMove 读口接线（仅 auto 模式 field→field 角色换格）');
+  {
+    const DECK_NM = ['CH-0062', 'CH-0009', 'CH-4630', 'CH-0067', 'CH-3045', 'CH-2041',
+      'CH-1729', 'CH-3189', 'CH-0062', 'CH-0009', 'CH-4630', 'CH-0067'];
+    const mkNM = async (name) => {
+      const rm = await mkRoom(name, '');
+      const j2 = await srvPost('join', { player: 'P2nm', room: rm.room, pass: '' });
+      const t1 = rm.token, t2 = j2.json.token;
+      await op(rm.room, t1, '', [{ op: 'init', open: 0, cards: DECK_NM, noshuffle: 1 }, { op: 'draw', n: 6 }]);
+      await op(rm.room, t2, '', [{ op: 'init', open: 0, cards: DECK_NM, noshuffle: 1 }, { op: 'draw', n: 6 }]);
+      await op(rm.room, t1, '', [{ op: 'janken', choice: 1 }]);
+      await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]);
+      const s = await state(rm.room, t1, '', 0);
+      if (s.turn && s.turn.phase === 'start') await op(rm.room, t1, '', [{ op: 'phaseNext' }]);
+      return { room: rm.room, t1, t2 };
+    };
+    const slotOf = (st, seat, id) => {
+      const c = ((st.zones[seat] || {}).field || []).find(x => x.i === id);
+      return c ? c.slot : null;
+    };
+    const warnsNM = (res) => ((res && res.secret && res.secret.warn) || []).map(x => x.msg || '');
+
+    const c = await mkNM('nm-01');
+    const st0 = await state(c.room, c.t1, '', 0);
+    const idA = (st0.zones['1'].hand || []).find(x => x.c === 'CH-0062').i;
+    const idB = (st0.zones['1'].hand || []).find(x => x.c === 'CH-0009').i;
+    await op(c.room, c.t1, '', [
+      { op: 'move', ids: [idA], zone: 'field', slot: 'G' },
+      { op: 'move', ids: [idB], zone: 'field', slot: 'H' },
+      { op: 'forbidEffect', seat: '1', ids: [idA], flag: 'noMove', dur: 'turn' },
+    ]);
+
+    // NM-03 manual 模式不受拦（此时房间仍为 manual）
+    const mMove = await op(c.room, c.t1, '', [{ op: 'move', ids: [idA], zone: 'field', slot: 'J' }]);
+    const mSlot = slotOf(mMove, '1', idA);
+    chk('NM-03', 'manual 模式：被标记 noMove 的角色仍可手动 field→field 纠偏',
+      'slot 从 G 变为 J，无 warn',
+      `slot=${mSlot} warns=${JSON.stringify(warnsNM(mMove))}`,
+      mSlot === 'J' && warnsNM(mMove).length === 0,
+      'manual 为纯手动桌面，不得拦玩家手动纠正桌面');
+
+    // 切到 auto 模式
+    await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'auto' }]);
+
+    // NM-01 auto 模式下 noMove 禁止 field→field 换格
+    const aBlk = await op(c.room, c.t1, '', [{ op: 'move', ids: [idA], zone: 'field', slot: 'I' }]);
+    const aWarns = warnsNM(aBlk);
+    chk('NM-01', 'auto 模式：被标记 noMove 的角色 field→field 换格被拒，卡留原格 J',
+      'warn 含「不能被移动」，卡仍在 J 格',
+      `slot=${slotOf(aBlk, '1', idA)} warns=${JSON.stringify(aWarns)}`,
+      slotOf(aBlk, '1', idA) === 'J' && aWarns.some(m => m.includes('不能被移动')),
+      '若 move 漏接 charHasForbid(..., noMove) 或未放行 warn，此处会移到 I');
+
+    // NM-02 未标记角色照常移动；被标记角色可离场（field→trash）
+    const bMove = await op(c.room, c.t1, '', [{ op: 'move', ids: [idB], zone: 'field', slot: 'K' }]);
+    const aTrash = await op(c.room, c.t1, '', [{ op: 'move', ids: [idA], zone: 'trash' }]);
+    const idC = (st0.zones['1'].hand || []).find(x => x.c === 'CH-4630').i;
+    await op(c.room, c.t1, '', [{ op: 'move', ids: [idC], zone: 'field', slot: 'G' }]); // 先测无禁止换格
+    const cTrashOk = ((aTrash.zones['1'] || {}).trash || []).some(x => x.i === idA);
+    chk('NM-02', 'auto 模式：未标记角色照常换格，且被标记角色 field→trash 离场不被 noMove 拦截',
+      'idB 从 H→K 成功；idA 进墓地成功',
+      `idB.slot=${slotOf(bMove, '1', idB)} idA.inTrash=${cTrashOk} wB=${JSON.stringify(warnsNM(bMove))} wA=${JSON.stringify(warnsNM(aTrash))}`,
+      slotOf(bMove, '1', idB) === 'K' && cTrashOk && warnsNM(bMove).length === 0 && warnsNM(aTrash).length === 0,
+      'noMove 只限制场内换格，不得误伤离场破弃或未标记角色');
+
+    // NM-04 turnPass 后 dur='turn' 的 noMove 被清除（clearTurnGrFb 清双方），auto 模式下恢复可移动
+    await op(c.room, c.t1, '', [{ op: 'forbidEffect', seat: '1', ids: [idC], flag: 'noMove', dur: 'turn' }]);
+    const blkC = await op(c.room, c.t1, '', [{ op: 'move', ids: [idC], zone: 'field', slot: 'I' }]);
+    await op(c.room, c.t1, '', [{ op: 'turnPass' }]);
+    const afterClr = await op(c.room, c.t1, '', [{ op: 'move', ids: [idC], zone: 'field', slot: 'I' }]);
+    chk('NM-04', 'turnPass 清理后：noMove（dur=turn）消失，auto 模式下恢复 field→field 换格',
+      'turnPass 前被拒（留 G）；turnPass 后移动到 I 成功且无 fb',
+      `beforeSlot=${slotOf(blkC, '1', idC)} afterSlot=${slotOf(afterClr, '1', idC)} hasFb=${!!(((afterClr.zones['1'] || {}).field || []).find(x => x.i === idC) || {}).fb}`,
+      slotOf(blkC, '1', idC) === 'G' && slotOf(afterClr, '1', idC) === 'I'
+      && !('fb' in (((afterClr.zones['1'] || {}).field || []).find(x => x.i === idC) || {})),
+      'dur=turn 的 noMove 由 clearTurnGrFb 清理，不得永久残留');
   }
 
   /* ---------- 汇总 ---------- */
