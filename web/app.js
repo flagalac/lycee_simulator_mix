@@ -3574,7 +3574,7 @@ const FB_FULL = {
   noBattle: '不能参加战斗', noDefend: '不能防御', noAttack: '不能攻击',
   noMove: '不能移动', noWakeup: '不能唤醒', noTargetOpp: '对方不能选为目标', disableAll: '全部能力无效',
 };
-const DUR_ZH = { turn: '本回合', oppTurn: '至对手回合结束', perm: '永久' };
+const DUR_ZH = { turn: '本回合', oppTurn: '至对手回合结束', nextWakeup: '至下次重置', perm: '永久' };
 function formatCardStatusItems(c) {
   const out = [];
   for (const f of (Array.isArray(c && c.fb) ? c.fb : [])) {

@@ -3537,7 +3537,7 @@ function grantForbidPrecheck(array $r, string $seat, array $op): array
     $t = sstr($op['op'] ?? '');
     $allowedKeys = ($t === 'grantAbility')
         ? ['op', 'seat', 'ids', 'mode', 'kind', 'name', 'dur', 'raw']
-        : ['op', 'seat', 'ids', 'flag', 'dur'];
+        : ['op', 'seat', 'ids', 'flag', 'dur', 'ws'];
     foreach (array_keys($op) as $k) {
         if (!in_array((string)$k, $allowedKeys, true)) {
             return ['err' => '未知参数：' . (string)$k];
@@ -3582,8 +3582,9 @@ function grantForbidPrecheck(array $r, string $seat, array $op): array
         return ['err' => '目标卡不在 P' . $targetSeat . ' 的场上：' . implode('、', $missing)];
     }
 
-    if (!array_key_exists('dur', $op) || !is_string($op['dur']) || !in_array($op['dur'], ['turn', 'perm'], true)) {
-        return ['err' => 'dur 必须是 "turn" 或 "perm"'];
+    $allowedDurs = ($t === 'grantAbility') ? ['turn', 'perm'] : ['turn', 'perm', 'nextWakeup'];
+    if (!array_key_exists('dur', $op) || !is_string($op['dur']) || !in_array($op['dur'], $allowedDurs, true)) {
+        return ['err' => ($t === 'grantAbility') ? 'dur 必须是 "turn" 或 "perm"' : 'dur 必须是 "turn"、"perm" 或 "nextWakeup"'];
     }
     $dur = $op['dur'];
 
@@ -3613,7 +3614,61 @@ function grantForbidPrecheck(array $r, string $seat, array $op): array
     if (!array_key_exists('flag', $op) || !is_string($op['flag']) || !in_array($op['flag'], ['noBattle', 'noTargetOpp', 'noWakeup', 'noMove'], true)) {
         return ['err' => 'flag 必须是 noBattle / noTargetOpp / noWakeup / noMove'];
     }
-    return ['seat' => $targetSeat, 'ids' => $ids, 'flag' => $op['flag'], 'dur' => $dur];
+    $ws = '';
+    if (array_key_exists('ws', $op)) {
+        if (!is_string($op['ws']) || !in_array($op['ws'], ['1', '2', 'any'], true)) {
+            return ['err' => 'ws 必须是 "1"、"2" 或 "any"'];
+        }
+        $ws = $op['ws'];
+    }
+    return ['seat' => $targetSeat, 'ids' => $ids, 'flag' => $op['flag'], 'dur' => $dur, 'ws' => $ws];
+}
+
+/* T-062：forbid 持续时间中文文案（单源复用，避免散落二元判断） */
+function forbidDurLabel(string $dur): string
+{
+    if ($dur === 'turn') return '至回合结束';
+    if ($dur === 'oppTurn') return '至对手回合结束';
+    if ($dur === 'nextWakeup') return '至下次重置';
+    return '离场前';
+}
+
+/* T-062：把 spec.ws（opp / own / targetOwner / 1 / 2 / any）解析为具体重置座位 */
+function resolveWakeupSeat(string $wsSpec, string $actorSeat, string $targetSeat): string
+{
+    if ($wsSpec === '1' || $wsSpec === '2' || $wsSpec === 'any') return $wsSpec;
+    if ($wsSpec === 'opp') return chainSeat($actorSeat);
+    if ($wsSpec === 'own') return $actorSeat;
+    return $targetSeat;
+}
+
+/* T-062：在指定座位从 start 进入 main 时，消费掉所有匹配该座位重置时点的 nextWakeup 标记。
+   只在 startPhaseToMain() 调用（覆盖 wakeupAll / wakeupDone / manual phaseNext 三条路径）。 */
+function consumeNextWakeup(array &$r, string $seat): int
+{
+    $removed = 0;
+    foreach (['1', '2'] as $p) {
+        if (!isset($r['zones'][$p]['field']) || !is_array($r['zones'][$p]['field'])) continue;
+        foreach ($r['zones'][$p]['field'] as $k => $c) {
+            if (!isset($c['fb']) || !is_array($c['fb'])) continue;
+            $keep = [];
+            $changed = false;
+            foreach ($c['fb'] as $fb) {
+                if (!is_array($fb)) continue;
+                if (sstr($fb['d'] ?? '') === 'nextWakeup') {
+                    $ws = sstr($fb['ws'] ?? '');
+                    $match = ($ws === '') ? ($p === $seat) : ($ws === 'any' || $ws === $seat);
+                    if ($match) { $removed++; $changed = true; continue; }
+                }
+                $keep[] = $fb;
+            }
+            if ($changed) {
+                if ($keep) $r['zones'][$p]['field'][$k]['fb'] = $keep;
+                else unset($r['zones'][$p]['field'][$k]['fb']);
+            }
+        }
+    }
+    return $removed;
 }
 
 /* 禁止标记「逐卡写 fb」的唯一落地点（S2b-4 抽出）。
@@ -3624,10 +3679,12 @@ function grantForbidPrecheck(array $r, string $seat, array $op): array
    （反向不降级）/ 结果为空则 unset 键（保持 state 干净）。
    $ids 必须是**已去重**的整数数组（去重是调用方的事，这里不猜）；$ts 是目标座位。
    返回命中的卡数（= 实际写入或已存在的卡数；找不到卡就是 0）。 */
-function forbidApply(array &$r, string $ts, array $ids, string $flag, string $dur): int
+function forbidApply(array &$r, string $ts, array $ids, string $flag, string $dur, string $ws = ''): int
 {
     $want = array_fill_keys($ids, true);
     $hit = 0;
+    $turnNo = (int)($r['turn']['no'] ?? 1);
+    $effWs = ($ws === '1' || $ws === '2' || $ws === 'any') ? $ws : $ts;
     foreach (($r['zones'][$ts]['field'] ?? []) as $k => $c) {
         $ci = (int)($c['i'] ?? 0);
         if (!isset($want[$ci])) continue;
@@ -3639,9 +3696,21 @@ function forbidApply(array &$r, string $ts, array $ids, string $flag, string $du
             if (is_array($ex) && sstr($ex['f'] ?? '') === $flag) { $foundIdx = $idx; break; }
         }
         if ($foundIdx === null) {
-            $list[] = ['f' => $flag, 'd' => $dur];
-        } elseif ($dur === 'perm' && sstr($list[$foundIdx]['d'] ?? '') === 'turn') {
-            $list[$foundIdx]['d'] = 'perm';
+            $entry = ['f' => $flag, 'd' => $dur];
+            if ($dur === 'nextWakeup') {
+                $entry['ws'] = $effWs;
+                $entry['turnNo'] = $turnNo;
+            }
+            $list[] = $entry;
+        } else {
+            $oldD = sstr($list[$foundIdx]['d'] ?? '');
+            if ($oldD === 'perm') {
+                // perm 永不降级
+            } elseif ($dur === 'perm') {
+                $list[$foundIdx] = ['f' => $flag, 'd' => 'perm'];
+            } elseif ($dur === 'nextWakeup') {
+                $list[$foundIdx] = ['f' => $flag, 'd' => 'nextWakeup', 'ws' => $effWs, 'turnNo' => $turnNo];
+            }
         }
         if ($list) $r['zones'][$ts]['field'][$k]['fb'] = $list;
         else unset($r['zones'][$ts]['field'][$k]['fb']);
@@ -4123,6 +4192,8 @@ function startPhaseToMain(array &$r, string $seat): void {
     $no = (int)($r['turn']['no'] ?? 1);
     // S1：换阶段即清理未结清的选择，防玩家不答永久卡住（docs/45 §4.5 生命周期）。
     $r['selection'] = null;
+    // T-062：离开 start 阶段进入 main 阶段即统一消费本座位本次重置时点对应的 nextWakeup 标记
+    consumeNextWakeup($r, $tpNow);
     $r['turn']['phase'] = 'main';
     // 进入主阶段 = 双边宣言权的起点：先归 TP，双方都没放弃（规则 0522 手顺 1-2）
     $r['turn']['mainPri'] = $tpNow;
@@ -4437,15 +4508,16 @@ function abilityTargetSelection(array $r, string $seat, array $item, array $ab, 
     ];
 }
 
-/* ── T-049：选列 selection 构造 & 同列目标枚举（复用 sameColSlots()，不另写几何）── */
-function colForbidTargets(array $r, string $anchorSeat, string $anchorSlot, array $spec): array
+/* ── T-049 / T-062：选列 selection 构造 & 同列目标枚举（复用 sameColSlots()，不另写几何）── */
+function colForbidTargets(array $r, string $anchorSeat, string $anchorSlot, array $spec, string $onlySeat = ''): array
 {
     if (!in_array(sstr($spec['flag'] ?? ''), ['noBattle', 'noTargetOpp', 'noWakeup', 'noMove'], true)) return [];
-    if (!in_array(sstr($spec['dur'] ?? ''), ['turn', 'perm'], true)) return [];
+    if (!in_array(sstr($spec['dur'] ?? ''), ['turn', 'perm', 'nextWakeup'], true)) return [];
     $seen = [];
     $out = [];
     foreach (sameColSlots($anchorSeat, $anchorSlot) as $p) {
         $s = sstr($p['seat'] ?? '');
+        if ($onlySeat !== '' && $s !== $onlySeat) continue;
         $sl = sstr($p['slot'] ?? '');
         foreach (($r['zones'][$s]['field'] ?? []) as $c) {
             if (!is_array($c)) continue;
@@ -4465,16 +4537,17 @@ function colForbidTargets(array $r, string $anchorSeat, string $anchorSlot, arra
     return $out;
 }
 
-function colSelectionBuild(array $r, string $seat, array $item, array $ab, string $text, array $fSpec): array
+function colSelectionBuild(array $r, string $seat, array $item, array $ab, string $text, array $fSpec, string $source = 'ability'): array
 {
     $cols = [
         ['col' => 0, 'slot' => 'G', 'label' => '左列'],
         ['col' => 1, 'slot' => 'H', 'label' => '中列'],
         ['col' => 2, 'slot' => 'I', 'label' => '右列'],
     ];
+    $onlySeat = (sstr($fSpec['who'] ?? '') === 'pickedColOpp') ? chainSeat($seat) : '';
     $cands = [];
     foreach ($cols as $def) {
-        $cnt = count(colForbidTargets($r, $seat, $def['slot'], $fSpec));
+        $cnt = count(colForbidTargets($r, $seat, $def['slot'], $fSpec, $onlySeat));
         $cands[] = [
             'col' => $def['col'],
             'anchor' => ['seat' => $seat, 'slot' => $def['slot']],
@@ -4483,15 +4556,16 @@ function colSelectionBuild(array $r, string $seat, array $item, array $ab, strin
         ];
     }
     $an = sstr($ab['name'] ?? '');
+    $srcLbl = ($source === 'event') ? '事件' : '能力';
     return [
         'id' => 'sel|' . ((int)($r['rev'] ?? 0) + 1) . '|' . (int)($item['seq'] ?? 0),
         'seat' => $seat,
-        'source' => 'ability',
+        'source' => $source,
         'kind' => 'slot',
         'mode' => 'col',
         'candidates' => $cands,
         'count' => 1,
-        'prompt' => ($an !== '' ? '能力「' . $an . '」：' : '') . '请选择要作用的一列（左 / 中 / 右）',
+        'prompt' => ($an !== '' ? $srcLbl . '「' . $an . '」：' : '') . '请选择要作用的一列（左 / 中 / 右）',
         'raw' => $text,
         'ctx' => [
             'ability' => array_merge($ab, ['seq' => (int)($item['seq'] ?? 0)]),
@@ -4548,15 +4622,39 @@ function abilityLoseMark(array &$r, string $seat, int $charI, string $name, stri
     }
 }
 
-/* ── T-055：单目标能力 forbid 候选构造（CH-5529 / CH-2880·A / CH-2947·B）── */
+/* ── T-055 / T-062：单目标能力 forbid 候选构造（CH-5529 / CH-2880·A / CH-2947·B / CH-0148 / CH-4545·A / CH-0433·B / CH-0070）── */
 function abilityForbidCardSelection(array $r, string $seat, array $item, array $ab, string $text, array $fSpec): ?array
 {
     $targetMode = sstr($fSpec['target'] ?? '');
     $opp = chainSeat($seat);
-    $seats = ($targetMode === 'ownChar') ? [$seat]
-           : (($targetMode === 'oppCharNotUsedDengeki') ? [$opp]
-           : (($targetMode === 'anyCharMaxDp2' || $targetMode === 'anyChar') ? ['1', '2'] : []));
-    if (!$seats) return null;
+    $allowedSlots = null;
+    if ($targetMode === 'ownChar') {
+        $seats = [$seat];
+    } elseif ($targetMode === 'oppChar' || $targetMode === 'oppCharNotUsedDengeki') {
+        $seats = [$opp];
+    } elseif ($targetMode === 'anyCharMaxDp2' || $targetMode === 'anyChar') {
+        $seats = ['1', '2'];
+    } elseif ($targetMode === 'selfCol' || $targetMode === 'oppSameCol') {
+        $srcI = (int)($ab['i'] ?? 0);
+        $srcSlot = '';
+        foreach (($r['zones'][$seat]['field'] ?? []) as $fc) {
+            if (is_array($fc) && (int)($fc['i'] ?? 0) === $srcI) {
+                $srcSlot = sstr($fc['slot'] ?? '');
+                break;
+            }
+        }
+        if ($srcSlot === '' || !in_array($srcSlot, SLOTS, true)) return null;
+        $allowedSlots = [];
+        foreach (sameColSlots($seat, $srcSlot) as $p) {
+            $ps = sstr($p['seat'] ?? '');
+            $psl = sstr($p['slot'] ?? '');
+            if ($targetMode === 'oppSameCol' && $ps !== $opp) continue;
+            $allowedSlots[$ps . ':' . $psl] = true;
+        }
+        $seats = ($targetMode === 'oppSameCol') ? [$opp] : ['1', '2'];
+    } else {
+        return null;
+    }
 
     $cands = [];
     foreach ($seats as $cs) {
@@ -4565,6 +4663,7 @@ function abilityForbidCardSelection(array $r, string $seat, array $item, array $
             $fLay = sstr($fc['layer'] ?? '');
             if ($fLay === '') $fLay = cardLayer(sstr($fc['c'] ?? ''));
             if ($fLay !== 'char') continue;
+            if ($allowedSlots !== null && !isset($allowedSlots[$cs . ':' . sstr($fc['slot'] ?? '')])) continue;
             $fcid = sstr($fc['c'] ?? '');
             if ($cs === $opp && charHasForbid($r, $cs, $fc, 'noTargetOpp')) continue;
             if ($targetMode === 'anyCharMaxDp2') {
@@ -4581,9 +4680,13 @@ function abilityForbidCardSelection(array $r, string $seat, array $item, array $
     if (!$cands) return null;
 
     $an = sstr($ab['name'] ?? '');
-    $flagTxt = (sstr($fSpec['flag'] ?? '') === 'noTargetOpp')
+    $fFlag = sstr($fSpec['flag'] ?? '');
+    $fDur = sstr($fSpec['dur'] ?? '');
+    $flagTxt = ($fFlag === 'noTargetOpp')
         ? '至回合结束不能成为对方事件/特殊能力的目标'
-        : '至回合结束不能指定为战斗参加角色';
+        : (($fFlag === 'noWakeup')
+            ? (forbidDurLabel($fDur) . 'ウェイクアップ不回未行动')
+            : '至回合结束不能指定为战斗参加角色');
     return [
         'id' => 'sel|' . ((int)($r['rev'] ?? 0) + 1) . '|' . (int)($item['seq'] ?? 0),
         'seat' => $seat,
@@ -4622,6 +4725,13 @@ function abilityForbidSpec(string $cid, int $n): ?array
         'CH-2823'  => [1 => ['flag' => 'noTargetOpp', 'dur' => 'turn', 'who' => 'pickedCard', 'target' => 'anyChar', 'timing' => 'ownTurn', 'selection' => 'card']],
         'CH-1623'  => [2 => ['flag' => 'noBattle', 'dur' => 'turn', 'who' => 'battleOpp', 'timing' => 'inOwnBattle', 'deckCost' => 2, 'untapTarget' => true, 'abortBattle' => true]],
         'CH-1623B' => [2 => ['flag' => 'noBattle', 'dur' => 'turn', 'who' => 'battleOpp', 'timing' => 'inOwnBattle', 'deckCost' => 2, 'untapTarget' => true, 'abortBattle' => true]],
+        // T-062：nextWakeup 首批代表角色能力白名单（6 张：4 种效果 + 2 异画）
+        'CH-0148'  => [0 => ['flag' => 'noWakeup', 'dur' => 'nextWakeup', 'ws' => 'opp', 'who' => 'pickedCard', 'target' => 'oppChar', 'selection' => 'card']],
+        'CH-4545'  => [0 => ['flag' => 'noWakeup', 'dur' => 'nextWakeup', 'ws' => 'targetOwner', 'who' => 'pickedCard', 'target' => 'selfCol', 'timing' => 'ownTurn', 'selection' => 'card']],
+        'CH-4545A' => [0 => ['flag' => 'noWakeup', 'dur' => 'nextWakeup', 'ws' => 'targetOwner', 'who' => 'pickedCard', 'target' => 'selfCol', 'timing' => 'ownTurn', 'selection' => 'card']],
+        'CH-0433'  => [1 => ['flag' => 'noWakeup', 'dur' => 'nextWakeup', 'ws' => 'opp', 'who' => 'pickedCard', 'target' => 'oppSameCol', 'selection' => 'card']],
+        'CH-0433B' => [1 => ['flag' => 'noWakeup', 'dur' => 'nextWakeup', 'ws' => 'opp', 'who' => 'pickedCard', 'target' => 'oppSameCol', 'selection' => 'card']],
+        'CH-0070'  => [0 => ['flag' => 'noWakeup', 'dur' => 'nextWakeup', 'ws' => 'opp', 'who' => 'pickedCard', 'target' => 'oppChar', 'selfForbid' => ['flag' => 'noWakeup', 'dur' => 'nextWakeup', 'ws' => 'own'], 'selection' => 'card']],
     ];
     return $map[$cid][$n] ?? null;
 }
@@ -5100,6 +5210,23 @@ function eventResolveSpec(string $cid): ?array
             'dur'       => 'turn',
             'target'    => 'oppTrashCharExileSameName', // 除外对手墓地角色 1 张 + 同名角色本回合 noBattle
             'turnLimit' => 1,
+        ],
+        // T-062：nextWakeup 首批代表事件卡
+        'EV-0036' => [
+            'name'   => '安眠',
+            'dst'    => 'trash',
+            'flag'   => 'noWakeup',
+            'dur'    => 'nextWakeup',
+            'ws'     => 'opp',
+            'target' => 'oppChar',
+        ],
+        'EV-0322' => [
+            'name'   => 'ガンド',
+            'dst'    => 'trash',
+            'flag'   => 'noWakeup',
+            'dur'    => 'nextWakeup',
+            'ws'     => 'opp',
+            'target' => 'oppCol',
         ],
     ];
     return $map[$cid] ?? null;
@@ -7015,16 +7142,16 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     break;
                 }
                 $ts = $gf['seat']; $ids = $gf['ids'];
-                $flag = $gf['flag']; $dur = $gf['dur'];
+                $flag = $gf['flag']; $dur = $gf['dur']; $ws = sstr($gf['ws'] ?? '');
                 // 逐卡写 fb 的那段循环已抽成 forbidApply()（S2b-4 起与宣言型能力自动结算共用）
-                forbidApply($r, $ts, $ids, $flag, $dur);
+                forbidApply($r, $ts, $ids, $flag, $dur, $ws);
                 $flagTxt = [
                     'noBattle' => '不能指定为战斗参加角色',
                     'noTargetOpp' => '不能成为对方事件/特殊能力的目标',
                     'noWakeup' => 'ウェイクアップ不回未行动',
                     'noMove' => '不能被移动',
                 ][$flag];
-                $durTxt = ($dur === 'turn') ? '至回合结束' : '离场前';
+                $durTxt = forbidDurLabel($dur);
                 addLog($r, $seat, '禁止标记（' . $flagTxt . '，' . $durTxt . '）：P' . $ts . ' 卡 ' . implode('、', $ids));
                 break;
             }
@@ -7159,29 +7286,35 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     $fSpec = (isset($ctx['forbidSpec']) && is_array($ctx['forbidSpec'])) ? $ctx['forbidSpec'] : null;
                     $ab = (isset($ctx['ability']) && is_array($ctx['ability'])) ? $ctx['ability'] : [];
                     $an = sstr($ab['name'] ?? '');
-                    if ($pickedCand !== null && $fSpec !== null && sstr($fSpec['who'] ?? '') === 'pickedCol') {
+                    $who = sstr($fSpec['who'] ?? '');
+                    if ($pickedCand !== null && $fSpec !== null && in_array($who, ['pickedCol', 'pickedColOpp'], true)) {
                         $anchor = (isset($pickedCand['anchor']) && is_array($pickedCand['anchor'])) ? $pickedCand['anchor'] : [];
                         $aSeat = sstr($anchor['seat'] ?? '');
                         $aSlot = sstr($anchor['slot'] ?? '');
                         $lbl = sstr($pickedCand['label'] ?? ('列 ' . $pickedCol));
-                        $targets = ($aSeat !== '' && $aSlot !== '') ? colForbidTargets($r, $aSeat, $aSlot, $fSpec) : [];
+                        $onlySeat = ($who === 'pickedColOpp') ? chainSeat($seat) : '';
+                        $targets = ($aSeat !== '' && $aSlot !== '') ? colForbidTargets($r, $aSeat, $aSlot, $fSpec, $onlySeat) : [];
                         $flag = sstr($fSpec['flag'] ?? '');
                         $dur = sstr($fSpec['dur'] ?? '');
+                        $wsSpec = sstr($fSpec['ws'] ?? '');
                         $flagTxt = [
                             'noBattle' => '不能指定为战斗参加角色',
                             'noTargetOpp' => '不能成为对方事件/特殊能力的目标',
                             'noWakeup' => 'ウェイクアップ不回未行动',
                             'noMove' => '不能被移动',
                         ][$flag] ?? $flag;
-                        $durTxt = ($dur === 'turn') ? '至回合结束' : '离场前';
+                        $durTxt = forbidDurLabel($dur);
+                        $srcLbl = (sstr($sel['source'] ?? '') === 'event') ? '事件自动结算' : '能力自动结算';
                         if (!$targets) {
-                            addLog($r, $seat, '能力自动结算' . ($an !== '' ? '「' . $an . '」' : '')
+                            addLog($r, $seat, $srcLbl . ($an !== '' ? '「' . $an . '」' : '')
                                 . '：所选「' . $lbl . '」无正面角色，本次无标记', 'activation');
                         } else {
                             foreach ($targets as $t) {
-                                forbidApply($r, sstr($t['seat']), [(int)$t['i']], $flag, $dur);
+                                $tSeat = sstr($t['seat']);
+                                $effWs = resolveWakeupSeat($wsSpec, $seat, $tSeat);
+                                forbidApply($r, $tSeat, [(int)$t['i']], $flag, $dur, $effWs);
                             }
-                            addLog($r, $seat, '能力自动结算' . ($an !== '' ? '「' . $an . '」' : '')
+                            addLog($r, $seat, $srcLbl . ($an !== '' ? '「' . $an . '」' : '')
                                 . '：所选「' . $lbl . '」' . count($targets) . ' 名角色获得「' . $flagTxt . '」（' . $durTxt . '）', 'activation');
                             // 对齐 CH-0321 官方 QA：战斗中若攻击角色被标记 noBattle，攻击宣言失败、战斗中断。
                             // 仅在 defend / battle 阶段触发，不强行篡改已进入结算窗口（result）的战斗。
@@ -7261,20 +7394,37 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     }
                     $flag = sstr($fSpec['flag'] ?? '');
                     $dur = sstr($fSpec['dur'] ?? '');
-                    $flagTxt = [
+                    $wsSpec = sstr($fSpec['ws'] ?? '');
+                    $flagMap = [
                         'noBattle' => '不能指定为战斗参加角色',
                         'noTargetOpp' => '不能成为对方事件/特殊能力的目标',
                         'noWakeup' => 'ウェイクアップ不回未行动',
                         'noMove' => '不能被移动',
-                    ][$flag] ?? $flag;
-                    $durTxt = ($dur === 'turn') ? '至回合结束' : '离场前';
+                    ];
+                    $flagTxt = $flagMap[$flag] ?? $flag;
+                    $durTxt = forbidDurLabel($dur);
                     $srcEnum = sstr($sel['source'] ?? '');
                     $srcKind = ($srcEnum === 'trigger') ? '诱発自动结算'
                              : (($srcEnum === 'ability') ? '能力自动结算' : '事件自动结算');
                     $logK = ($srcEnum === 'trigger') ? 'trigger' : 'activation';
-                    if ($candSeat !== '' && $chosen > 0 && forbidApply($r, $candSeat, [$chosen], $flag, $dur) > 0) {
+                    $effWs = resolveWakeupSeat($wsSpec, $seat, $candSeat);
+                    if ($candSeat !== '' && $chosen > 0 && forbidApply($r, $candSeat, [$chosen], $flag, $dur, $effWs) > 0) {
                         addLog($r, $seat, $srcKind . ($an !== '' ? '「' . $an . '」' : '')
                             . '：P' . $candSeat . ' 卡 ' . $chosen . ' 获得「' . $flagTxt . '」（' . $durTxt . '）', $logK);
+                        // T-062：CH-0070「ピピピ」同步给源角色自己上 nextWakeup(ws=own)
+                        if (isset($fSpec['selfForbid']) && is_array($fSpec['selfForbid'])) {
+                            $sf = $fSpec['selfForbid'];
+                            $srcI = (int)($ab['i'] ?? 0);
+                            $sfFlag = sstr($sf['flag'] ?? '');
+                            $sfDur = sstr($sf['dur'] ?? '');
+                            $sfWs = resolveWakeupSeat(sstr($sf['ws'] ?? 'own'), $seat, $seat);
+                            if ($srcI > 0 && $sfFlag !== '' && $sfDur !== ''
+                                && forbidApply($r, $seat, [$srcI], $sfFlag, $sfDur, $sfWs) > 0) {
+                                addLog($r, $seat, $srcKind . ($an !== '' ? '「' . $an . '」' : '')
+                                    . '（自身）：P' . $seat . ' 卡 ' . $srcI . ' 获得「'
+                                    . ($flagMap[$sfFlag] ?? $sfFlag) . '」（' . forbidDurLabel($sfDur) . '）', $logK);
+                            }
+                        }
                         // CH-5529「電撃」：整局内同一玩家的「電撃」不能再指定同名角色
                         if (sstr($fSpec['target'] ?? '') === 'oppCharNotUsedDengeki') {
                             $ne = roomNameEntry($r, $candCid);
@@ -7610,7 +7760,16 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     if ($layer === '') $layer = cardLayer(sstr($c['c'] ?? ''));
                     if ($layer !== 'char') continue;              // 道具 / 场地没有「已行动」状态
                     if (in_array($cid, $used, true)) { $skip[] = $cid; continue; }   // 997：本回合已摇过
-                    if (charHasForbid($r, $seat, $c, 'noWakeup')) { $skipNoWake[] = $cid; continue; } // 禁止标记（含道具宿主派生）：不回未行动
+                    if (charHasForbid($r, $seat, $c, 'noWakeup')) {
+                        // T-062 Q-NW1=B：被 noWakeup 拦住未立回的角色，在全部重置时仍计入规则 997「已指定过」名单
+                        if (!isset($r['wakeup'][$seat]) || !is_array($r['wakeup'][$seat])) $r['wakeup'][$seat] = [];
+                        if (!in_array($cid, $used, true)) {
+                            $r['wakeup'][$seat][] = $cid;
+                            $used[] = $cid;
+                        }
+                        $skipNoWake[] = $cid;
+                        continue;
+                    } // 禁止标记（含道具宿主派生）：不回未行动
                     $r['zones'][$seat]['field'][$k]['r'] = 0;
                     if (!isset($r['wakeup'][$seat]) || !is_array($r['wakeup'][$seat])) $r['wakeup'][$seat] = [];
                     $r['wakeup'][$seat][] = $cid;
@@ -8215,11 +8374,33 @@ function applyOps(array &$r, string $seat, array $ops): array {
                             addLog($r, $ownSeat, '事件「' . $evName . '」：当前有待处理的选择，请手动处理', 'activation');
                         }
                         if ($evRaw !== '') addLog($r, $ownSeat, '事件原文：' . $evRaw, 'activation');
-                    } elseif ($evSpec !== null && sstr($evSpec['target'] ?? '') === 'anyChar') {
-                        // T-053：EV-0583「寝言」—— 挂起 kind='card' 选 1 名双方正面角色（排除对方 noTargetOpp）
+                    } elseif ($evSpec !== null && sstr($evSpec['target'] ?? '') === 'oppCol') {
+                        // T-062：EV-0322「ガンド」—— 挂起 kind='slot' (mode='col') 选列，只标记该列对手正面角色
+                        $evRaw = function_exists('lycee_card_eff') ? lycee_card_eff(sstr($item['card'] ?? '')) : '';
+                        $evName = sstr($evSpec['name'] ?? '');
+                        if (($r['selection'] ?? null) === null) {
+                            $evFSpec = [
+                                'flag' => sstr($evSpec['flag']),
+                                'dur'  => sstr($evSpec['dur']),
+                                'ws'   => sstr($evSpec['ws'] ?? 'opp'),
+                                'who'  => 'pickedColOpp',
+                            ];
+                            $r['selection'] = colSelectionBuild(
+                                $r, $ownSeat, $item,
+                                ['name' => $evName, 'n' => 0, 'cid' => sstr($item['card'] ?? ''), 'i' => 0],
+                                $evRaw, $evFSpec, 'event'
+                            );
+                            addLog($r, $ownSeat, '请为目标选择表态「' . $evName . '」', 'activation');
+                        } else {
+                            addLog($r, $ownSeat, '事件「' . $evName . '」：当前有待处理的选择，请手动处理', 'activation');
+                        }
+                        if ($evRaw !== '') addLog($r, $ownSeat, '事件原文：' . $evRaw, 'activation');
+                    } elseif ($evSpec !== null && in_array(sstr($evSpec['target'] ?? ''), ['anyChar', 'oppChar'], true)) {
+                        // T-053 / T-062：EV-0583「寝言」/ EV-0036「安眠」—— 挂起 kind='card' 选 1 名正面角色（排除对方 noTargetOpp）
                         $opp = chainSeat($ownSeat);
+                        $tSeats = (sstr($evSpec['target'] ?? '') === 'oppChar') ? [$opp] : ['1', '2'];
                         $cands = [];
-                        foreach (['1', '2'] as $cs) {
+                        foreach ($tSeats as $cs) {
                             foreach (($r['zones'][$cs]['field'] ?? []) as $fc) {
                                 if (!is_array($fc) || empty($fc['f'])) continue;
                                 $fLay = sstr($fc['layer'] ?? '');
@@ -8231,8 +8412,14 @@ function applyOps(array &$r, string $seat, array $ops): array {
                         }
                         $evRaw = function_exists('lycee_card_eff') ? lycee_card_eff(sstr($item['card'] ?? '')) : '';
                         $evName = sstr($evSpec['name'] ?? '');
+                        $evFlag = sstr($evSpec['flag']);
+                        $evDur = sstr($evSpec['dur']);
+                        $evWs = sstr($evSpec['ws'] ?? '');
+                        $evFlagTxt = ($evFlag === 'noWakeup')
+                            ? (forbidDurLabel($evDur) . 'ウェイクアップ不回未行动')
+                            : (forbidDurLabel($evDur) . '不能指定为战斗参加角色');
                         if (!$cands) {
-                            addLog($r, $ownSeat, '事件「' . $evName . '」：双方场上无可选正面角色，本次无标记', 'activation');
+                            addLog($r, $ownSeat, '事件「' . $evName . '」：场上无可选正面角色，本次无标记', 'activation');
                         } elseif (($r['selection'] ?? null) === null) {
                             $r['selection'] = [
                                 'id' => 'sel|' . ((int)($r['rev'] ?? 0) + 1) . '|' . $bseq,
@@ -8241,11 +8428,11 @@ function applyOps(array &$r, string $seat, array $ops): array {
                                 'kind' => 'card',
                                 'candidates' => $cands,
                                 'count' => 1,
-                                'prompt' => '事件「' . $evName . '」：请选择 1 名角色（至回合结束不能指定为战斗参加角色）',
+                                'prompt' => '事件「' . $evName . '」：请选择 1 名角色（' . $evFlagTxt . '）',
                                 'raw' => $evRaw,
                                 'ctx' => [
                                     'ability' => ['name' => $evName, 'n' => 0, 'cid' => sstr($item['card'] ?? ''), 'i' => 0],
-                                    'forbidSpec' => ['flag' => sstr($evSpec['flag']), 'dur' => sstr($evSpec['dur']), 'who' => 'pickedCard'],
+                                    'forbidSpec' => ['flag' => $evFlag, 'dur' => $evDur, 'ws' => $evWs, 'who' => 'pickedCard'],
                                 ],
                                 'expiresRev' => (int)($r['rev'] ?? 0) + 1,
                             ];

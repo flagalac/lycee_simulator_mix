@@ -10660,6 +10660,337 @@ echo json_encode([
     }
   }
 
+  /* ---------- T-062：跨回合一次性禁唤醒（nextWakeup + 首批 8 张代表卡） ---------- */
+  section('T62 · nextWakeup 生命周期（Q-NW1=B 计入 997）+ EV-0036/0322 + CH-0148/4545/0433/0070');
+  {
+    const mk62 = async (name, deck1, deck2, openN, mode) => {
+      const createBody = { player: 'P1', name, pass: '' };
+      if (mode) createBody.mode = mode;
+      const c1 = (await srvPost('create', createBody)).json;
+      createdRooms.push(c1.room);
+      const j2 = await srvPost('join', { player: 'P2', room: c1.room, pass: '' });
+      const t1 = c1.token, t2 = j2.json.token;
+      await op(c1.room, t1, '', [{ op: 'init', open: openN || 0, cards: deck1, noshuffle: 1 }]);
+      await op(c1.room, t2, '', [{ op: 'init', open: openN || 0, cards: deck2 || deck1, noshuffle: 1 }]);
+      await op(c1.room, t1, '', [{ op: 'janken', choice: 1 }]);
+      await op(c1.room, t2, '', [{ op: 'janken', choice: 2 }]); // P1 胜 = TP
+      if (mode === 'auto') {
+        await op(c1.room, t1, '', [{ op: 'wakeupAll' }]);
+      } else {
+        const sm = await state(c1.room, t1, '', 0);
+        if (sm.turn && sm.turn.phase === 'start') await op(c1.room, t1, '', [{ op: 'phaseNext' }]);
+      }
+      return { room: c1.room, t1, t2 };
+    };
+    const warns62 = st => (((st && st.secret) || {}).warn || []).map(x => String(x.msg || ''));
+    const fbOf62 = (card, f) => (card && Array.isArray(card.fb) ? card.fb.find(x => x && x.f === f) : null) || null;
+    const endTurnToP2Start = async (room, t1) => {
+      await op(room, t1, '', [{ op: 'phaseNext' }]); // main -> end
+      await op(room, t1, '', [{ op: 'turnPass' }]);  // end -> P2 start
+    };
+
+    // T62-01：forbidEffect dur='nextWakeup' 合法性校验 + 跨回合结束不被 clearTurnGrFb 清除
+    {
+      const D = ['CH-0009', 'CH-0062', 'CH-4630', 'CH-1424', 'CH-0260', 'CH-4804', 'CH-0009', 'CH-0062', 'CH-4630', 'CH-1424', 'CH-0260', 'CH-4804'];
+      const c = await mk62('t62-survive', D, D, 6, 'auto');
+      const s2 = await state(c.room, c.t2, '', 0);
+      const oppA = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0009').i;
+      await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'manual' }]);
+      await op(c.room, c.t2, '', [{ op: 'move', ids: [oppA], zone: 'field', slot: 'G' }]);
+      await op(c.room, c.t2, '', [{ op: 'pay', ids: [oppA] }]);
+      await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'auto' }]);
+
+      const badWs = await op(c.room, c.t1, '', [{ op: 'forbidEffect', seat: '2', ids: [oppA], flag: 'noWakeup', dur: 'nextWakeup', ws: '9' }]);
+      const okSet = await op(c.room, c.t1, '', [{ op: 'forbidEffect', seat: '2', ids: [oppA], flag: 'noWakeup', dur: 'nextWakeup', ws: '2' }]);
+      await endTurnToP2Start(c.room, c.t1);
+      const sP2 = await state(c.room, c.t2, '', 0);
+      const fA = ((sP2.zones['2'] || {}).field || []).find(x => x.i === oppA);
+      const fb = fbOf62(fA, 'noWakeup');
+      chk('T62-01', 'forbidEffect nextWakeup：合法 ws 落盘 + 非法 ws 被拒 + 跨回合结束不被 clearTurnGrFb 清除',
+        'badWs 有 warn；turnPass 到 P2 开始阶段后 fA 仍保留 {f:"noWakeup",d:"nextWakeup",ws:"2"}',
+        `wBad=${JSON.stringify(warns62(badWs))} wOk=${JSON.stringify(warns62(okSet))} tp=${sP2.turn && sP2.turn.tp} ph=${sP2.turn && sP2.turn.phase} fb=${JSON.stringify(fb)}`,
+        warns62(badWs).some(m => m.includes('ws')) && warns62(okSet).length === 0
+        && sP2.turn && sP2.turn.tp === '2' && sP2.turn.phase === 'start'
+        && !!fb && fb.d === 'nextWakeup' && fb.ws === '2',
+        'clearTurnGrFb 只清 turn / oppTurn，nextWakeup 跨回合留存');
+    }
+
+    // T62-02：wakeupSkip -> partial 期间单张 wakeup 被拒且不消费 -> wakeupDone 进入 main 后一次性消费
+    {
+      const D = ['CH-0009', 'CH-0062', 'CH-4630', 'CH-1424', 'CH-0260', 'CH-4804', 'CH-0009', 'CH-0062', 'CH-4630', 'CH-1424', 'CH-0260', 'CH-4804'];
+      const c = await mk62('t62-partial', D, D, 6, 'auto');
+      const s2 = await state(c.room, c.t2, '', 0);
+      const oppA = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0009').i;
+      await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'manual' }]);
+      await op(c.room, c.t2, '', [{ op: 'move', ids: [oppA], zone: 'field', slot: 'G' }]);
+      await op(c.room, c.t2, '', [{ op: 'pay', ids: [oppA] }]);
+      await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'auto' }]);
+      await op(c.room, c.t1, '', [{ op: 'forbidEffect', seat: '2', ids: [oppA], flag: 'noWakeup', dur: 'nextWakeup', ws: '2' }]);
+      await endTurnToP2Start(c.room, c.t1);
+
+      await op(c.room, c.t2, '', [{ op: 'wakeupSkip' }]);
+      const wk1 = await op(c.room, c.t2, '', [{ op: 'wakeup', ids: [oppA] }]);
+      const f1 = ((wk1.zones['2'] || {}).field || []).find(x => x.i === oppA);
+      const fb1 = fbOf62(f1, 'noWakeup');
+      const wk2 = await op(c.room, c.t2, '', [{ op: 'wakeup', ids: [oppA] }]);
+      const f2 = ((wk2.zones['2'] || {}).field || []).find(x => x.i === oppA);
+      const done = await op(c.room, c.t2, '', [{ op: 'wakeupDone' }]);
+      const fDone = ((done.zones['2'] || {}).field || []).find(x => x.i === oppA);
+      chk('T62-02', 'partial 重置期间连续单张 wakeup 均被拦且不消费；wakeupDone 进 main 后消费清除',
+        'wk1/wk2 均保持 r=1 且 fb 保留；wakeupDone 后 ph=main 且 !("fb" in fDone)',
+        `r1=${f1 && f1.r} fb1=${JSON.stringify(fb1)} r2=${f2 && f2.r} phDone=${done.turn && done.turn.phase} hasFbDone=${fDone && ('fb' in fDone)}`,
+        !!f1 && Number(f1.r) === 1 && !!fb1 && fb1.d === 'nextWakeup'
+        && !!f2 && Number(f2.r) === 1
+        && done.turn && done.turn.phase === 'main' && !!fDone && !('fb' in fDone),
+        '防止玩家连点两次 wakeup 白嫖解除');
+    }
+
+    // T62-03：wakeupAll 跳过 nextWakeup + Q-NW1=B 计入规则 997 名单 + 进 main 消费
+    {
+      const D = ['CH-0009', 'CH-0062', 'CH-4630', 'CH-1424', 'CH-0260', 'CH-4804', 'CH-0009', 'CH-0062', 'CH-4630', 'CH-1424', 'CH-0260', 'CH-4804'];
+      const c = await mk62('t62-997', D, D, 6, 'auto');
+      const s2 = await state(c.room, c.t2, '', 0);
+      const oppA = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0009').i;
+      const oppB = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0062').i;
+      await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'manual' }]);
+      await op(c.room, c.t2, '', [
+        { op: 'move', ids: [oppA], zone: 'field', slot: 'G' },
+        { op: 'move', ids: [oppB], zone: 'field', slot: 'H' },
+      ]);
+      await op(c.room, c.t2, '', [{ op: 'pay', ids: [oppA, oppB] }]);
+      await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'auto' }]);
+      await op(c.room, c.t1, '', [{ op: 'forbidEffect', seat: '2', ids: [oppA], flag: 'noWakeup', dur: 'nextWakeup', ws: '2' }]);
+      await endTurnToP2Start(c.room, c.t1);
+
+      const all = await op(c.room, c.t2, '', [{ op: 'wakeupAll' }]);
+      const fA = ((all.zones['2'] || {}).field || []).find(x => x.i === oppA);
+      const fB = ((all.zones['2'] || {}).field || []).find(x => x.i === oppB);
+      // Q-NW1=B 关键负向验证：此时 oppA 的 fb 已被消费，但因 wakeupAll 已将其计入规则 997 名单，本回合再 wakeup 必须被 997 拦截
+      const wkAgain = await op(c.room, c.t2, '', [{ op: 'wakeup', ids: [oppA] }]);
+      const fAgain = ((wkAgain.zones['2'] || {}).field || []).find(x => x.i === oppA);
+      chk('T62-03', 'wakeupAll 跳过 nextWakeup + 消费 fb + Q-NW1=B 计入规则 997 名单',
+        'fB.r===0，fA.r===1 且 !("fb" in fA)；同回合再 wakeup oppA 被规则 997 拦截且 r 仍===1',
+        `aR=${fA && fA.r} bR=${fB && fB.r} aHasFb=${fA && ('fb' in fA)} wAgain=${JSON.stringify(warns62(wkAgain))} againR=${fAgain && fAgain.r}`,
+        !!fA && Number(fA.r) === 1 && !('fb' in fA)
+        && !!fB && Number(fB.r) === 0
+        && warns62(wkAgain).some(m => m.includes('已唤醒过一次'))
+        && !!fAgain && Number(fAgain.r) === 1,
+        'Master 拍板 Q-NW1=B：wakeupAll 被拦未立回仍计入 997');
+    }
+
+    // T62-04：manual 模式 phaseNext（start -> main）同样消费 nextWakeup
+    {
+      const D = ['CH-0009', 'CH-0062', 'CH-4630', 'CH-1424', 'CH-0260', 'CH-4804', 'CH-0009', 'CH-0062', 'CH-4630', 'CH-1424', 'CH-0260', 'CH-4804'];
+      const c = await mk62('t62-manual', D, D, 6, 'manual');
+      const s2 = await state(c.room, c.t2, '', 0);
+      const oppA = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0009').i;
+      await op(c.room, c.t2, '', [{ op: 'move', ids: [oppA], zone: 'field', slot: 'G' }]);
+      await op(c.room, c.t2, '', [{ op: 'pay', ids: [oppA] }]);
+      await op(c.room, c.t1, '', [{ op: 'forbidEffect', seat: '2', ids: [oppA], flag: 'noWakeup', dur: 'nextWakeup', ws: '2' }]);
+      await endTurnToP2Start(c.room, c.t1);
+
+      const wkInStart = await op(c.room, c.t2, '', [{ op: 'wakeup', ids: [oppA] }]);
+      const fStart = ((wkInStart.zones['2'] || {}).field || []).find(x => x.i === oppA);
+      const stMain = await op(c.room, c.t2, '', [{ op: 'phaseNext' }]); // start -> main
+      const fMain = ((stMain.zones['2'] || {}).field || []).find(x => x.i === oppA);
+      chk('T62-04', 'manual 模式 start 阶段拦截 wakeup，phaseNext(start→main) 统一消费 nextWakeup',
+        'start 阶段 fStart.r===1 且 fb 存在；进 main 后 !("fb" in fMain)',
+        `startR=${fStart && fStart.r} startHasFb=${fStart && ('fb' in fStart)} ph=${stMain.turn && stMain.turn.phase} mainHasFb=${fMain && ('fb' in fMain)}`,
+        !!fStart && Number(fStart.r) === 1 && !!fbOf62(fStart, 'noWakeup')
+        && stMain.turn && stMain.turn.phase === 'main' && !!fMain && !('fb' in fMain),
+        'startPhaseToMain() 统一收口 auto 与 manual');
+    }
+
+    // T62-05：EV-0036「安眠」（单选对手角色，排除 noTargetOpp，ws='2'）+ undo 回滚
+    {
+      const D1 = ['EV-0036', 'CH-1400', 'CH-0009', 'CH-0062', 'CH-4630', 'CH-0260', 'CH-0009', 'CH-0062', 'CH-4630', 'CH-0260'];
+      const D2 = ['CH-0009', 'CH-0062', 'CH-4630', 'CH-1424', 'CH-0260', 'CH-4804', 'CH-0009', 'CH-0062', 'CH-4630', 'CH-0260'];
+      const c = await mk62('t62-ev0036', D1, D2, 6, 'auto');
+      const s1 = await state(c.room, c.t1, '', 0);
+      const s2 = await state(c.room, c.t2, '', 0);
+      const ev36 = (s1.zones['1'].hand || []).find(x => x.c === 'EV-0036').i;
+      const moonPay = (s1.zones['1'].hand || []).find(x => x.c === 'CH-1400').i;
+      const oppFree = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0009').i;
+      const oppProt = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0062').i;
+      await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'manual' }]);
+      await op(c.room, c.t2, '', [
+        { op: 'move', ids: [oppFree], zone: 'field', slot: 'G' },
+        { op: 'move', ids: [oppProt], zone: 'field', slot: 'H' },
+      ]);
+      await op(c.room, c.t2, '', [{ op: 'forbidEffect', seat: '2', ids: [oppProt], flag: 'noTargetOpp', dur: 'turn' }]);
+      await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'auto' }]);
+
+      await op(c.room, c.t1, '', [{ op: 'declare', ids: [ev36], costIds: [moonPay] }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const res = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const cands = (((res.selection || {}).candidates) || []).map(x => x.i);
+      const pk = await op(c.room, c.t1, '', [{ op: 'selectTarget', ids: [oppFree] }]);
+      const fFree = ((pk.zones['2'] || {}).field || []).find(x => x.i === oppFree);
+      const fbFree = fbOf62(fFree, 'noWakeup');
+      const und = await op(c.room, c.t1, '', [{ op: 'undo' }]);
+      const fUnd = ((und.zones['2'] || {}).field || []).find(x => x.i === oppFree);
+      chk('T62-05', 'EV-0036「安眠」：排除 noTargetOpp 仅选对手角色 + 落盘 nextWakeup(ws=2) + undo 回滚',
+        'cands 恰含 oppFree 不含 oppProt；选中后 fb={noWakeup,nextWakeup,ws:"2"}；undo 后恢复',
+        `cands=${JSON.stringify(cands)} oppFree=${oppFree} oppProt=${oppProt} fb=${JSON.stringify(fbFree)} undHasFb=${fUnd && ('fb' in fUnd)}`,
+        cands.length === 1 && cands[0] === oppFree
+        && !!fbFree && fbFree.d === 'nextWakeup' && fbFree.ws === '2'
+        && !!fUnd && !('fb' in fUnd),
+        'EV-0036 走 eventResolveSpec(target=oppChar)');
+    }
+
+    // T62-06：EV-0322「ガンド」（0 费选列，只标该列对手正面角色，不标己方同列角色）
+    {
+      const D1 = ['EV-0322', 'CH-0009', 'CH-0062', 'CH-4630', 'CH-1424', 'CH-0260', 'CH-0009', 'CH-0062', 'CH-4630', 'CH-0260'];
+      const D2 = ['CH-0009', 'CH-0062', 'CH-4630', 'CH-1424', 'CH-0260', 'CH-4804', 'CH-0009', 'CH-0062', 'CH-4630', 'CH-0260'];
+      const c = await mk62('t62-ev0322', D1, D2, 6, 'auto');
+      const s1 = await state(c.room, c.t1, '', 0);
+      const s2 = await state(c.room, c.t2, '', 0);
+      const ev322 = (s1.zones['1'].hand || []).find(x => x.c === 'EV-0322').i;
+      const myG = (s1.zones['1'].hand || []).find(x => x.c === 'CH-0009').i;
+      const oppI = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0009').i; // P1:G 同列正对面 P2:I
+      const oppH = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0062').i; // 中列对手
+      await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'manual' }]);
+      await op(c.room, c.t1, '', [{ op: 'move', ids: [myG], zone: 'field', slot: 'G' }]);
+      await op(c.room, c.t2, '', [
+        { op: 'move', ids: [oppI], zone: 'field', slot: 'I' },
+        { op: 'move', ids: [oppH], zone: 'field', slot: 'H' },
+      ]);
+      await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'auto' }]);
+
+      await op(c.room, c.t1, '', [{ op: 'declare', ids: [ev322], costIds: [] }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const res = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const sel = res.selection;
+      const c0 = ((sel || {}).candidates || []).find(x => x.col === 0);
+      const pk = await op(c.room, c.t1, '', [{ op: 'selectTarget', cols: [0] }]); // 左列 P1:G/J + P2:I/L
+      const fMy = ((pk.zones['1'] || {}).field || []).find(x => x.i === myG);
+      const fOppI = ((pk.zones['2'] || {}).field || []).find(x => x.i === oppI);
+      const fOppH = ((pk.zones['2'] || {}).field || []).find(x => x.i === oppH);
+      chk('T62-06', 'EV-0322「ガンド」：选列仅计并仅标对手正面角色（己方与异列不受影响）',
+        'col=0 候选 count===1（只算 oppI）；结算后仅 oppI 带 nextWakeup(ws="2")，myG/oppH 无 fb',
+        `kind=${sel && sel.kind} mode=${sel && sel.mode} c0Count=${c0 && c0.count} myFb=${fMy && ('fb' in fMy)} oppIFb=${JSON.stringify(fbOf62(fOppI, 'noWakeup'))} oppHFb=${fOppH && ('fb' in fOppH)}`,
+        !!sel && sel.kind === 'slot' && sel.mode === 'col' && c0 && c0.count === 1
+        && !!fMy && !('fb' in fMy)
+        && !!fbOf62(fOppI, 'noWakeup') && fbOf62(fOppI, 'noWakeup').ws === '2'
+        && !!fOppH && !('fb' in fOppH),
+        'EV-0322 走 who=pickedColOpp + colForbidTargets($onlySeat)');
+    }
+
+    // T62-07：CH-0148「毒やん」（[T]+2星选对手）& CH-4545「サディスト」（ownTurn + selfCol ws=targetOwner + 1/turn）
+    {
+      const D1 = ['CH-0148', 'CH-4545', 'CH-0260', 'CH-0260', 'CH-0009', 'CH-0062', 'CH-4630', 'CH-1424', 'CH-0009', 'CH-0062'];
+      const D2 = ['CH-0009', 'CH-0062', 'CH-4630', 'CH-1424', 'CH-0260', 'CH-4804', 'CH-0009', 'CH-0062', 'CH-4630', 'CH-1424'];
+      const c = await mk62('t62-ch148-4545', D1, D2, 8, 'auto');
+      const s1 = await state(c.room, c.t1, '', 0);
+      const s2 = await state(c.room, c.t2, '', 0);
+      const c148 = (s1.zones['1'].hand || []).find(x => x.c === 'CH-0148').i;
+      const c4545 = (s1.zones['1'].hand || []).find(x => x.c === 'CH-4545').i;
+      const sn = (s1.zones['1'].hand || []).filter(x => x.c === 'CH-0260').map(x => x.i);
+      const st1 = (s1.zones['1'].hand || []).find(x => x.c === 'CH-0009').i;
+      const st2 = (s1.zones['1'].hand || []).find(x => x.c === 'CH-0062').i;
+      const oppI = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0009').i;
+      const oppH = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0062').i;
+      await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'manual' }]);
+      await op(c.room, c.t1, '', [
+        { op: 'move', ids: [c148], zone: 'field', slot: 'H' }, // CH-0148 poslimit: wRR/wRR
+        { op: 'move', ids: [c4545], zone: 'field', slot: 'G' }, // CH-4545 poslimit: RRR/RRR
+      ]);
+      await op(c.room, c.t2, '', [
+        { op: 'move', ids: [oppI], zone: 'field', slot: 'I' }, // P1:G 同列正对面
+        { op: 'move', ids: [oppH], zone: 'field', slot: 'H' }, // 异列
+      ]);
+      await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'auto' }]);
+
+      // CH-0148 毒やん：[T] + 2 星 → 选对手 oppH 标 ws='2'
+      await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: c148, n: 0 }, tapIds: [c148], costIds: [st1, st2] }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const r148 = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const pk148 = await op(c.room, c.t1, '', [{ op: 'selectTarget', ids: [oppH] }]);
+      const fOppH = ((pk148.zones['2'] || {}).field || []).find(x => x.i === oppH);
+
+      // CH-4545 サディスト：selfCol 候选仅含同列（c4545 / oppI，不含 c148 / oppH）；选己方 c4545 得 ws='1'
+      await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: c4545, n: 0 }, costIds: [sn[0], sn[1], (s1.zones['1'].hand || []).find(x => x.c === 'CH-4630').i] }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const r45 = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const c45 = (((r45.selection || {}).candidates) || []).map(x => x.i);
+      const pk45 = await op(c.room, c.t1, '', [{ op: 'selectTarget', ids: [c4545] }]);
+      const f45 = ((pk45.zones['1'] || {}).field || []).find(x => x.i === c4545);
+      // 1/turn 拦第 2 次
+      const d45Again = await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: c4545, n: 0 }, costIds: [] }]);
+      chk('T62-07', 'CH-0148「毒やん」(ws=opp) + CH-4545「サディスト」(selfCol, ws=targetOwner, 1/turn)',
+        'oppH 得 nextWakeup(ws="2")；c45 恰含 c4545/oppI；c4545 得 nextWakeup(ws="1")；第 2 次宣言被 1/turn 拦',
+        `oppHFb=${JSON.stringify(fbOf62(fOppH, 'noWakeup'))} c45=${JSON.stringify(c45)} f45Fb=${JSON.stringify(fbOf62(f45, 'noWakeup'))} wAgain=${JSON.stringify(warns62(d45Again))}`,
+        !!fbOf62(fOppH, 'noWakeup') && fbOf62(fOppH, 'noWakeup').ws === '2'
+        && c45.length === 2 && c45.includes(c4545) && c45.includes(oppI)
+        && !!fbOf62(f45, 'noWakeup') && fbOf62(f45, 'noWakeup').ws === '1'
+        && warns62(d45Again).some(m => m.includes('1') || m.includes('次')),
+        'CH-0148 / CH-4545 / CH-4545A 同文入白名单');
+    }
+
+    // T62-08：CH-0433「ガンド」(oppSameCol, n=1) + CH-0070「ピピピ」(同时标对手 ws=2 与自身 ws=1，且 P2 重置不清 P1 标记)
+    {
+      const D1 = ['CH-0433', 'CH-0070', 'CH-0009', 'CH-0062', 'CH-4630', 'CH-1424', 'CH-0260', 'CH-0009', 'CH-0062', 'CH-4630'];
+      const D2 = ['CH-0009', 'CH-0062', 'CH-4630', 'CH-1424', 'CH-0260', 'CH-4804', 'CH-0009', 'CH-0062', 'CH-4630', 'CH-1424'];
+      const c = await mk62('t62-ch433-0070', D1, D2, 7, 'auto');
+      const s1 = await state(c.room, c.t1, '', 0);
+      const s2 = await state(c.room, c.t2, '', 0);
+      const c433 = (s1.zones['1'].hand || []).find(x => x.c === 'CH-0433').i;
+      const c070 = (s1.zones['1'].hand || []).find(x => x.c === 'CH-0070').i;
+      const st1 = (s1.zones['1'].hand || []).find(x => x.c === 'CH-0009').i;
+      const st2 = (s1.zones['1'].hand || []).find(x => x.c === 'CH-0062').i;
+      const oppI = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0009').i; // P1:G 正对面
+      const oppH = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0062').i; // 异列
+      await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'manual' }]);
+      await op(c.room, c.t1, '', [
+        { op: 'move', ids: [c433], zone: 'field', slot: 'G' }, // RRR/wwR
+        { op: 'move', ids: [c070], zone: 'field', slot: 'H' }, // RRw/RRw
+      ]);
+      await op(c.room, c.t2, '', [
+        { op: 'move', ids: [oppI], zone: 'field', slot: 'I' },
+        { op: 'move', ids: [oppH], zone: 'field', slot: 'H' },
+      ]);
+      await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'auto' }]);
+
+      // CH-0433 n=1 oppSameCol：候选仅含 oppI（不含异列 oppH）
+      await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: c433, n: 1 }, tapIds: [c433], costIds: [st1, st2] }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const r433 = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const c433Cands = (((r433.selection || {}).candidates) || []).map(x => x.i);
+      const pk433 = await op(c.room, c.t1, '', [{ op: 'selectTarget', ids: [oppI] }]);
+      const fOppI = ((pk433.zones['2'] || {}).field || []).find(x => x.i === oppI);
+
+      // CH-0070 n=0 ピピピ：[T] 选 oppH -> oppH 得 ws='2'，同时 c070 自己得 ws='1'
+      await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: c070, n: 0 }, tapIds: [c070], costIds: [] }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const pk070 = await op(c.room, c.t1, '', [{ op: 'selectTarget', ids: [oppH] }]);
+      const fOppH = ((pk070.zones['2'] || {}).field || []).find(x => x.i === oppH);
+      const fSelf070 = ((pk070.zones['1'] || {}).field || []).find(x => x.i === c070);
+
+      // P2 开始阶段 wakeupAll 只消费 ws='2'，绝不误清 P1 的 c070(ws='1')
+      await endTurnToP2Start(c.room, c.t1);
+      const afterP2Wake = await op(c.room, c.t2, '', [{ op: 'wakeupAll' }]);
+      const fOppHAfter = ((afterP2Wake.zones['2'] || {}).field || []).find(x => x.i === oppH);
+      const fSelfAfter = ((afterP2Wake.zones['1'] || {}).field || []).find(x => x.i === c070);
+      chk('T62-08', 'CH-0433「ガンド」(oppSameCol) + CH-0070「ピピピ」(selfForbid ws=1 与 opp ws=2 互不误清)',
+        'c433 仅含 oppI；CH-0070 给 oppH(ws=2) 与自身(ws=1)；P2 wakeupAll 清 oppH 但保留 c070 的 ws=1',
+        `c433Cands=${JSON.stringify(c433Cands)} oppI=${oppI} oppIFb=${JSON.stringify(fbOf62(fOppI, 'noWakeup'))} oppHFb=${JSON.stringify(fbOf62(fOppH, 'noWakeup'))} selfFb=${JSON.stringify(fbOf62(fSelf070, 'noWakeup'))} oppHAfter=${fOppHAfter && ('fb' in fOppHAfter)} selfAfter=${JSON.stringify(fbOf62(fSelfAfter, 'noWakeup'))}`,
+        c433Cands.length === 1 && c433Cands[0] === oppI
+        && !!fbOf62(fOppI, 'noWakeup') && fbOf62(fOppI, 'noWakeup').ws === '2'
+        && !!fbOf62(fOppH, 'noWakeup') && fbOf62(fOppH, 'noWakeup').ws === '2'
+        && !!fbOf62(fSelf070, 'noWakeup') && fbOf62(fSelf070, 'noWakeup').ws === '1'
+        && !!fOppHAfter && !('fb' in fOppHAfter)
+        && !!fbOf62(fSelfAfter, 'noWakeup') && fbOf62(fSelfAfter, 'noWakeup').ws === '1',
+        '双角色不同 ws 精确隔离');
+    }
+  }
+
   /* ---------- 汇总 ---------- */
   console.log('\n══════════ 汇总 ══════════');
   const pass = R.filter(x => x.ok).length, fail = R.filter(x => !x.ok);
