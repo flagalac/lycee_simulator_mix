@@ -6,7 +6,7 @@
 #ruleBar { display: inline-flex; align-items: center; gap: 10px; margin-left: 0; }
 .rule-toggle { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--tx2); cursor: pointer; user-select: none; }
 .rule-toggle input { vertical-align: middle; }
-.rule-ind { font-size: 12px; color: var(--tx2); }
+.rule-ind { font-size: 12px; color: var(--tx2); font-variant-numeric: tabular-nums; }
 .rule-ind b { color: var(--tx); }
 .rule-ind .cur { color: var(--acc2); font-weight: 700; }
 .rule-ind.warn5 { color: #ffb84d; }
@@ -37,9 +37,9 @@
 #detailPanel[hidden] { display: none; }
 .dp-box {
   position: fixed;                 /* 相对视口定位，left/top 由脚本夹紧写入 */
-  background: var(--panel); border: 1px solid var(--acc2); border-radius: 14px;
+  background: var(--hud-bg, var(--panel)); border: 1px solid var(--acc2); border-radius: 14px;
   padding: 16px; max-width: min(640px, calc(100vw - 24px)); max-height: 88vh;
-  overflow: auto; box-shadow: 0 12px 40px #000c;
+  overflow: auto; backdrop-filter: blur(8px); box-shadow: var(--hud-shadow, 0 12px 40px #000c);
   pointer-events: auto;            /* 只有面板本体接收事件 */
 }
 .dp-close { position: absolute; right: 10px; top: 10px; z-index: 2; padding: 2px 9px; }

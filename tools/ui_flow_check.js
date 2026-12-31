@@ -4455,6 +4455,8 @@ function tapOps(w) {
 
     /* ── T57-01 ~ T57-04（T-057）：主动能力开链 + 手牌费用 costIds + G1 道具能力 + 基本能力 + fb/gr 状态角标 ── */
     w35.eval('clearInterval(polling);');
+    // 先把 rm35 房间本身切到 auto（避免 T57-01 的真实服务端回包把 S.mode 冲回 manual，引发 T57-02 竞态）
+    await w35.eval(`(async () => { if ((S && S.mode) !== 'auto') await LyceeApp.op({ op: 'setMode', mode: 'auto' }); })()`);
     await w35.eval(`fetchAbilities(['CH-4231', 'CH-1071', 'IT-0054', 'CH-0067'])`);
     const inject57 = () => w35.eval(`
       S.mode = 'auto'; S.chain = null; S.selection = null;
@@ -4503,6 +4505,7 @@ function tapOps(w) {
       '补齐「服务端有 declare ability + 前端无主动开链与 costIds 入口」缺口');
 
     // T57-02：G1 道具授予能力 IT-0054（木登り，src:'item', srcI:502）
+    await sleep(250);
     inject57();
     sent35.length = 0;
     w35.eval(`fieldCardMenu('1', S.zones['1'].field[0]);`);
@@ -4523,6 +4526,7 @@ function tapOps(w) {
       'G1 道具授予能力通过 act=abilities itemGrants 下发，前端零硬编码');
 
     // T57-03：基本能力入口（CH-0067 エスケープ）
+    await sleep(250);
     inject57();
     sent35.length = 0;
     w35.eval(`fieldCardMenu('1', S.zones['1'].field[2]);`);
@@ -4538,6 +4542,56 @@ function tapOps(w) {
       'Q2=A：将基本能力统一接入角色右键菜单');
 
     w35.eval('startPolling();');
+
+    /* ── TH-01 ~ TH-03：多主题切换底座与红线校验（web/themes.css + web/theme.js）── */
+    {
+      const thCss = fs.readFileSync(path.join(ROOT, 'web', 'themes.css'), 'utf8');
+      const thJs = fs.readFileSync(path.join(ROOT, 'web', 'theme.js'), 'utf8');
+      const badProps = [];
+      for (const blk of (thCss.match(/html\[data-theme="[^"]+"\]\s*\{[^}]*\}/g) || [])) {
+        for (const prop of ['position', 'width', 'height', 'top', 'left', 'right', 'bottom', 'z-index', 'pointer-events', 'transform', '--tbH']) {
+          const re = new RegExp('(^|[;\\s])' + prop + '\\s*:', 'm');
+          if (re.test(blk)) badProps.push(prop);
+        }
+      }
+      chk('TH-01', 'themes.css 红线守门：4 套主题 Token 齐全且严禁包含任何布局属性或覆盖 --tbH',
+        '含 tcg-dark/cyber/tabletop/classic 4 个选择器块；零非法布局属性；theme.js 不含 innerHTML',
+        `blocks=${(thCss.match(/html\[data-theme="[^"]+"\]/g) || []).length} badProps=${JSON.stringify(badProps)} hasInnerHTML=${/innerHTML/.test(thJs)}`,
+        ['tcg-dark', 'cyber', 'tabletop', 'classic'].every(id => thCss.includes(`data-theme="${id}"`))
+        && badProps.length === 0 && !/innerHTML/.test(thJs),
+        '49 号方案 §2 红线：主题变量物理隔离布局属性与动态 --tbH，DOM 构造禁用 innerHTML');
+
+      // 在当前页面注入 theme.js 并校验控件与持久化同步
+      w35.eval(thJs);
+      const apiTh = w35.LyceeTheme;
+      const selEl = w35.document.getElementById('themeSel');
+      const btnEl = w35.document.getElementById('btnThemeCycle');
+      const ids = apiTh ? apiTh.list().map(x => x.id) : [];
+      apiTh && apiTh.set('tabletop');
+      const afterSet = w35.document.documentElement.dataset.theme;
+      const savedSet = w35.localStorage.getItem('lycee_theme');
+      const selVal = selEl ? selEl.value : '';
+      const btnTxt = btnEl ? btnEl.textContent : '';
+      const afterNext = apiTh ? apiTh.next() : '';
+      chk('TH-02', 'theme.js 运行期：暴露 LyceeTheme API，#themeSel 与 #btnThemeCycle 挂载并双向同步 localStorage',
+        'list 含 4 主题；set("tabletop") 更新 data-theme/localStorage/#themeSel/#btnThemeCycle；next() 切到 "classic"',
+        `ids=${JSON.stringify(ids)} afterSet=${afterSet} saved=${savedSet} selVal=${selVal} btnTxt=${JSON.stringify(btnTxt)} afterNext=${afterNext}`,
+        JSON.stringify(ids) === '["tcg-dark","cyber","tabletop","classic"]'
+        && afterSet === 'tabletop' && savedSet === 'tabletop'
+        && selVal === 'tabletop' && btnTxt.includes('实体绒布')
+        && afterNext === 'classic',
+        '主题切换零重渲染，大厅 #authBar 与桌面 #tbMoreMenu 共用同一状态');
+
+      // 跨标签页 storage 事件同步
+      w35.dispatchEvent(new w35.StorageEvent('storage', { key: 'lycee_theme', newValue: 'cyber' }));
+      const afterStorage = w35.document.documentElement.dataset.theme;
+      const btnTxt2 = btnEl ? btnEl.textContent : '';
+      chk('TH-03', 'theme.js 跨标签页同步：收到 storage 事件后自动更新 data-theme 与控件文案',
+        'data-theme="cyber" 且 #btnThemeCycle 文案含「战术赛博」',
+        `afterStorage=${afterStorage} btnTxt=${JSON.stringify(btnTxt2)}`,
+        afterStorage === 'cyber' && btnTxt2.includes('战术赛博'),
+        'storage 事件驱动多开标签页主题一致');
+    }
 
     c35.dom.window.close();
   }

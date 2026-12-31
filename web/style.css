@@ -1,20 +1,26 @@
 :root{
-  --bg:#16181d; --panel:#1f232b; --panel2:#262b35; --line:#3a4150;
-  --tx:#e8eaf0; --tx2:#9aa3b2; --acc:#e8543f; --acc2:#f0917b; --ok:#5dbb7e;
+  --font-main:system-ui,-apple-system,"PingFang SC","Hiragino Sans","Yu Gothic UI","Microsoft Yahei",sans-serif;
+  --bg:#16181d; --panel:#1f232b; --panel2:#262b35; --line:#3a4150; --line-soft:#2c313c;
+  --tx:#e8eaf0; --tx2:#9aa3b2; --acc:#e8543f; --acc2:#f0917b; --cyan:#7ecbe0; --gold:#ffe9a8; --ok:#5dbb7e;
   /* 顶栏真实高度（px）。52 只是「一行、不折行」时的缺省值；窄屏 (#tbMain 的 flex-wrap) 会折成
      两行甚至三行，那个高度只有实测才知道 —— 由 rules.js 的 syncTopbarH() 每帧写回这里。
      所有「贴着顶栏下沿」的 fixed/absolute 元素一律用它，不要写死数字（#logPanel 曾写死 52px，
      结果 ≤1100px 折行后整块盖住顶栏里的 #ruleExpl）。 */
   --tbH: 52px;
 }
-*{box-sizing:border-box}
+*{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+*::-webkit-scrollbar{width:7px;height:7px}
+*::-webkit-scrollbar-track{background:transparent}
+*::-webkit-scrollbar-thumb{background:var(--line);border-radius:4px}
+*::-webkit-scrollbar-thumb:hover{background:var(--acc2)}
 /* [hidden] 兜底：UA 的 [hidden]{display:none} 会被下方 `#creatorOverlay/#modal{display:flex}` 覆盖，
  * 导致这两个全屏层「hidden 了也照样显示」。加 !important 保证 hidden 语义始终生效。 */
 [hidden]{display:none!important}
-body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.5 system-ui,"Microsoft Yahei",sans-serif;overflow:hidden}
-button{background:var(--panel2);color:var(--tx);border:1px solid var(--line);border-radius:6px;padding:5px 12px;cursor:pointer;font-size:13px}
+body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.5 var(--font-main,system-ui,"Microsoft Yahei",sans-serif);overflow:hidden}
+button{background:var(--panel2);color:var(--tx);border:1px solid var(--line);border-radius:6px;padding:5px 12px;cursor:pointer;font-size:13px;box-shadow:var(--panel-highlight,none);transition:border-color .15s,filter .15s}
 button:hover{border-color:var(--acc2)}
-button.primary{background:var(--acc);border-color:var(--acc);color:#fff}
+button.primary{background:var(--btn-grad,var(--acc));border-color:var(--acc);color:#fff}
+button.primary:hover{filter:brightness(1.08)}
 input,select{background:var(--panel2);border:1px solid var(--line);color:var(--tx);border-radius:6px;padding:5px 8px;font-size:13px}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:6px 0}
 .screen{height:100vh;display:flex;flex-direction:column}
@@ -37,16 +43,16 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 #paneOnline{flex:0 1 560px;max-width:620px}
 #paneBuilder{flex:1 1 100%}
 .lg-pane[hidden]{display:none}
-.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;box-shadow:var(--panel-highlight,none)}
 /* 空房引导：给一个可直接点的入口 + 一人演练说明 */
-.roomempty{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:18px 14px;border:1px dashed var(--line);border-radius:10px;background:var(--panel2)}
+.roomempty{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:18px 14px;border:1px dashed var(--line);border-radius:10px;background:var(--panel2);box-shadow:var(--panel-highlight,none)}
 .roomempty .re-title{font-weight:700;color:var(--tx)}
 .roomempty .re-desc{font-size:12px;color:var(--tx2);line-height:1.6}
 .panel label{display:flex;gap:8px;align-items:center;margin:8px 0}
 .roomlist{margin-top:10px;max-height:300px;overflow:auto}
-.roomitem{display:flex;gap:10px;align-items:center;padding:7px 10px;border:1px solid var(--line);border-radius:8px;margin-bottom:6px;cursor:pointer}
-.roomitem:hover{border-color:var(--acc2)}
-.roomitem .rid{font-weight:700;color:var(--acc2);letter-spacing:2px}
+.roomitem{display:flex;gap:10px;align-items:center;padding:8px 12px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;margin-bottom:6px;cursor:pointer;box-shadow:var(--panel-highlight,none);transition:border-color .15s,background-color .15s}
+.roomitem:hover{border-color:var(--acc2);background:var(--panel)}
+.roomitem .rid{font-weight:700;color:var(--gold,var(--acc2));letter-spacing:2px;font-variant-numeric:tabular-nums}
 .decktools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
 .creator{display:flex;gap:10px;height:52vh}
 .creator .col{flex:1;display:flex;flex-direction:column;min-width:0}
@@ -56,10 +62,10 @@ h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 .crow{position:relative;display:grid;
   grid-template-columns:30px 84px minmax(0,1fr) 44px 96px 44px 88px;
   align-items:center;gap:8px;
-  padding:4px 8px;border-bottom:1px solid #2c313c;cursor:pointer;font-size:13px}
-.crow:hover{background:#2f3542}
+  padding:4px 8px;border-bottom:1px solid var(--line-soft,#2c313c);cursor:pointer;font-size:13px}
+.crow:hover{background:var(--panel)}
 .crow img{width:30px;height:42px;object-fit:cover;border-radius:3px;flex:none}
-.crow .cid{color:var(--acc2);font-family:monospace;font-size:12px;width:84px;flex:none}
+.crow .cid{color:var(--acc2);font-family:monospace;font-size:12px;width:84px;flex:none;font-variant-numeric:tabular-nums}
 /* 卡名格：min-width:0 + 截断点号，否则超长卡名会顶开 1fr 轨道，后面的列起点跟着漂 */
 .crow .cname{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* 属性图标格定宽：不再 margin-left:auto 与 .vcount 抢空间（根因 1）；多属性时截断而非撑破 */
@@ -122,8 +128,8 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
 #topbar{display:block;padding:6px 10px;background:var(--panel);border-bottom:1px solid var(--line);flex:none}
 #tbMain{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 #tbMoreMenu{position:absolute;right:10px;top:calc(100% + 4px);z-index:58;display:flex;flex-direction:column;gap:4px;
-  min-width:170px;padding:6px;background:rgba(12,15,20,.97);border:1px solid var(--line);border-radius:10px;
-  box-shadow:0 10px 28px #000c}
+  min-width:170px;padding:6px;background:var(--hud-bg,rgba(12,15,20,.97));border:1px solid var(--line);border-radius:10px;
+  backdrop-filter:blur(6px);box-shadow:var(--hud-shadow,0 10px 28px #000c)}
 /* 必须显式写：上面那条给了 display:flex，会压过 UA 的 [hidden]{display:none}
    （文件顶部虽有 [hidden]{display:none!important} 兜底，但那条是全局补丁，不该被当作本组件的依赖
     —— .zone.pile 的 position:absolute 救命规则踩过同一类坑） */
@@ -139,12 +145,13 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
 /* 观战门禁：禁用态要一眼看出「点不动」，而不是点了没反应 */
 #topbar button:disabled{opacity:.4;cursor:not-allowed;border-color:var(--line);filter:grayscale(1)}
 #topbar button:disabled:hover{border-color:var(--line)}
-#tableWrap{flex:1;overflow:hidden;position:relative;background:
-  radial-gradient(circle at 50% 50%, #23303a 0%, #141a20 70%)}
+#tableWrap{flex:1;overflow:hidden;position:relative;
+  background:var(--table-pattern,none),var(--table-bg,radial-gradient(circle at 50% 50%,#23303a 0%,#141a20 70%));
+  background-size:var(--table-pattern-size,auto),100% 100%}
 #table{position:absolute;left:50%;top:50%;width:1600px;height:900px;transform-origin:center}
-.zone{position:absolute;border:1.5px dashed #4a5568;border-radius:10px;background:#1b222b99}
-.zone .zlabel{position:absolute;top:2px;left:8px;font-size:11px;color:#8fa0b5;pointer-events:none}
-.zone .zcount{position:absolute;top:2px;right:8px;font-size:12px;color:var(--acc2);font-weight:700;pointer-events:none}
+.zone{position:absolute;border:var(--zone-border,1.5px dashed #4a5568);border-radius:10px;background:var(--zone-bg,#1b222b99);box-shadow:var(--zone-shadow,none)}
+.zone .zlabel{position:absolute;top:2px;left:8px;font-size:11px;color:var(--tx2,#8fa0b5);pointer-events:none}
+.zone .zcount{position:absolute;top:2px;right:8px;font-size:12px;color:var(--acc2);font-weight:700;pointer-events:none;font-variant-numeric:tabular-nums}
 /* ⚠️ 这里**不能**写 .pile{position:relative}：
    .zone 与 .pile 是同一个元素（app.js: className='zone pile'），两者同权重(0,1,0)，
    后出现的 .pile 会把 .zone 的 position:absolute 覆盖成 relative ——
@@ -154,7 +161,7 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
 .zone.pile{position:absolute}
 /* v1.1：卡组/墓地是竖栏里的两块（当时 260×130；v2.3.1 起为 130×170，见下面紧跟的一节），卡图挪到右下角 —— 居中会压住快捷条与计数。
    ⚠️ 区的宽高一律由 app.js 按 ZR 内联写入，这里不许写死 width/height：写死会让 ZR 的改动在浏览器里不生效（jsdom 测不出来）。 */
-.pile img{position:absolute;right:10px;bottom:8px;width:72px;height:100px;object-fit:cover;border-radius:5px;box-shadow:0 0 0 1px #000,0 2px 6px #0009}
+.pile img{position:absolute;right:10px;bottom:8px;width:72px;height:100px;object-fit:cover;border-radius:5px;box-shadow:var(--deck-stack,0 0 0 1px #000,0 2px 6px #0009)}
 /* ── v2.3.1（docs/16 §9）：卡组/墓地收窄成 130×170（正好一个场地格子，等宽于 CELL_W）───────────
    上面那条 .pile img 是按 v1.1 的 260 宽竖栏调的（right:10px + 72×100，图贴右下角躲开快捷条）；
    130 宽下它会：① 图右缘 120、左缘 48，视觉上明显偏右；② 底部快捷条「抽1/抽5/洗/看顶」合计约 147px
@@ -186,8 +193,8 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
 .pile[data-zone="tapped"] img{transform:rotate(90deg)}
 /* 无 JS 兜底：上半屏（对手）的横置卡同样要叠上 180° → 270°（app.js 的内联 transform 优先级更高） */
 .pile[data-zone="tapped"][data-vslot="2"] img{transform:rotate(270deg)}
-.cardimg{position:absolute;width:84px;height:118px;border-radius:6px;box-shadow:0 2px 8px #000a;cursor:grab;user-select:none;touch-action:none}
-.cardimg.sel{outline:3px solid var(--acc)}
+.cardimg{position:absolute;width:84px;height:118px;border-radius:6px;box-shadow:var(--card-shadow,0 2px 8px #000a);cursor:grab;user-select:none;touch-action:none}
+.cardimg.sel{outline:2.5px solid var(--acc);outline-offset:1px;box-shadow:0 0 14px rgba(232,84,63,.45),var(--card-shadow,0 2px 8px #000a)}
 .cardimg.facedown{background:#26303d}
 .cardimg.opp{pointer-events:none}
 .token{position:absolute;background:#ffe9a8;color:#43310a;border-radius:6px;padding:2px 8px;font-size:13px;font-weight:700;box-shadow:0 2px 6px #0008;cursor:grab;max-width:220px}
@@ -196,9 +203,9 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
 
 /* menus / dialogs */
 #modal{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center;z-index:60}
-.modalbox{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;min-width:260px}
+.modalbox{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;min-width:260px;box-shadow:var(--hud-shadow,0 12px 36px #000c)}
 .mitem{display:block;width:100%;text-align:left;padding:8px 14px;margin:2px 0}
-#jankenPanel{position:fixed;left:50%;top:40%;transform:translate(-50%,-50%);background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px 24px;z-index:70;text-align:center}
+#jankenPanel{position:fixed;left:50%;top:40%;transform:translate(-50%,-50%);background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px 24px;z-index:70;text-align:center;box-shadow:var(--hud-shadow,0 12px 36px #000c)}
 #jankenBtns button{font-size:22px;padding:10px 18px;margin:0 8px}
 #jankenState{margin:10px 0;color:var(--acc2);min-height:22px}
 #peekPanel{position:fixed;right:16px;bottom:16px;width:420px;max-height:60vh;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px;z-index:55;overflow:auto}
@@ -224,9 +231,9 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
 .curvewrap .clabel{color:var(--tx2);font-size:11px;flex:none}
 .costcurve{display:flex;align-items:flex-end;gap:8px;height:80px}
 .costcurve .ccol{display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;width:22px}
-.costcurve .cval{font-size:11px;color:var(--tx);font-family:monospace}
-.costcurve .cbar{width:14px;border-radius:3px 3px 0 0;min-height:1px;margin:2px 0;transition:height .15s}
-.costcurve .clab{font-size:11px;color:var(--tx2)}
+.costcurve .cval{font-size:11px;color:var(--tx);font-family:monospace;font-variant-numeric:tabular-nums}
+.costcurve .cbar{width:14px;border-radius:3px 3px 0 0;min-height:1px;margin:2px 0;background:var(--btn-grad,var(--acc2));transition:height .15s}
+.costcurve .clab{font-size:11px;color:var(--tx2);font-variant-numeric:tabular-nums}
 /* 变体折叠开关 */
 .foldtoggle{display:flex;align-items:center;gap:4px;font-size:12px;color:var(--tx2);cursor:pointer;user-select:none}
 .foldtoggle input{vertical-align:middle}
@@ -261,14 +268,14 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
    只新增规则、不改既有样式；配色沿用本文件顶部暗色变量（#table 是深色桌布，浅底深字在此不适用）。 */
 /* 格位容器是纯布局底纹：必须 pointer-events:none，否则会吃掉格内卡片的拖拽与右键
    （卡图渲染在 .zone 上、与 .slot-cell 是兄弟节点，不会被这条规则连带失效） */
-.slot-cell{position:absolute;border:1.5px dashed #46536b;border-radius:10px;background:#1b222b66;pointer-events:none}
+.slot-cell{position:absolute;border:1px solid var(--line);border-radius:10px;background:var(--zone-bg,#1b222b66);pointer-events:none}
 /* P1b：前卫(AF=G/H/I) 暖 / 后卫(DF=J/K/L) 冷 低透明底色，只加语义不夺焦点。
    ⚠️ 不改 pointer-events（保持 none）、不加 data-zone（不破坏七区契约）。 */
-.slot-cell[data-row="af"]{background:rgba(232,84,63,.04);border-color:rgba(232,84,63,.28)}
-.slot-cell[data-row="df"]{background:rgba(126,203,224,.04);border-color:rgba(126,203,224,.28)}
+.slot-cell[data-row="af"]{background:var(--slot-af-bg,rgba(232,84,63,.04));border-color:var(--slot-af-bd,rgba(232,84,63,.28))}
+.slot-cell[data-row="df"]{background:var(--slot-df-bg,rgba(126,203,224,.04));border-color:var(--slot-df-bd,rgba(126,203,224,.28))}
 /* P1b：战斗身份外发光。只加修饰，不覆盖 .cardimg 的 left/top/width/height/z-index（全由 app.js 内联给）。 */
-.cardimg.battle-attacker{box-shadow:0 0 0 2px #e8543f,0 0 14px rgba(232,84,63,.75)}
-.cardimg.battle-defender{box-shadow:0 0 0 2px #7ecbe0,0 0 14px rgba(126,203,224,.75)}
+.cardimg.battle-attacker{box-shadow:0 0 0 2px var(--acc,#e8543f),0 0 14px rgba(232,84,63,.75)}
+.cardimg.battle-defender{box-shadow:0 0 0 2px var(--cyan,#7ecbe0),0 0 14px rgba(126,203,224,.75)}
 /* z-index 42：高于战场地卡(1~7)与格位，低于 HUD(45) / log(50) / peek(55) / modal(60)。 */
 .battle-arrow-layer{position:absolute;left:0;top:0;width:1600px;height:900px;pointer-events:none;z-index:42}
 /* 格徽标「G 前·左」：绝对定位在左上，永不参与命中测试 */
@@ -329,8 +336,8 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
   max-width:min(420px,36vw);overflow:hidden;font-size:11px;line-height:1.5}
 #ruleRel[hidden]{display:none}
 .rule-rel-chip{flex:0 1 auto;min-width:0;max-width:100%;display:inline-block;
-  padding:1px 8px;border-radius:10px;border:1px solid var(--line);
-  background:var(--tx);color:var(--bg);font-size:11px;font-weight:700;
+  padding:1px 8px;border-radius:10px;border:1px solid var(--chip-bd,var(--line));
+  background:var(--chip-bg,var(--tx));color:var(--chip-tx,var(--bg));font-size:11px;font-weight:700;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
 .rule-rel-chip.rel-order{border-color:#7ecbe0;border-left-width:4px}
 .rule-rel-chip.rel-adj{border-color:#ffd76a;border-left-width:4px;border-left-style:dashed}
@@ -348,8 +355,8 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
   display:flex;flex-direction:column;align-items:flex-end;gap:3px;
   max-width:min(430px,38vw);pointer-events:none}
 #ruleHintFloat[hidden]{display:none}
-#ruleHintFloat > span{max-width:100%;padding:2px 8px;border:1px solid var(--line);
-  border-radius:6px;background:rgba(12,15,20,.86);color:var(--tx2);
+#ruleHintFloat > span{max-width:100%;padding:2px 8px;border:1px solid var(--hud-bd,var(--line));
+  border-radius:6px;background:var(--hud-bg,rgba(12,15,20,.86));color:var(--tx2);backdrop-filter:blur(4px);
   font-size:10px;font-weight:400;line-height:1.45;pointer-events:none}
 
 /* ══ P4 按卡解释（#ruleExpl，docs/19 §4-3）══
@@ -410,8 +417,8 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
      · overflow:hidden —— 滚动交给 #logContent，面板自身不滚（标题行才不会被滚走） */
 #logPanel{position:fixed;left:auto;right:8px;top:calc(var(--tbH) + 4px);bottom:8px;width:280px;max-height:none;
   display:flex;flex-direction:column;overflow:hidden;padding:8px;z-index:50;font-size:12px;
-  background:rgba(12,15,20,.88);border:1px solid var(--line);border-radius:10px;
-  box-shadow:0 6px 24px #000a}
+  background:var(--log-bg,rgba(12,15,20,.88));border:1px solid var(--line);border-radius:10px;
+  backdrop-filter:blur(6px);box-shadow:0 6px 24px #000a}
 /* flex:1 + min-height:0 是「父级定高、子级滚动」的必备组合：
    少了 min-height:0，flex 子项会以内容高度撑破父容器，overflow:auto 永远不触发 */
 #logContent{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
@@ -474,14 +481,14 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
   pointer-events:none;max-width:1180px;width:max-content}
 .hud-action-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center;
   min-height:34px;padding:3px 14px;border-radius:11px;
-  background:rgba(18,22,30,.92);backdrop-filter:blur(6px);
-  border:1px solid rgba(126,203,224,.45);box-shadow:0 6px 20px rgba(0,0,0,.45);
-  font-size:13px;color:#e8eaf0;pointer-events:auto}
-.hud-action-bar.battle-bar{border-color:rgba(232,84,63,.55)}
+  background:var(--hud-bg,rgba(18,22,30,.92));backdrop-filter:blur(6px);
+  border:1px solid var(--hud-bd,rgba(126,203,224,.45));box-shadow:var(--hud-shadow,0 6px 20px rgba(0,0,0,.45));
+  font-size:13px;color:var(--tx,#e8eaf0);pointer-events:auto}
+.hud-action-bar.battle-bar{border-color:var(--acc,rgba(232,84,63,.55))}
 .decl-chain-text{font-size:13px;font-weight:600;line-height:1.35}
 .decl-chain-btn{height:28px;padding:0 12px;font-size:12px;font-weight:700;border-radius:7px}
 /* 主/次按钮分级：primary 只给「推进当前流程」的那一个按钮，其余保持中性描边。 */
-.decl-chain-btn.primary{background:var(--acc);border-color:var(--acc);color:#fff}
+.decl-chain-btn.primary{background:var(--btn-grad,var(--acc));border-color:var(--acc);color:#fff}
 .decl-chain-btn.primary:hover:not(:disabled){filter:brightness(1.08)}
 .decl-chain-btn.primary:disabled{background:var(--panel2);border-color:var(--line);color:var(--tx2);opacity:.6}
 
@@ -586,26 +593,25 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
    与 §S2 的 .rule-rel-chip 同一口径，才不会在暗色顶栏里冒出一块深色面板。 */
 #turnBar{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;
   max-width:min(560px,46vw);min-width:0;margin:0;padding:2px 8px;
-  border:1px solid var(--line);border-radius:12px;background:rgba(232,234,240,.05);
+  border:1px solid var(--chip-bd,var(--line));border-radius:12px;background:var(--panel2,rgba(232,234,240,.05));
   font-size:11px;line-height:1.5;vertical-align:middle}
 #turnBar[hidden]{display:none}
 /* 四种 chip 共用一枚胶囊：pointer-events:none 是硬要求 ——
    它们是纯指示器，能接收事件就会挡住顶栏按钮（本项目反复踩过） */
 .turn-phase,.turn-tp,.turn-ntp,.turn-done{flex:0 1 auto;min-width:0;
-  display:inline-block;padding:1px 8px;border-radius:10px;border:1px solid var(--line);
-  background:var(--tx);color:var(--bg);font-size:11px;font-weight:700;
+  display:inline-block;padding:1px 8px;border-radius:10px;border:1px solid var(--chip-bd,var(--line));
+  background:var(--chip-bg,var(--tx));color:var(--chip-tx,var(--bg));font-size:11px;font-weight:700;
   line-height:1.5;white-space:nowrap;pointer-events:none}
-/* 已过 / 未到：只降透明度，底色仍是浅底（不退回深色） */
-.turn-pre{opacity:.42}
-.turn-post{opacity:.62}
-/* 当前阶段：强调色描边(--acc) + 淡底(--acc2) + 深字 + 外圈光晕，四处同时变 → 一眼定位。
-   刻意不把背景做成实心 --acc：那条留给 .turn-todo（强制待办），两者必须分得开 */
-.turn-phase-cur{background:var(--acc2);border:2px solid var(--acc);font-weight:800;opacity:1;
-  box-shadow:0 0 0 2px rgba(232,84,63,.18)}
-/* TP / NTP（规则 958/960）：自ターン vs 相手ターン 靠**底色**区分，
-   不能只靠文字 —— 两个片假名标签在快速扫视时很容易看反 */
-.turn-tp{background:var(--acc2);border-color:var(--acc)}
-.turn-ntp{background:var(--tx2)}
+/* 已过 / 未到：只降透明度 */
+.turn-pre{opacity:.48}
+.turn-post{opacity:.68}
+/* 当前阶段：消费主题 --chip-cur-* token，消除暗色顶栏白纸片割裂感 */
+.turn-phase-cur{background:var(--chip-cur-bg,var(--acc2));color:var(--chip-cur-tx,var(--bg));
+  border:1.5px solid var(--chip-cur-bd,var(--acc));font-weight:800;opacity:1;
+  box-shadow:0 0 0 2px rgba(232,84,63,.16)}
+/* TP / NTP（规则 958/960）：自ターン vs 相手ターン 靠底色与描边区分 */
+.turn-tp{background:var(--chip-cur-bg,var(--acc2));color:var(--chip-cur-tx,var(--bg));border-color:var(--chip-cur-bd,var(--acc))}
+.turn-ntp{background:var(--chip-bg,var(--tx2));color:var(--tx2);border-color:var(--chip-bd,var(--line))}
 /* 抽牌待办（规则 1005 抽 2 / 1007「強制」）：实心强调色 + 白字 + 2px 描边。
    ⚠️ 2026-10-30：这里从「不可点的 chip」改成**按钮本身**。
    旧版是「红 chip 说明 + 旁边一枚普通按钮」，两枚都像按钮、说的是同一件事 ——
@@ -620,7 +626,7 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
   color:#fff;filter:brightness(1.12)}
 /* 已抽过：灰 chip（不可点）。留着它是为了让玩家知道「这一步做过、不是按钮坏了」，
    而不是让待办凭空消失 —— 凭空消失最容易被当成刷新丢状态。 */
-.turn-done{background:var(--tx2);opacity:.72;font-weight:700}
+.turn-done{background:var(--chip-bg,var(--tx2));color:var(--tx2,var(--bg));border-color:var(--line-soft,var(--line));opacity:.85;font-weight:700}
 .turn-done::before{content:"✓ ";font-weight:800}
 /* 面包屑里的非 chip 零件（rules.js 实产：ターン N / │ / → / 阶段组）。
    它们不是状态指示，故不加底色，只做弱化与不换行；全部 pointer-events:none */
@@ -640,13 +646,12 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
 #btnPhaseNext,#btnTurnPass,#btnWarmup,.turn-btn{height:20px;min-width:0;padding:0 7px;margin:0;
   display:inline-flex;align-items:center;justify-content:center;
   font-size:11px;line-height:1;white-space:nowrap;border-radius:5px;
-  background:var(--tx);color:var(--bg);border:1px solid var(--line);cursor:pointer}
-#btnPhaseNext:hover,#btnTurnPass:hover,#btnWarmup:hover,.turn-btn:hover{background:var(--acc2);border-color:var(--acc);color:var(--bg)}
+  background:var(--chip-bg,var(--tx));color:var(--chip-tx,var(--bg));border:1px solid var(--chip-bd,var(--line));cursor:pointer}
+#btnPhaseNext:hover,#btnTurnPass:hover,#btnWarmup:hover,.turn-btn:hover{background:var(--chip-cur-bg,var(--acc2));border-color:var(--chip-cur-bd,var(--acc));color:var(--chip-cur-tx,var(--bg))}
 #btnPhaseNext:active,#btnTurnPass:active,#btnWarmup:active,.turn-btn:active{transform:translateY(1px)}
-/* 置灰态：中灰底(var(--tx2)，非深色面板) + 降透明 + grayscale + not-allowed，
-   与可用态「实心浅底 + 深字」差异明显。既有 `#topbar button:disabled` 的 opacity/.4 仍生效 */
+/* 置灰态：中灰底 + 降透明 + grayscale + not-allowed */
 #btnPhaseNext:disabled,#btnTurnPass:disabled,#btnWarmup:disabled,.turn-btn:disabled{
-  background:var(--tx2);color:var(--bg);border-color:var(--line);
+  background:var(--panel2,var(--tx2));color:var(--tx2,var(--bg));border-color:var(--line);
   opacity:.5;cursor:not-allowed;filter:grayscale(1)}
 
 /* ═══════════ v1.3 §12-B [T] 代償支付角标（规则 1282-1296）══════════
@@ -923,7 +928,8 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
   color:#e4d6f7;
 }
 @media (prefers-reduced-motion: reduce){
-  .badge-down{animation:none}
+  .badge-down,.zone[data-zone="hand"].hand-over{animation:none}
+  button,.roomitem,.costcurve .cbar,.gcard{transition:none}
 }
 /* 结束阶段手牌超限：整块手牌区高亮（只是提示，写入口仍是 #btnHandAdjust） */
 .zone[data-zone="hand"].hand-over{

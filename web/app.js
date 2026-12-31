@@ -446,9 +446,9 @@ function toast(msg, ms) {
   if (!t) {
     t = document.createElement('div'); t.id = 'lyceeToast';
     t.style.cssText = 'position:fixed;left:50%;bottom:30px;transform:translateX(-50%);z-index:99999;' +
-      'padding:9px 18px;border-radius:10px;background:rgba(18,24,32,.95);color:#e9eff7;font-size:13px;' +
-      'box-shadow:0 6px 22px rgba(0,0,0,.4);pointer-events:none;opacity:0;transition:opacity .18s;' +
-      'border:1px solid rgba(255,255,255,.12);max-width:70vw;text-align:center';
+      'padding:9px 18px;border-radius:10px;background:var(--hud-bg,rgba(18,24,32,.95));color:var(--tx,#e9eff7);font-size:13px;' +
+      'box-shadow:var(--hud-shadow,0 6px 22px rgba(0,0,0,.4));pointer-events:none;opacity:0;transition:opacity .18s;' +
+      'border:1px solid var(--hud-bd,rgba(255,255,255,.12));max-width:70vw;text-align:center';
     document.body.appendChild(t);
   }
   t.textContent = msg; t.style.opacity = '1';
@@ -1082,7 +1082,7 @@ function showNetFlag(n) {
   let el = document.getElementById('netFlag');
   if (!el) { el = document.createElement('span'); el.id = 'netFlag'; bar.appendChild(el); }
   el.textContent = `● 连接中断 · 重试中（第 ${n} 次）`;
-  el.style.cssText = 'color:#ff5a6a;font-weight:700;margin-left:8px';
+  el.style.cssText = 'color:var(--acc,#ff5a6a);font-weight:700;margin-left:8px';
   netFlagged = true;
 }
 function clearNetFlag() {
@@ -2032,8 +2032,8 @@ function paintBattleArrow(t) {
   svg.setAttribute('viewBox', '0 0 1600 900');
   // 箭头 marker id 固定：每次重绘都是新 SVG，旧 marker 随 innerHTML='' 一起消失，不会重复定义。
   svg.innerHTML = `<defs><marker id="btlArrowHead" markerWidth="10" markerHeight="10" refX="7" refY="3.5" orient="auto">
-    <polygon points="0 0, 8 3.5, 0 7" fill="#e8543f"/></marker></defs>
-    <line x1="${ax}" y1="${ay}" x2="${dx}" y2="${dy}" stroke="#e8543f" stroke-width="3"
+    <polygon points="0 0, 8 3.5, 0 7" fill="var(--acc,#e8543f)"/></marker></defs>
+    <line x1="${ax}" y1="${ay}" x2="${dx}" y2="${dy}" stroke="var(--acc,#e8543f)" stroke-width="3"
       stroke-dasharray="8 5" stroke-linecap="round" marker-end="url(#btlArrowHead)"/>`;
   t.appendChild(svg);
 }

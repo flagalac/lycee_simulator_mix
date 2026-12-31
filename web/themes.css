@@ -1,0 +1,217 @@
+/* themes.css — 多样式风格 Token 层（纯视觉变量，不触碰任何布局几何契约）
+ * 内置 4 套主题：
+ *   tcg-dark : 日系精工（默认）
+ *   cyber    : 战术赛博
+ *   tabletop : 实体绒布
+ *   classic  : 原版经典（保留初始暗灰）
+ * 红线：严禁写入 position / width / height / top / left / right / bottom / z-index / pointer-events / transform，
+ *       也不覆盖动态测得的 --tbH。
+ */
+
+html[data-theme="tcg-dark"] {
+  --font-main: system-ui, -apple-system, "PingFang SC", "Hiragino Sans", "Yu Gothic UI", "Microsoft Yahei", sans-serif;
+  --bg: #0c1018;
+  --panel: #131a27;
+  --panel2: #1a2335;
+  --line: rgba(148, 174, 214, 0.24);
+  --line-soft: rgba(148, 174, 214, 0.12);
+  --tx: #eef2fa;
+  --tx2: #93a4c0;
+  --acc: #e5534b;
+  --acc2: #f49b8a;
+  --cyan: #67c8e5;
+  --gold: #dfc07c;
+  --ok: #52c48c;
+
+  --table-bg:
+    radial-gradient(ellipse 75% 48% at 50% 0%, rgba(75, 134, 198, 0.15) 0%, transparent 70%),
+    radial-gradient(ellipse 75% 48% at 50% 100%, rgba(223, 192, 124, 0.11) 0%, transparent 70%),
+    radial-gradient(circle at 50% 50%, #172235 0%, #0d1320 75%);
+  --table-pattern: url("data:image/svg+xml,%3Csvg width='36' height='36' viewBox='0 0 36 36' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M18 0L36 18L18 36L0 18Z' fill='none' stroke='%2394aed6' stroke-opacity='0.045' stroke-width='0.8'/%3E%3C/svg%3E");
+  --table-pattern-size: 36px 36px;
+
+  --zone-bg: rgba(16, 24, 38, 0.66);
+  --zone-border: 1px solid rgba(148, 174, 214, 0.26);
+  --zone-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), inset 0 0 18px rgba(0, 0, 0, 0.34);
+  --slot-af-bg: rgba(229, 83, 75, 0.09);
+  --slot-af-bd: rgba(244, 155, 138, 0.38);
+  --slot-df-bg: rgba(103, 200, 229, 0.09);
+  --slot-df-bd: rgba(103, 200, 229, 0.38);
+
+  --chip-bg: rgba(25, 35, 54, 0.92);
+  --chip-tx: #dce5f5;
+  --chip-bd: rgba(148, 174, 214, 0.30);
+  --chip-cur-bg: rgba(223, 192, 124, 0.18);
+  --chip-cur-tx: #f6e2b3;
+  --chip-cur-bd: #dfc07c;
+
+  --hud-bg: rgba(14, 20, 32, 0.88);
+  --hud-bd: rgba(223, 192, 124, 0.48);
+  --hud-shadow: 0 8px 28px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --log-bg: rgba(13, 19, 31, 0.90);
+  --panel-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --btn-grad: linear-gradient(180deg, #ef6456 0%, #d4443c 100%);
+  --deck-stack:
+    0 2px 0 #2a3447,
+    0 4px 0 #1c2434,
+    0 6px 0 #2d384c,
+    0 8px 0 #151b28,
+    0 12px 18px rgba(0, 0, 0, 0.65);
+  --card-shadow: 0 4px 12px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+
+html[data-theme="cyber"] {
+  --font-main: system-ui, -apple-system, "PingFang SC", "Hiragino Sans", "Yu Gothic UI", "Microsoft Yahei", sans-serif;
+  --bg: #080a0e;
+  --panel: #10141c;
+  --panel2: #161c28;
+  --line: rgba(56, 189, 248, 0.26);
+  --line-soft: rgba(148, 163, 184, 0.14);
+  --tx: #f1f5f9;
+  --tx2: #8a9bb3;
+  --acc: #fb4b5f;
+  --acc2: #ff8594;
+  --cyan: #22d3ee;
+  --gold: #facc15;
+  --ok: #34d399;
+
+  --table-bg: radial-gradient(circle at 50% 50%, #111b28 0%, #07090d 78%);
+  --table-pattern:
+    linear-gradient(rgba(34, 211, 238, 0.04) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(34, 211, 238, 0.04) 1px, transparent 1px);
+  --table-pattern-size: 28px 28px;
+
+  --zone-bg: rgba(13, 18, 28, 0.72);
+  --zone-border: 1px solid rgba(34, 211, 238, 0.24);
+  --zone-shadow: inset 0 0 14px rgba(34, 211, 238, 0.05);
+  --slot-af-bg: rgba(251, 75, 95, 0.09);
+  --slot-af-bd: rgba(251, 75, 95, 0.45);
+  --slot-df-bg: rgba(34, 211, 238, 0.09);
+  --slot-df-bd: rgba(34, 211, 238, 0.45);
+
+  --chip-bg: rgba(15, 23, 36, 0.92);
+  --chip-tx: #cbd5e1;
+  --chip-bd: rgba(34, 211, 238, 0.34);
+  --chip-cur-bg: rgba(34, 211, 238, 0.16);
+  --chip-cur-tx: #67e8f9;
+  --chip-cur-bd: #22d3ee;
+
+  --hud-bg: rgba(9, 13, 20, 0.90);
+  --hud-bd: rgba(34, 211, 238, 0.62);
+  --hud-shadow: 0 0 22px rgba(34, 211, 238, 0.18), 0 8px 24px rgba(0, 0, 0, 0.70);
+  --log-bg: rgba(9, 13, 20, 0.92);
+  --panel-highlight: inset 0 1px 0 rgba(34, 211, 238, 0.12);
+  --btn-grad: linear-gradient(135deg, #fb4b5f 0%, #e11d48 100%);
+  --deck-stack:
+    0 2px 0 #1e293b,
+    0 4px 0 #0f172a,
+    0 6px 0 #26354d,
+    0 10px 18px rgba(0, 0, 0, 0.75);
+  --card-shadow: 0 4px 14px rgba(0, 0, 0, 0.70), 0 0 0 1px rgba(34, 211, 238, 0.22);
+}
+
+html[data-theme="tabletop"] {
+  --font-main: system-ui, -apple-system, "PingFang SC", "Hiragino Sans", "Yu Gothic UI", "Microsoft Yahei", sans-serif;
+  --bg: #121714;
+  --panel: #1a211d;
+  --panel2: #222b25;
+  --line: rgba(212, 175, 104, 0.26);
+  --line-soft: rgba(212, 175, 104, 0.13);
+  --tx: #f3efe6;
+  --tx2: #aba89b;
+  --acc: #cf563c;
+  --acc2: #eab088;
+  --cyan: #76b8b0;
+  --gold: #d8b56c;
+  --ok: #68b87d;
+
+  --table-bg: radial-gradient(ellipse 80% 70% at 50% 50%, #1d362b 0%, #11211a 68%, #0c1712 100%);
+  --table-pattern: url("data:image/svg+xml,%3Csvg width='24' height='24' viewBox='0 0 24 24' xmlns='http://www.w3.org/2000/svg'%3E%3Ccircle cx='2' cy='2' r='0.8' fill='%23d8b56c' fill-opacity='0.06'/%3E%3Ccircle cx='14' cy='14' r='0.8' fill='%23000000' fill-opacity='0.12'/%3E%3C/svg%3E");
+  --table-pattern-size: 24px 24px;
+
+  --zone-bg: rgba(13, 25, 20, 0.52);
+  --zone-border: 1.5px solid rgba(216, 181, 108, 0.28);
+  --zone-shadow: inset 0 2px 12px rgba(0, 0, 0, 0.34);
+  --slot-af-bg: rgba(207, 86, 60, 0.10);
+  --slot-af-bd: rgba(234, 176, 136, 0.38);
+  --slot-df-bg: rgba(118, 184, 176, 0.10);
+  --slot-df-bd: rgba(118, 184, 176, 0.38);
+
+  --chip-bg: rgba(28, 38, 32, 0.94);
+  --chip-tx: #ebe5d8;
+  --chip-bd: rgba(216, 181, 108, 0.32);
+  --chip-cur-bg: rgba(216, 181, 108, 0.22);
+  --chip-cur-tx: #fae3b0;
+  --chip-cur-bd: #d8b56c;
+
+  --hud-bg: rgba(20, 29, 24, 0.92);
+  --hud-bd: rgba(216, 181, 108, 0.55);
+  --hud-shadow: 0 8px 26px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 244, 214, 0.08);
+  --log-bg: rgba(18, 25, 21, 0.92);
+  --panel-highlight: inset 0 1px 0 rgba(255, 244, 214, 0.07);
+  --btn-grad: linear-gradient(180deg, #d86448 0%, #b9462e 100%);
+  --deck-stack:
+    0 2px 0 #3a352a,
+    0 4px 0 #232018,
+    0 6px 0 #453f32,
+    0 8px 0 #1b1812,
+    0 12px 18px rgba(0, 0, 0, 0.65);
+  --card-shadow: 0 5px 14px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(216, 181, 108, 0.22);
+}
+
+html[data-theme="classic"] {
+  --font-main: system-ui, "Microsoft Yahei", sans-serif;
+  --bg: #16181d;
+  --panel: #1f232b;
+  --panel2: #262b35;
+  --line: #3a4150;
+  --line-soft: #2c313c;
+  --tx: #e8eaf0;
+  --tx2: #9aa3b2;
+  --acc: #e8543f;
+  --acc2: #f0917b;
+  --cyan: #7ecbe0;
+  --gold: #ffe9a8;
+  --ok: #5dbb7e;
+
+  --table-bg: radial-gradient(circle at 50% 50%, #23303a 0%, #141a20 70%);
+  --table-pattern: none;
+  --table-pattern-size: auto;
+
+  --zone-bg: #1b222b99;
+  --zone-border: 1.5px dashed #4a5568;
+  --zone-shadow: none;
+  --slot-af-bg: rgba(232, 84, 63, 0.04);
+  --slot-af-bd: rgba(232, 84, 63, 0.28);
+  --slot-df-bg: rgba(126, 203, 224, 0.04);
+  --slot-df-bd: rgba(126, 203, 224, 0.28);
+
+  --chip-bg: #e8eaf0;
+  --chip-tx: #16181d;
+  --chip-bd: #3a4150;
+  --chip-cur-bg: #f0917b;
+  --chip-cur-tx: #16181d;
+  --chip-cur-bd: #e8543f;
+
+  --hud-bg: rgba(18, 22, 30, 0.92);
+  --hud-bd: rgba(126, 203, 224, 0.45);
+  --hud-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  --log-bg: rgba(12, 15, 20, 0.88);
+  --panel-highlight: none;
+  --btn-grad: #e8543f;
+  --deck-stack: 0 0 0 1px #000, 0 2px 6px #0009;
+  --card-shadow: 0 2px 8px #000a;
+}
+
+.theme-sel-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--tx2);
+}
+.theme-sel-wrap select {
+  padding: 3px 8px;
+  font-size: 12px;
+  border-radius: 6px;
+}

@@ -4,8 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Lycee Simulator Mix</title>
+<script>
+  try {
+    var _t = localStorage.getItem('lycee_theme');
+    document.documentElement.dataset.theme =
+      (_t === 'tcg-dark' || _t === 'cyber' || _t === 'tabletop' || _t === 'classic') ? _t : 'tcg-dark';
+  } catch (e) {
+    document.documentElement.dataset.theme = 'tcg-dark';
+  }
+</script>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="rules.css">
+<link rel="stylesheet" href="themes.css">
 </head>
 <body>
 
@@ -223,5 +233,6 @@
      不修改 app.js 的内部状态机；只有「装载卡组」会调用 LyceeApp.setDeck 回到构筑器。 -->
 <script src="auth.js"></script>
 <script src="decklib.js"></script>
+<script src="theme.js"></script>
 </body>
 </html>
