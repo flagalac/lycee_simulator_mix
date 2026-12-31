@@ -4421,6 +4421,38 @@ function tapOps(w) {
     w35.eval('S.turn.pending = null; startPolling();');
     await sleep(200);
 
+    /* ── T35-08：auto 模式右键「唤醒（取消已行动）」仅在己方 start 阶段显示；main 阶段隐藏；manual 模式全阶段保留 ── */
+    w35.eval('clearInterval(polling);');
+    w35.eval(`
+      S.zones['1'].field = [{ i: 9901, c: 'CH-0009', f: true, r: 1, slot: 'G', layer: 'char' }];
+      S.mode = 'auto'; S.turn.tp = '1'; S.turn.phase = 'main'; S.turn.pending = null;
+      renderTable();
+    `);
+    await sleep(80);
+    const getWakeMenuItems35 = () => {
+      const img = w35.document.querySelector('#table .zone[data-zone="field"][data-seat="1"] .cardimg[data-cardid="9901"]');
+      if (img) img.dispatchEvent(new w35.MouseEvent('contextmenu', { bubbles: true, cancelable: true, view: w35 }));
+      const items = Array.from(w35.document.querySelectorAll('#modalBox .mitem')).map(b => b.textContent.trim());
+      w35.eval('closeModal && closeModal();');
+      return items;
+    };
+    const itemsAutoMain = getWakeMenuItems35();
+    w35.eval(`S.mode = 'auto'; S.turn.tp = '1'; S.turn.phase = 'start'; S.turn.pending = { type: 'partial', seat: '1', ts: 1 }; renderTable();`);
+    await sleep(80);
+    const itemsAutoStart = getWakeMenuItems35();
+    w35.eval(`S.mode = 'manual'; S.turn.tp = '1'; S.turn.phase = 'main'; S.turn.pending = null; renderTable();`);
+    await sleep(80);
+    const itemsManualMain = getWakeMenuItems35();
+    w35.eval(`S.mode = 'auto'; S.turn.phase = 'main'; S.turn.pending = null; S.zones['1'].field = []; startPolling();`);
+    await sleep(120);
+    chk('T35-08', 'auto 模式右键「唤醒」仅在己方 start 阶段显示：main 阶段隐藏；start(partial) 显示；manual 模式 main 保留',
+      'auto+main 不含「唤醒」；auto+start(partial) 含「唤醒（取消已行动）」；manual+main 含「唤醒（取消已行动）」',
+      `autoMain=${JSON.stringify(itemsAutoMain.filter(t => /唤醒/.test(t)))} autoStart=${JSON.stringify(itemsAutoStart.filter(t => /唤醒/.test(t)))} manualMain=${JSON.stringify(itemsManualMain.filter(t => /唤醒/.test(t)))}`,
+      !itemsAutoMain.some(t => /唤醒/.test(t))
+      && itemsAutoStart.some(t => /唤醒（取消已行动）/.test(t))
+      && itemsManualMain.some(t => /唤醒（取消已行动）/.test(t)),
+      'ウェイクアップ只属于 start 阶段，auto 主阶段隐藏右键自由唤醒入口，避免与卡效立回混淆');
+
     /* ── SL-01（T-049）：selection.kind='slot'（mode='col'）选列弹窗与 wire ── */
     w35.eval('clearInterval(polling);');
     sent35.length = 0;

@@ -10606,17 +10606,20 @@ echo json_encode([
 
     // T61-02 / T61-03：IT-0104「マグダラの聖骸布」（auto 模式性别装备校验 + 宿主读时 noWakeup）
     {
-      // CH-0009(female) / CH-1126(none) / CH-2048(both→按男) / CH-5329(male) + 足够 Snow 费用卡（IT-0104 需 5 雪：3 张 EX=2 Snow）
-      const D = ['IT-0104', 'CH-0009', 'CH-1126', 'CH-2048', 'CH-5329', 'CH-0260', 'CH-0260', 'CH-0260', 'CH-0062', 'CH-4630'];
+      // CH-0009(female) / CH-1126(none) / CH-2048(both→按男) / CH-5329(male) + 足够 Snow 费用卡（IT-0104 需 5 雪：3 张 EX=2 Snow）+ 留足牌库给下一回合自动抽牌
+      const D = ['IT-0104', 'CH-0009', 'CH-1126', 'CH-2048', 'CH-5329', 'CH-0260', 'CH-0260', 'CH-0260',
+        'CH-0062', 'CH-4630', 'CH-0009', 'CH-0062', 'CH-4630', 'CH-0009', 'CH-0062', 'CH-4630'];
       const c = await mk60('t61-it104', D, 8, 'auto');
       const s1 = await state(c.room, c.t1, '', 0);
+      const s2 = await state(c.room, c.t2, '', 0);
       const it104 = (s1.zones['1'].hand || []).find(x => x.c === 'IT-0104').i;
       const cFem = (s1.zones['1'].hand || []).find(x => x.c === 'CH-0009').i;
       const cNone = (s1.zones['1'].hand || []).find(x => x.c === 'CH-1126').i;
       const cBoth = (s1.zones['1'].hand || []).find(x => x.c === 'CH-2048').i;
       const cMale = (s1.zones['1'].hand || []).find(x => x.c === 'CH-5329').i;
       const snows = (s1.zones['1'].hand || []).filter(x => x.c === 'CH-0260').map(x => x.i);
-      // 直接摆 4 种性别角色到场（用 manual move 前先借由场位测试 declare host 校验）
+      const p2Drop = (s2.zones['2'].hand || []).slice(0, 4).map(x => x.i);
+      // 直接摆 4 种性别角色到场（并让 P2 丢 4 张手牌，避免稍后 P2 turnPass 手牌 >7）
       await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'manual' }]);
       await op(c.room, c.t1, '', [
         { op: 'move', ids: [cFem], zone: 'field', slot: 'G' },
@@ -10624,28 +10627,36 @@ echo json_encode([
         { op: 'move', ids: [cBoth], zone: 'field', slot: 'I' },
         { op: 'move', ids: [cMale], zone: 'field', slot: 'J' },
       ]);
+      await op(c.room, c.t2, '', [{ op: 'move', ids: p2Drop, zone: 'trash' }]);
       await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'auto' }]);
 
       const dFem = await op(c.room, c.t1, '', [{ op: 'declare', ids: [it104], host: cFem, costIds: snows }]);
       const dNone = await op(c.room, c.t1, '', [{ op: 'declare', ids: [it104], host: cNone, costIds: snows }]);
-      // both 按男处理 → 允许装备到 cBoth 上，且宿主获读时 noWakeup
+      // both 按男处理 → 允许装备到 cBoth 上，且宿主在 P1 下一个开始阶段获读时 noWakeup
       const dBoth = await op(c.room, c.t1, '', [{ op: 'declare', ids: [it104], host: cBoth, costIds: snows }]);
       await op(c.room, c.t2, '', [{ op: 'pass' }]);
       await op(c.room, c.t1, '', [{ op: 'pass' }]);
       await op(c.room, c.t1, '', [{ op: 'resolve' }]);
       await op(c.room, c.t1, '', [{ op: 'pay', ids: [cBoth] }]);
+      // 推进到 P1 下一次 start 阶段（partial）验证真实开始阶段唤醒被 IT-0104 拦住
+      await op(c.room, c.t1, '', [{ op: 'phaseNext' }]);
+      await op(c.room, c.t1, '', [{ op: 'turnPass' }]);
+      await op(c.room, c.t2, '', [{ op: 'wakeupAll' }]);
+      await op(c.room, c.t2, '', [{ op: 'phaseNext' }]);
+      await op(c.room, c.t2, '', [{ op: 'turnPass' }]);
+      await op(c.room, c.t1, '', [{ op: 'wakeupSkip' }]);
       const wkBoth = await op(c.room, c.t1, '', [{ op: 'wakeup', ids: [cBoth] }]);
       const fBoth = ((wkBoth.zones['1'] || {}).field || []).find(x => x.i === cBoth);
       chk('T61-02', 'IT-0104 性别装备校验（Master 裁决）：female/none 拒；both 按男允许且宿主读时 noWakeup',
-        'dFem/dNone warn 含「只能装备在男性角色上」；dBoth 无 warn；cBoth 唤醒后仍 r===1 且无 fb 落盘',
+        'dFem/dNone warn 含「只能装备在男性角色上」；dBoth 无 warn；P1 start 阶段唤醒 cBoth 仍 r===1 且无 fb 落盘',
         `wFem=${JSON.stringify(warns60(dFem))} wNone=${JSON.stringify(warns60(dNone))} wBoth=${JSON.stringify(warns60(dBoth))} wWk=${JSON.stringify(warns60(wkBoth))} r=${fBoth && fBoth.r} hasFb=${fBoth && ('fb' in fBoth)}`,
         warns60(dFem).some(m => m.includes('只能装备在男性角色上'))
         && warns60(dNone).some(m => m.includes('只能装备在男性角色上'))
-        && warns60(dBoth).length === 0
+        && warns60(dBoth).length === 0 && warns60(wkBoth).length === 0
         && !!fBoth && Number(fBoth.r) === 1 && !('fb' in fBoth),
         'effectiveCharSex: male/both→male, female/缺失→female, none→none');
 
-      // T61-03：卸下 IT-0104 后 cBoth 立刻恢复可唤醒，且明确 male(cMale) 也允许装备
+      // T61-03：同在 start(partial) 卸下 IT-0104 后 cBoth 立刻恢复可唤醒（同时佐证 Q-NW1=A 不污染 997），且明确 male(cMale) 也允许装备
       await op(c.room, c.t1, '', [{ op: 'move', ids: [it104], zone: 'trash' }]);
       const wkFree = await op(c.room, c.t1, '', [{ op: 'wakeup', ids: [cBoth] }]);
       const fFree = ((wkFree.zones['1'] || {}).field || []).find(x => x.i === cBoth);
@@ -10661,7 +10672,7 @@ echo json_encode([
   }
 
   /* ---------- T-062：跨回合一次性禁唤醒（nextWakeup + 首批 8 张代表卡） ---------- */
-  section('T62 · nextWakeup 生命周期（Q-NW1=B 计入 997）+ EV-0036/0322 + CH-0148/4545/0433/0070');
+  section('T62 · nextWakeup 生命周期（Q-NW1=A 不计入 997 / 进 main 清 997 / auto 开始阶段守门）+ EV-0036/0322 + CH-0148/4545/0433/0070');
   {
     const mk62 = async (name, deck1, deck2, openN, mode) => {
       const createBody = { player: 'P1', name, pass: '' };
@@ -10745,7 +10756,7 @@ echo json_encode([
         '防止玩家连点两次 wakeup 白嫖解除');
     }
 
-    // T62-03：wakeupAll 跳过 nextWakeup + Q-NW1=B 计入规则 997 名单 + 进 main 消费
+    // T62-03：wakeupAll 跳过 nextWakeup + 进 main 消费 fb 并清空 997 + auto 主阶段守门 + Q-NW1=A 不计入 997
     {
       const D = ['CH-0009', 'CH-0062', 'CH-4630', 'CH-1424', 'CH-0260', 'CH-4804', 'CH-0009', 'CH-0062', 'CH-4630', 'CH-1424', 'CH-0260', 'CH-4804'];
       const c = await mk62('t62-997', D, D, 6, 'auto');
@@ -10765,17 +10776,25 @@ echo json_encode([
       const all = await op(c.room, c.t2, '', [{ op: 'wakeupAll' }]);
       const fA = ((all.zones['2'] || {}).field || []).find(x => x.i === oppA);
       const fB = ((all.zones['2'] || {}).field || []).find(x => x.i === oppB);
-      // Q-NW1=B 关键负向验证：此时 oppA 的 fb 已被消费，但因 wakeupAll 已将其计入规则 997 名单，本回合再 wakeup 必须被 997 拦截
-      const wkAgain = await op(c.room, c.t2, '', [{ op: 'wakeup', ids: [oppA] }]);
-      const fAgain = ((wkAgain.zones['2'] || {}).field || []).find(x => x.i === oppA);
-      chk('T62-03', 'wakeupAll 跳过 nextWakeup + 消费 fb + Q-NW1=B 计入规则 997 名单',
-        'fB.r===0，fA.r===1 且 !("fb" in fA)；同回合再 wakeup oppA 被规则 997 拦截且 r 仍===1',
-        `aR=${fA && fA.r} bR=${fB && fB.r} aHasFb=${fA && ('fb' in fA)} wAgain=${JSON.stringify(warns62(wkAgain))} againR=${fAgain && fAgain.r}`,
+      // ① auto 模式下已进 main 阶段：直接发 wakeup 必须被开始阶段守门拒绝
+      const wkInMain = await op(c.room, c.t2, '', [{ op: 'wakeup', ids: [oppA] }]);
+      // ② 切到 manual（绕过 auto 阶段守门，仅验 997 名单状态）：
+      //    oppA 未计入 997（Q-NW1=A）→ 可立回；oppB 在 wakeupAll 已唤醒过但进 main 时已清 997 → 再 pay 后也可立回
+      await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'manual' }]);
+      const wkAManual = await op(c.room, c.t2, '', [{ op: 'wakeup', ids: [oppA] }]);
+      const fAManual = ((wkAManual.zones['2'] || {}).field || []).find(x => x.i === oppA);
+      await op(c.room, c.t2, '', [{ op: 'pay', ids: [oppB] }]);
+      const wkBManual = await op(c.room, c.t2, '', [{ op: 'wakeup', ids: [oppB] }]);
+      const fBManual = ((wkBManual.zones['2'] || {}).field || []).find(x => x.i === oppB);
+      chk('T62-03', 'wakeupAll 跳过 nextWakeup + 消费 fb + Q-NW1=A 不计入 997 + 进 main 清 997 + auto 主阶段守门',
+        'fB.r===0，fA.r===1 且 !("fb" in fA)；auto main 阶段 wakeup 被开始阶段守门拒；切 manual 后 oppA/oppB 均不再被 997 拦截',
+        `aR=${fA && fA.r} bR=${fB && fB.r} aHasFb=${fA && ('fb' in fA)} wMain=${JSON.stringify(warns62(wkInMain))} aManR=${fAManual && fAManual.r} bManR=${fBManual && fBManual.r}`,
         !!fA && Number(fA.r) === 1 && !('fb' in fA)
         && !!fB && Number(fB.r) === 0
-        && warns62(wkAgain).some(m => m.includes('已唤醒过一次'))
-        && !!fAgain && Number(fAgain.r) === 1,
-        'Master 拍板 Q-NW1=B：wakeupAll 被拦未立回仍计入 997');
+        && warns62(wkInMain).some(m => m.includes('只能在自己回合的开始阶段唤醒'))
+        && !!fAManual && Number(fAManual.r) === 0 && warns62(wkAManual).length === 0
+        && !!fBManual && Number(fBManual.r) === 0 && warns62(wkBManual).length === 0,
+        '2005 旧版规则：noWakeup 不能被指定（Q-NW1=A），997 随离开 start 进 main 清空，auto 主阶段禁止自由 wakeup');
     }
 
     // T62-04：manual 模式 phaseNext（start -> main）同样消费 nextWakeup

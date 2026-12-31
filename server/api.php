@@ -3105,6 +3105,19 @@ function wakeupSplit(array $r, string $seat, array $op): array {
     $ids = $op['ids'] ?? [];
     $ok = []; $blocked = [];
     if (!is_array($ids)) return [$ok, $blocked];
+    // auto 模式阶段守门：ウェイクアップ仅允许在自己回合的 start 阶段执行；
+    // 非 start 阶段的“变未行动”属于卡效结算（或 manual 模式手工桌面），不应走 op:'wakeup'。
+    if (roomIsAuto($r)) {
+        $tpNow = sstr($r['turn']['tp'] ?? '1');
+        $phNow = sstr($r['turn']['phase'] ?? 'start');
+        if ($tpNow !== $seat || $phNow !== 'start') {
+            foreach ($ids as $cid) {
+                if (!is_scalar($cid)) continue;
+                $blocked[] = [(int)$cid, '只能在自己回合的开始阶段唤醒；卡效立回请由效果结算或在手动模式下操作'];
+            }
+            return [[], $blocked];
+        }
+    }
     $used = array_map('intval', (array)($r['wakeup'][$seat] ?? []));   // 旧房间没有这个键 → 空集合
     foreach ($ids as $cid) {
         if (!is_scalar($cid)) continue;
@@ -4194,6 +4207,8 @@ function startPhaseToMain(array &$r, string $seat): void {
     $r['selection'] = null;
     // T-062：离开 start 阶段进入 main 阶段即统一消费本座位本次重置时点对应的 nextWakeup 标记
     consumeNextWakeup($r, $tpNow);
+    // 规则 997 名单粒度收口：一次ウェイクアップ步骤随离开 start 阶段结束，清空当前 TP 的唤醒名单
+    $r['wakeup'][$tpNow] = [];
     $r['turn']['phase'] = 'main';
     // 进入主阶段 = 双边宣言权的起点：先归 TP，双方都没放弃（规则 0522 手顺 1-2）
     $r['turn']['mainPri'] = $tpNow;
@@ -7761,12 +7776,7 @@ function applyOps(array &$r, string $seat, array $ops): array {
                     if ($layer !== 'char') continue;              // 道具 / 场地没有「已行动」状态
                     if (in_array($cid, $used, true)) { $skip[] = $cid; continue; }   // 997：本回合已摇过
                     if (charHasForbid($r, $seat, $c, 'noWakeup')) {
-                        // T-062 Q-NW1=B：被 noWakeup 拦住未立回的角色，在全部重置时仍计入规则 997「已指定过」名单
-                        if (!isset($r['wakeup'][$seat]) || !is_array($r['wakeup'][$seat])) $r['wakeup'][$seat] = [];
-                        if (!in_array($cid, $used, true)) {
-                            $r['wakeup'][$seat][] = $cid;
-                            $used[] = $cid;
-                        }
+                        // T-062 Q-NW1=A（2005 旧版规则「指定できません」）：被 noWakeup 拦住未立回的角色，不计入规则 997 名单
                         $skipNoWake[] = $cid;
                         continue;
                     } // 禁止标记（含道具宿主派生）：不回未行动

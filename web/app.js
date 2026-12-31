@@ -3297,11 +3297,17 @@ function fieldCardMenu(p, c) {
       // fieldCardMenu 只由 renderField 调用 ⇒ 这里的卡必然在 field，无需再判 zone。
       if (isCharCard(c)) {
         if (c.r === 1) {
-          mk('唤醒（取消已行动）',
-             ()=>op({op:'wakeup', ids:[c.i]}),
-             '把「已行动」恢复为「未行动」：同回合内同一角色只能唤醒一次，'
-             + '超出时服务端会拒绝且不改 rev。这不是 rotate —— rotate 只改摆放方向，不解除「已行动」状态',
-             '', quick);
+          // auto 模式下「唤醒（ウェイクアップ）」仅属于自己回合的开始阶段（含部分重置 partial）；
+          // 主阶段/结束阶段的立回属于卡效结算，不在右键菜单提供自由唤醒入口（manual 纯手动桌面仍保留）。
+          const canWakeMenu = !hideManualEntries()
+            || (S && S.turn && S.turn.tp === p && S.turn.phase === 'start');
+          if (canWakeMenu) {
+            mk('唤醒（取消已行动）',
+               ()=>op({op:'wakeup', ids:[c.i]}),
+               '把「已行动」恢复为「未行动」：同一次重置内同一角色只能唤醒一次，'
+               + '超出时服务端会拒绝且不改 rev。这不是 rotate —— rotate 只改摆放方向，不解除「已行动」状态',
+               '', quick);
+          }
         } else if (c.jt) {
           /* 登場ターン制限（规则 1435-1436）：刚登场的角色本回合不能付 [T]。
              这里**先把理由摆出来**而不是让玩家点了再吃一个红字 ——

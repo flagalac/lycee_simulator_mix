@@ -9,7 +9,7 @@
  *   AR-04 wakeupAll → 己方场上 r=1 的角色全部 r=0，且进 main
  *   AR-05 wakeupSkip → pending.type 变 'partial'、不改 r、不进 main
  *   AR-06 wakeupDone → 进 main、不改 r
- *   AR-07 规则 997：wakeupAll 之后再 wakeup 同一张 → 拒
+ *   AR-07 规则 997 + auto 阶段守门：start(partial) 内同卡二次 wakeup 被 997 拒；进 main 后 wakeup 被开始阶段守门拒且 997 清空
  *   AR-08 manual 模式：无 pending、warmup op 仍可用、老流程不变
  *   AR-09 非 pending 座位发 wakeupAll → 拒
  *   AR-10 第 1 回合开局即自动抽牌 + 建 pending（不点任何按钮）
@@ -177,8 +177,27 @@ const DECK = ['CH-4630', 'CH-0062', 'CH-0067', 'CH-0009', 'CH-0006', 'CH-1126',
     const sAll = await state(c.room, c.t2, 0);
     const cardAfter = fieldOf(sAll, '2').find(x => x.i === cid.i);
     const allLogs = logTail(sAll, 6).filter(m => /重置/.test(m));
-    // 规则 997：同一角色本回合只能被指定一次 → 再摇一次必须被拒
-    const again = await op(c.room, c.t2, [{ op: 'wakeup', ids: [cid.i] }]);
+    // 规则 997 + auto 阶段守门：
+    // ① 进 main 后在 auto 模式发 wakeup → 被开始阶段守门拒（不能在主阶段自由唤醒）
+    const inMain = await op(c.room, c.t2, [{ op: 'wakeup', ids: [cid.i] }]);
+    const wMain = warnOf(inMain);
+    // ② 另开一房测 start 阶段（partial）内同一角色二次 wakeup → 被规则 997 拒（且理由是「已唤醒过一次」）
+    const c997 = await mkAuto('AR-997同步骤内');
+    await op(c997.room, c997.t1, [{ op: 'init', cards: DECK, open: 0, noshuffle: 1 }]);
+    await op(c997.room, c997.t2, [{ op: 'init', cards: DECK, open: 0, noshuffle: 1 }]);
+    await op(c997.room, c997.t1, [{ op: 'janken', choice: 1 }]);
+    await op(c997.room, c997.t2, [{ op: 'janken', choice: 2 }]);
+    await op(c997.room, c997.t2, [{ op: 'draw', n: 1 }]);
+    const s9 = await state(c997.room, c997.t2, 0);
+    const cid9 = (s9.zones['2'].hand || []).find(c2 => c2.c === 'CH-4630');
+    await op(c997.room, c997.t2, [{ op: 'move', ids: [cid9.i], zone: 'field', slot: 'G', testNoTurnLimit: 1 }]);
+    await op(c997.room, c997.t2, [{ op: 'pay', ids: [cid9.i] }]);
+    await op(c997.room, c997.t1, [{ op: 'wakeupDone' }]);
+    await op(c997.room, c997.t1, [{ op: 'turnPass' }]);
+    await op(c997.room, c997.t2, [{ op: 'wakeupSkip' }]);        // 进入 partial（仍在 start 阶段）
+    await op(c997.room, c997.t2, [{ op: 'wakeup', ids: [cid9.i] }]); // 第 1 次唤醒 r:1→0
+    await op(c997.room, c997.t2, [{ op: 'pay', ids: [cid9.i] }]);    // 同一步骤内再变 r=1
+    const again = await op(c997.room, c997.t2, [{ op: 'wakeup', ids: [cid9.i] }]);
     const w997 = warnOf(again);
 
     chk('AR-04', 'wakeupAll：己方场上 r=1 的角色全部变 r=0，并进主要阶段、pending 清空',
@@ -189,13 +208,14 @@ const DECK = ['CH-4630', 'CH-0062', 'CH-0067', 'CH-0009', 'CH-0006', 'CH-1126',
       && (sAll.turn || {}).phase === 'main' && ((sAll.turn || {}).pending || null) === null
       && allLogs.some(m => /重置（全部）/.test(m)) && warnOf(all).length === 0,
       'OVERTURE 0521 NOTES：ウェイクアップ「全ての味方キャラを未行動にします」。'
-      + '但**逐张**过规则 997 名单 —— 一次性无脑置 r=0 会把「本回合已摇过的角色」二次摇醒。');
+      + '但**逐张**过规则 997 名单 —— 一次性无脑置 r=0 会把「同一次重置内已摇过的角色」二次摇醒。');
 
-    chk('AR-07', '规则 997：wakeupAll 之后再对同一张 wakeup → 被拒（且理由是「已唤醒过一次」）',
-      'warn 含「已唤醒过一次」；卡片 r 仍是 0（没被二次处理）',
-      `warn=${JSON.stringify(w997)}`,
-      w997.length === 1 && /已唤醒过一次/.test(w997[0]),
-      '否定式断言要「红得因正确的原因」：只断言「被拒」分辨不出是 997 拦的还是「不是已行动角色」拦的。');
+    chk('AR-07', '规则 997 + auto 开始阶段守门：start(partial) 内同卡二次 wakeup 被 997 拒；进 main 后 wakeup 被开始阶段守门拒',
+      '① start(partial) 二次 wakeup warn 含「已唤醒过一次」；② wakeupAll 进 main 后再 wakeup warn 含「只能在自己回合的开始阶段唤醒」',
+      `w997=${JSON.stringify(w997)}；wMain=${JSON.stringify(wMain)}`,
+      w997.length === 1 && /已唤醒过一次/.test(w997[0])
+      && wMain.length === 1 && /只能在自己回合的开始阶段唤醒/.test(wMain[0]),
+      '2005 旧版规则：ウェイクアップ只属于 start 阶段，997 约束「同一次ウェイクアップ步骤内不能指定同一角色两次」，进 main 即结束该步骤。');
   }
 
   /* ══════════ AR-05 / AR-06：wakeupSkip → 部分重置 → wakeupDone ══════════ */
