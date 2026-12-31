@@ -365,6 +365,7 @@ function actualCount(kind, out) {
     store: /通过\s*(\d+)\s*\/\s*总数\s*(\d+)/,
     ui_flow: /总计\s*(\d+)\s*条/,
     e2e: /通过\s*(\d+)\/(\d+)/,
+    e2e_autoround: /通过\s*(\d+)\/(\d+)/,
     ast: /PASS\s*(\d+)\s*\/\s*FAIL\s*(\d+)/,
     storeparity: /通过\s*(\d+)\s*\/\s*总数\s*(\d+)/,
     docsclaims: /通过\s*(\d+)\s*\/\s*总数\s*(\d+)/,
@@ -532,7 +533,7 @@ async function cmdVerify(opt) {
       fails.push('服务器未启动');
     } else {
       console.log(`  ✓ 127.0.0.1:${PORT} 在跑`);
-      for (const [label, file] of [['ui_flow', 'ui_flow_check.js'], ['e2e', 'e2e_check.js']]) {
+      for (const [label, file] of [['ui_flow', 'ui_flow_check.js'], ['e2e', 'e2e_check.js'], ['e2e_autoround', 'e2e_autoround_check.js']]) {
         console.log(`\n═══ 6. ${label} ═══`);
         const p = path.join(ROOT, 'tools', file);
         if (!fs.existsSync(p)) { console.log('  - 跳过（脚本不存在）'); continue; }

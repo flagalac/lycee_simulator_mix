@@ -27,7 +27,8 @@
 | [06-conventions.md](06-conventions.md) | 代码约定、agent 交接协议、测试方法 | 所有 agent 必读 |
 | [46-known-issues-record.md](46-known-issues-record.md) | **2026-12-24 三项问题的规则考古与落点记录**（EX 成本口径 / 隐藏手动入口 / 回合自动抽牌+重置确认）+ **§7 落地状态**（含 S2a / S2b-1~5） | 改费用判据 / 改回合流程 / 查 S2 进度前必读 |
 | [47-agy-delivery-log-20261227.md](47-agy-delivery-log-20261227.md) | **2026-12-27 反重力 agy 提交台账**（3 个提交的文件、修复问题、主控纠错；第 4 轮 429 失败） | 复盘 agy 产出、核对版本归属时查 |
-| [48-next-phase-plan.md](48-next-phase-plan.md) | **下一期执行计划**（S2b-6 候选 + 工程债：分卷、契约约束、验收与推进顺序；本轮只写计划未开工） | 排下一轮优先级前必读 |
+| [48-next-phase-plan.md](48-next-phase-plan.md) | **v4.0 第六期执行计划（已交付）**（S2b-6 / `selection.kind='slot'` / G1·G2 道具授予 / EV-0583 / T-054~T-055） | 查第六期设计溯源 |
+| [49-next-phase-plan.md](49-next-phase-plan.md) | **v4.0 第七期执行计划（进行中）**（P0 前端能力闭环 & AI `auto` 适配 & 测试卫生 + P1 `T-059~T-061` + P2 `T-062` 草案） | 排当前批次优先级必读 |
 | [../AGENTS.md](../AGENTS.md) | **双端协作规则唯一真源**（文件域划分、测试基线、协作协议） | **所有 agent 开工前必读** |
 
 ### B. 规则基准与考古语料

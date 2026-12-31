@@ -142,8 +142,10 @@ async function callGet(pathAndQuery, tries) {
  *  ③ op 的 room/token 只放 body，不进 query（凭证不进 URL）
  */
 
-async function createRoom(name, player) {
-  const r = await call('POST', '/server/api.php?act=create', { name, pass: '', player });
+async function createRoom(name, player, mode) {
+  const body = { name, pass: '', player };
+  if (mode === 'auto' || mode === 'manual') body.mode = mode;
+  const r = await call('POST', '/server/api.php?act=create', body);
   if (r.json.err) throw new Error('建房失败：' + r.json.err);
   return r.json;   // { ok, room, seat, token }
 }
@@ -297,17 +299,21 @@ function freeEquipHost(field) {
  *
  * @returns {{card: object, ids: number[], body: object}|null}  null = 这一拍没有可宣言的牌
  */
-function planDeclare(hand, field, chain, ctx) {
+function planDeclare(hand, field, chain, ctx, isAuto) {
   const tag = ctx.tag || 'AI';
   const done = ctx.declared || new Set();
   const banned = ctx.banned || new Set();          // 同一张卡连拒两次 → 本回合不再碰（防打转）
   const visible = (hand || []).filter(
     (c) => typeof c.c === 'string' && c.c && !done.has(String(c.i)) && !banned.has(String(c.i))
   );
-  const affordable = (c) => {
+  const costPlan = (c) => {
     const pc = planCost(hand, c);
     if (!pc.ok) console.log(`[${tag}] ${c.c} 宣言费用不足：${pc.detail}`);
-    return pc.ok;
+    return pc;
+  };
+  const withCost = (body, pc) => {
+    if (isAuto && pc && pc.pays && pc.pays.length) body.costIds = pc.pays.map((x) => x.i);
+    return body;
   };
   const say = (c, extra) => console.log(`[${tag}] ${c.c} → declare${extra}`);
   // ① 角色：登场制限 + 同名过滤 + 付得起。规则 0810：一次只宣言这一张角色，不带道具。
@@ -320,9 +326,10 @@ function planDeclare(hand, field, chain, ctx) {
   for (const c of ready.concat(chars.filter((x) => Number(x.r || 0) !== 0))) {
     const slot = freeAllowedCharSlot(field, c.c);
     if (!slot) continue;                        // 允许格全满 → 这张不出，更不塞 AF
-    if (!affordable(c)) continue;
+    const pc = costPlan(c);
+    if (!pc.ok) continue;
     say(c, ` slot=${slot}`);
-    return { card: c, ids: [c.i], body: { op: 'declare', ids: [c.i], slot } };
+    return { card: c, ids: [c.i], body: withCost({ op: 'declare', ids: [c.i], slot }, pc) };
   }
 
   // ② 道具：目标只能是**已经登场的**自己角色（规则 0814）。chain 参数保留但不再用来找宿主。
@@ -331,9 +338,10 @@ function planDeclare(hand, field, chain, ctx) {
     const hostId = freeEquipHost(field);
     if (hostId > 0) {
       for (const c of items) {
-        if (!affordable(c)) continue;
+        const pc = costPlan(c);
+        if (!pc.ok) continue;
         say(c, ` host=#${hostId}`);
-        return { card: c, ids: [c.i], body: { op: 'declare', ids: [c.i], host: hostId } };
+        return { card: c, ids: [c.i], body: withCost({ op: 'declare', ids: [c.i], host: hostId }, pc) };
       }
     }
   }
@@ -344,18 +352,20 @@ function planDeclare(hand, field, chain, ctx) {
     const slot = freeAreaSlot(field);
     if (slot) {
       for (const c of areas) {
-        if (!affordable(c)) continue;
+        const pc = costPlan(c);
+        if (!pc.ok) continue;
         say(c, ` slot=${slot}`);
-        return { card: c, ids: [c.i], body: { op: 'declare', ids: [c.i], slot } };
+        return { card: c, ids: [c.i], body: withCost({ op: 'declare', ids: [c.i], slot }, pc) };
       }
     }
   }
 
   // ④ EV：固定进墓地，不带落点
   for (const c of visible.filter((x) => layerOf(x.c) === 'other')) {
-    if (!affordable(c)) continue;
+    const pc = costPlan(c);
+    if (!pc.ok) continue;
     say(c, '');
-    return { card: c, ids: [c.i], body: { op: 'declare', ids: [c.i] } };
+    return { card: c, ids: [c.i], body: withCost({ op: 'declare', ids: [c.i] }, pc) };
   }
 
   return null;
@@ -406,7 +416,7 @@ function planCostForce(hand, chips) {
 }
 
 /** 把一张手牌道具单独宣言，装到**已登场**的角色上（规则 0814；host = 角色实例 id）。 */
-function planItemDeclare(hand, hostId, ctx) {
+function planItemDeclare(hand, hostId, ctx, isAuto) {
   const done = ctx.declared || new Set();
   for (const c of (hand || [])) {
     if (typeof c.c !== 'string' || !c.c) continue;
@@ -417,24 +427,28 @@ function planItemDeclare(hand, hostId, ctx) {
     done.add(String(c.i));
     if (ctx.idToCid) ctx.idToCid.set(String(c.i), c.c);
     console.log(`[${ctx.tag || 'AI'}] ${c.c} → declare host=#${hostId}`);
-    return { card: c, ids: [c.i], body: { op: 'declare', ids: [c.i], host: hostId } };
+    const body = { op: 'declare', ids: [c.i], host: hostId };
+    if (isAuto && pc.pays && pc.pays.length) body.costIds = pc.pays.map((x) => x.i);
+    return { card: c, ids: [c.i], body };
   }
   return null;
 }
 
 /**
- * chain===null 时自己开链：只有回合玩家在自己的主阶段才开（谁先宣言谁开链，
- * 规则 868-869 的 TP 先动）。自动结算开着时「出牌」就等于「宣言」，所以这里
- * 也接管原来 move → field 的活；后端没这 5 个 op 时走不到这里（已降级）。
+ * chain===null 时自己开链：只有当前主阶段宣言权归自己（auto 模式看 turn.mainPri）才开。
  * 返回 undefined = 不开，交旧逻辑。
  */
 function openChain(state, seat, ctx) {
   const turn = state.turn || {};
-  if (String(turn.tp) !== String(seat)) return undefined;
+  const isAuto = state.mode === 'auto';
+  const actor = isAuto ? String(turn.mainPri || turn.tp || '') : String(turn.tp || '');
+  if (actor !== String(seat)) return undefined;
   if (String(turn.phase || '') !== 'main') return undefined;
+  // auto 模式下 NTP 主阶段窗口不主动展开大链（仅由 TP 开链），交由 decideLegacy phaseNext 收口
+  if (isAuto && String(turn.tp) !== String(seat)) return undefined;
   if ((ctx.declareN || 0) >= 12) return undefined;   // 硬上限：防状态机异常时无限宣言
   const mine = (state.zones || {})[seat] || {};
-  const pick = planDeclare(mine.hand || [], mine.field || [], null, ctx);
+  const pick = planDeclare(mine.hand || [], mine.field || [], null, ctx, isAuto);
   if (!pick) return undefined;                       // 没牌 / 付不起 → 旧逻辑推进阶段
   markDeclared(ctx, pick);
   console.log(`[chain] declare ${pick.card.c}（开链）`);
@@ -547,35 +561,28 @@ function decideChain(state, seat, ctx) {
     return null;
   }
 
+  const isAuto = state.mode === 'auto';
+
   // ④ declare 窗口（契约里 window==='declare' 只在空链出现；这里留一份以防服务端前置空链态）
   if (win === 'declare') {
     if (ctx.declareN >= 12) return undefined;  // 硬上限，剩下交给旧逻辑推进阶段
-    const pick = planDeclare(hand, field, ch, ctx);
+    const pick = planDeclare(hand, field, ch, ctx, isAuto);
     if (!pick) return undefined;                // 没牌 / 付不起 → 旧逻辑推进阶段
     markDeclared(ctx, pick);
     console.log(`[chain] declare ${pick.card.c}（宣言窗口）`);
     return [pick.body];
   }
 
-  // ⑤ 对应窗口、有优先权时：给**已经登场的**角色装备一张道具（规则 0814 的独立行动）。
-  //    绝不指链上还没结算的角色宣言 —— 那等于把角色和道具揉成一次宣言，Master 已驳回。
-  if (win === 'response' && !ctx.itemDeclared) {
+  // ⑤ 对应窗口、有优先权时：仅在 manual 模式挂道具；auto 模式响应窗口只允许事件/能力对应，道具留在主阶段开链
+  if (!isAuto && win === 'response' && !ctx.itemDeclared) {
     const hostId = freeEquipHost(field);
     if (hostId > 0) {
-      const pick = planItemDeclare(hand, hostId, ctx);
+      const pick = planItemDeclare(hand, hostId, ctx, isAuto);
       if (pick) { ctx.itemDeclared = true; return [pick.body]; }
     }
   }
 
   // ⑥ 对应窗口：手上有 EV（layer==='other'）就顶对方**最后一条**宣言一次（规则 1105）。
-  //    本地必须同口径判一次「最后一条不是自己的宣言」—— 服务端也是按 items 末尾判的，
-  //    本地先拦掉可以省一条无谓的 warn（被拒 op 计数会被这条白白吃掉）。
-  //    只放 EV：1105 的对应只允许「基本能力/特殊能力/事件/支持」四类，后端还没做类型限制，
-  //    而 EV 是唯一能用卡号前缀（EV-）100% 判定的层，所以先只放这一类，别拿角色/道具/场地去对应。
-  //    body 只带 ids：EV 的 dst 后端固定 trash，多带 slot/host 反而可能被 chainDst() 判成不合法。
-  //    每条链至多一次：判据挂在**当前链的标识**上（首条 items 的 座位#实例#seq）。items 只在末尾
-  //    追加、结算只从末尾删，所以首条在整条链生命周期内不变；链被 resolve 清空后 seq 归 1，但实例 id
-  //    全局唯一，旧链的台账不会误伤下一条链 —— 这就是「不用只增不减计数器」的落点。
   if (win === 'response') {
     const chainKey = `${items[0].seat}#${items[0].i}#${items[0].seq}`;
     const lastIt = items[items.length - 1];
@@ -584,11 +591,15 @@ function decideChain(state, seat, ctx) {
     if (foeLast && tries < 1) {                 // 上限 1 次：被拒也不再纠缠，直接落到下面的 pass
       const evs = hand.filter((c) => typeof c.c === 'string' && c.c && layerOf(c.c) === 'other');
       if (evs.length) {
-        // 优先挑付得起费用的一张（EV 的费用也要付）；都付不起也照发 —— 结算不要求已付清
-        const pick = evs.find((c) => planCost(hand, c).ok) || evs[0];
-        ctx.respondTry.set(chainKey, tries + 1);
-        console.log(`[chain] respond ${pick.c} 对应 P${lastIt.seat} 的 ${lastIt.card || '宣言'}（链 #${lastIt.seq} · items ${items.length}）`);
-        return [{ op: 'respond', ids: [pick.i] }];
+        const pick = evs.find((c) => planCost(hand, c).ok) || (isAuto ? null : evs[0]);
+        if (pick) {
+          const pc = planCost(hand, pick);
+          const body = { op: 'respond', ids: [pick.i] };
+          if (isAuto && pc.ok && pc.pays.length) body.costIds = pc.pays.map((x) => x.i);
+          ctx.respondTry.set(chainKey, tries + 1);
+          console.log(`[chain] respond ${pick.c} 对应 P${lastIt.seat} 的 ${lastIt.card || '宣言'}（链 #${lastIt.seq} · items ${items.length}）`);
+          return [body];
+        }
       }
     }
   }
@@ -613,6 +624,32 @@ function decideChain(state, seat, ctx) {
   return undefined;                            // 未知窗口：不猜，交旧逻辑
 }
 
+/* T-058：auto 模式待选目标（state.selection）自动应答（支持 kind='card' 与 T-049 kind='slot' mode='col'） */
+function decideSelection(state, seat) {
+  const sel = state && state.selection;
+  if (!sel || typeof sel !== 'object') return undefined;
+  if (String(sel.seat) !== String(seat)) return null;   // 等对方选完
+  const cands = Array.isArray(sel.candidates) ? sel.candidates : [];
+  if (!cands.length) return null;
+  if (sel.kind === 'slot' && sel.mode === 'col') {
+    const pick = cands.find((c) => Number(c && c.count) > 0) || cands[0];
+    return [{ op: 'selectTarget', cols: [Number(pick.col)] }];
+  }
+  const need = Math.max(1, Number(sel.count) || 1);
+  const ids = cands.slice(0, need).map((c) => Number(c.i)).filter((n) => Number.isFinite(n) && n > 0);
+  return ids.length ? [{ op: 'selectTarget', ids }] : null;
+}
+
+/* T-058：auto 模式回合开始重置确认（state.turn.pending）自动应答 */
+function decidePending(state, seat) {
+  const pd = state && state.turn && state.turn.pending;
+  if (!pd || typeof pd !== 'object') return undefined;
+  if (String(pd.seat) !== String(seat)) return null;    // 等 TP 处理重置确认
+  if (pd.type === 'wakeup') return [{ op: 'wakeupAll' }];
+  if (pd.type === 'partial') return [{ op: 'wakeupDone' }];
+  return null;
+}
+
 /**
  * 根据局面给出「这一拍要发的 ops」。返回 null 表示「没我的事，等」。
  * 只做桌面动作，不判胜负。
@@ -627,24 +664,40 @@ function decide(state, seat, ctx) {
   }
   if (first === 0) return null;   // 已出手，等对方
 
+  // ①b T-058：目标选择挂起（selection）最高优先，任何一方都不能跳过它推进状态
+  const selOps = decideSelection(state, seat);
+  if (selOps !== undefined) return selOps;
+
+  // ①c T-058：回合开始重置确认（turn.pending），auto 模式下必须先结清才能进 main 或 turnPass
+  const pendOps = decidePending(state, seat);
+  if (pendOps !== undefined) return pendOps;
+
   // ② 自动结算链（对方宣言时我可能不是回合玩家，所以必须放在「是不是我的回合」之前）
   const chainOps = decideChain(state, seat, ctx);
   if (chainOps !== undefined) return chainOps;
 
-  // ③ 空链 → 完全按旧逻辑走
+  // ③ 空链 → 阶段推进 / 结束手牌调整 / 旧手动路径
   return decideLegacy(state, seat, ctx.tag);
 }
 
-/** 旧的「挑卡 → move 到 field」路径。chain 为 null 或后端未就绪时走这里。 */
+/** 旧的「挑卡 → move 到 field」路径，以及 auto 模式下空链时的阶段推进与结束手牌调整。 */
 function decideLegacy(state, seat, tag) {
-  // 不是我的回合
   const turn = state.turn || {};
+  const isAuto = state.mode === 'auto';
+  const phase = String(turn.phase || 'start');
+
+  // T-058：auto 模式主阶段双边窗口（规则 0522）—— TP 结束宣言后 mainPri 交给 NTP，须由 NTP 发 phaseNext 收口
+  if (isAuto && phase === 'main' && String(turn.tp) !== String(seat)) {
+    if (String(turn.mainPri || '') === String(seat)) return [{ op: 'phaseNext' }];
+    return null;
+  }
+
+  // 不是我的回合
   if (String(turn.tp) !== String(seat)) return null;
 
   const mine = (state.zones || {})[seat] || {};
   const hand = mine.hand || [];
   const field = mine.field || [];
-  const phase = String(turn.phase || 'start');
 
   if (phase === 'start') {
     if (!turn.drawn) return [{ op: 'warmup' }];        // 开始阶段强制抽牌（一回合一次，服务端把关）
@@ -652,16 +705,22 @@ function decideLegacy(state, seat, tag) {
   }
 
   if (phase === 'main') {
-    const ops = planMoves(hand, field, tag);
-    if (ops.length) return ops;                          // 先出牌（出牌前已付代偿）
-    return [{ op: 'phaseNext' }];                        // 出完了 / 都付不起 → end
+    // auto 模式下手牌登场走 chain declare（已在 openChain 尝试），此处只推进阶段，绝不走被拒的 move→field
+    if (!isAuto) {
+      const ops = planMoves(hand, field, tag);
+      if (ops.length) return ops;
+    }
+    if (isAuto && String(turn.mainPri || turn.tp) !== String(seat)) return null;
+    return [{ op: 'phaseNext' }];                        // 出完了 / 都付不起 → end（或交 mainPri 给 NTP）
   }
 
   if (phase === 'end') {
-    const ops = [];
-    if (hand.length > 7) ops.push({ op: 'handAdjust' }); // 结束阶段手牌调整到 7 张
-    ops.push({ op: 'turnPass' });                        // 交棒
-    return ops;
+    if (hand.length > 7) {
+      const excess = hand.length - 7;
+      const dropIds = hand.slice(-excess).map((c) => Number(c.i)).filter((n) => Number.isFinite(n) && n > 0);
+      if (dropIds.length === excess) return [{ op: 'handAdjust', ids: dropIds }];
+    }
+    return [{ op: 'turnPass' }];                        // 交棒
   }
 
   return null;
@@ -1193,7 +1252,7 @@ async function waitForDeck(room, token, seat) {
  * AI 自己开房：房主坐 seat 1，先用指定卡组装牌，再等对手入座后才开始动。
  * 为什么要等入座才动：否则 AI 会先出拳、甚至先攻抽牌，人一进门就看到局面已经在跑。
  */
-async function hostAndWait(deckName, deckArg) {
+async function hostAndWait(deckName, deckArg, mode) {
   let deck = deckArg || makeDeck(20);
   let label = deckArg ? '命令行指定卡号' : '默认测试卡组';
   if (deckName) {
@@ -1202,7 +1261,7 @@ async function hostAndWait(deckName, deckArg) {
     label = `${d.name}（公共卡组）`;
   }
 
-  const c = await createRoom('AI ' + label.replace(/（.*$/, ''), 'AI');
+  const c = await createRoom('AI ' + label.replace(/（.*$/, ''), 'AI', mode);
   const room = c.room;
   console.log(`房间 ${room} 已建，AI 坐 seat ${c.seat}`);
   console.log(`卡组：${label} · ${deck.length} 张`);
@@ -1231,9 +1290,9 @@ function parseDeckArg(argv) {
 }
 
 /** --selftest：自建房间，双座都是 AI，无人值守跑满 N 回合。 */
-async function selftest(maxTurns, deckArg, deckName) {
-  console.log('=== 自测模式：本进程同时驱动两个 AI 座位 ===');
-  const c = await createRoom('AI自测', 'P1');
+async function selftest(maxTurns, deckArg, deckName, mode) {
+  console.log(`=== 自测模式（mode=${mode || 'manual'}）：本进程同时驱动两个 AI 座位 ===`);
+  const c = await createRoom('AI自测', 'P1', mode);
   const room = c.room;
   console.log(`房间 ${room}（P1 seat=${c.seat}）`);
 
@@ -1304,6 +1363,11 @@ async function selftest(maxTurns, deckArg, deckName) {
 
   const pass = no > 1 && p2Field > 0 && !bad1.length && !bad2.length && !same1.length && !same2.length;
   console.log(pass ? '✅ 对局跑通（回合推进 + 双方出牌 + 站位/同名合法）' : '❌ 对局未跑通');
+  try {
+    const fs = require('fs');
+    const rf = path.join(__dirname, '..', 'server', 'rooms', room + '.json');
+    if (fs.existsSync(rf)) fs.unlinkSync(rf);
+  } catch (e) { /* ignore cleanup errors */ }
   return pass ? 0 : 1;
 }
 
@@ -1318,20 +1382,21 @@ async function joinAndPlay(room, deck) {
 
 async function main() {
   const argv = process.argv.slice(2);
+  const mode = argv.includes('--auto') ? 'auto' : 'manual';
 
   if (argv[0] === '--selftest') {
     const n = parseInt(argv[1] || '6', 10) || 6;
     const deckArg = parseDeckArg(argv);
     const nameIdx = argv.indexOf('--deck-name');
     const deckName = nameIdx >= 0 ? argv[nameIdx + 1] : null;
-    process.exitCode = await selftest(n, deckArg, deckName);
+    process.exitCode = await selftest(n, deckArg, deckName, mode);
     return;
   }
   if (argv[0] === '--host') {
     // --host "八月单"  或  --host --deck "CH-..."（卡组名与卡号二选一）
     const deckArg = parseDeckArg(argv);
     const maybeName = argv[1] && argv[1].indexOf('--') !== 0 ? argv[1] : null;
-    await hostAndWait(deckArg ? null : maybeName, deckArg);
+    await hostAndWait(deckArg ? null : maybeName, deckArg, mode);
     return;
   }
   if (argv[0] === '--help' || argv[0] === '-h') {

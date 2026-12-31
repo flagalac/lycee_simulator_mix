@@ -2248,6 +2248,7 @@ function triggerRegisterArbitrary(array &$r, string $timing, string $seat, array
     foreach (triggerAllCardEntries($cid) as $e) {
         $name = sstr($e['name'] ?? '');
         if (in_array($name, $std, true)) continue;       // 标准名由既有分支处理
+        if ($timing === 'enter' && triggerEnterForbidSpec($cid, $name) !== null) continue; // T-060 白名单由 triggerOnEnter 专门登记
         $text = sstr($e['text'] ?? '');
         $steps = triggerTimingSteps($text, $phrases);
         if ($steps === null) continue;
@@ -2370,9 +2371,34 @@ function triggerOnEnter(array &$r, string $seat, array $card, string $resolveAt 
             }
         }
     }
+    // T-060：白名单「登场时选目标 forbid」诱发（CH-5329 根津 晴彦：同列对手 1 体 noBattle）
+    $cidE = sstr($card['c'] ?? '');
+    foreach (triggerAllCardEntries($cidE) as $e) {
+        $abName = sstr($e['name'] ?? '');
+        $efSpec = triggerEnterForbidSpec($cidE, $abName);
+        if ($efSpec === null) continue;
+        if (triggerRegister($r, 'enter', $abName, $seat, $card, (int)($e['idx'] ?? 0),
+                            sstr($e['text'] ?? ''), $resolveAt,
+                            ['forbidSpec' => $efSpec, 'slot' => sstr($card['slot'] ?? '')])) {
+            $count++;
+        }
+    }
     // P7i：任意名「このキャラが登場したとき」能力（扁平步骤）也入队。
     $count += triggerRegisterArbitrary($r, 'enter', $seat, $card, ['このキャラが登場したとき'], $resolveAt);
     return $count;
+}
+/* ── T-060：登场诱发选目标 forbid 白名单（打通 triggerResolveOne → selection 闭环）── */
+function triggerEnterForbidSpec(string $cid, string $ability): ?array
+{
+    static $map = [
+        'CH-5329' => [
+            '空気の読めない「生涯の友」' => [
+                'flag' => 'noBattle', 'dur' => 'turn', 'who' => 'pickedCard',
+                'target' => 'oppSameCol', 'selection' => 'card',
+            ],
+        ],
+    ];
+    return $map[$cid][$ability] ?? null;
 }
 /**
  * 离场诱发 forbid 白名单（S2b-6a）：
@@ -2672,7 +2698,7 @@ function triggerResolveOne(array &$r, array $trig): void {
             . ($txt !== '' ? '（原文：' . $txt . '）' : ''), 'trigger');
         return;
     }
-    // S2b-6a：白名单「自场→墓地」forbid 诱发（与 forbidEffect / 宣言型自动结算共用 forbidApply()）。
+    // S2b-6a / T-060：白名单 forbid 诱发（含离场全标 & 登场挂起 selection 选目标）。
     if (isset($meta['forbidSpec']) && is_array($meta['forbidSpec'])) {
         $fSpec = $meta['forbidSpec'];
         $flag = sstr($fSpec['flag'] ?? '');
@@ -2683,6 +2709,59 @@ function triggerResolveOne(array &$r, array $trig): void {
             'noWakeup' => 'ウェイクアップ不回未行动',
             'noMove' => '不能被移动',
         ][$flag] ?? '';
+        // T-060：诱发 → selection 选单目标闭环（CH-5329：登场选同列对方正面角色 1 名）
+        if ($flagTxt !== '' && in_array($dur, ['turn', 'perm'], true)
+            && sstr($fSpec['selection'] ?? '') === 'card'
+            && sstr($fSpec['target'] ?? '') === 'oppSameCol') {
+            $srcSlot = sstr($meta['slot'] ?? '');
+            if ($srcSlot === '' && $cidI > 0) {
+                foreach (($r['zones'][$seat]['field'] ?? []) as $sc) {
+                    if ((int)($sc['i'] ?? 0) === $cidI) { $srcSlot = sstr($sc['slot'] ?? ''); break; }
+                }
+            }
+            $opp = chainSeat($seat);
+            $cands = [];
+            if ($srcSlot !== '') {
+                $oppSlots = [];
+                foreach (sameColSlots($seat, $srcSlot) as $p) {
+                    if (sstr($p['seat'] ?? '') === $opp) $oppSlots[sstr($p['slot'] ?? '')] = true;
+                }
+                foreach (($r['zones'][$opp]['field'] ?? []) as $fc) {
+                    if (!is_array($fc) || empty($fc['f'])) continue;
+                    $fLay = sstr($fc['layer'] ?? '');
+                    if ($fLay === '') $fLay = cardLayer(sstr($fc['c'] ?? ''));
+                    if ($fLay !== 'char') continue;
+                    if (!isset($oppSlots[sstr($fc['slot'] ?? '')])) continue;
+                    if (charHasForbid($r, $opp, $fc, 'noTargetOpp')) continue;
+                    $cands[] = ['seat' => $opp, 'zone' => 'field', 'i' => (int)($fc['i'] ?? 0), 'c' => sstr($fc['c'] ?? '')];
+                }
+            }
+            if (!$cands) {
+                addLog($r, $seat, $tag . '同列无可选对方正面角色，本次无标记', 'trigger');
+                return;
+            }
+            if (($r['selection'] ?? null) === null) {
+                $r['selection'] = [
+                    'id' => 'sel|' . ((int)($r['rev'] ?? 0) + 1) . '|trig|' . $cidI,
+                    'seat' => $seat,
+                    'source' => 'trigger',
+                    'kind' => 'card',
+                    'candidates' => $cands,
+                    'count' => 1,
+                    'prompt' => '诱発「' . $ab . '」：请选择同列 1 名对方角色（' . $flagTxt . '）',
+                    'raw' => $txt,
+                    'ctx' => [
+                        'ability' => ['i' => $cidI, 'n' => (int)($trig['idx'] ?? 0), 'cid' => $card, 'name' => $ab],
+                        'forbidSpec' => $fSpec,
+                    ],
+                    'expiresRev' => (int)($r['rev'] ?? 0) + 1,
+                ];
+                addLog($r, $seat, $tag . '请为目标选择表态', 'trigger');
+            } else {
+                addLog($r, $seat, $tag . '当前已有待选目标，请手动处理：' . $txt, 'trigger');
+            }
+            return;
+        }
         if ($flagTxt === '' || !in_array($dur, ['turn', 'perm'], true) || sstr($fSpec['who'] ?? '') !== 'allMale') {
             addLog($r, $seat, $tag . '需手动处理：' . $txt, 'trigger');
             return;
@@ -3266,6 +3345,7 @@ function itemForbidTags(array $r, string $seat, int $charI): array
         'IT-0166'  => ['noWakeup'],     // 被害者：このキャラはウェイクアップで未行動状態に戻らない
                                         // ⚠️ 授予句「次の特殊能力を得る。被害者…」不执行；
                                         //    「このアイテムは味方キャラに装備する」装備条件服务端从不校验
+        'IT-0104'  => ['noWakeup'],     // T-061 マグダラの聖骸布：男性キャラに装備する + ウェイクアップ不回未行动
     ];
     if ($charI <= 0) return [];
     $out = [];
@@ -3359,11 +3439,54 @@ function sameSeatAuraForbidTags(array $r, string $seat, array $card): array
     return [];
 }
 
-/* 角色最终禁止标记判定（只读）：实例 fb OR 静态白名单 OR 装备在该角色上的道具 OR 同座位·同格エリア OR 同列角色派生 OR 己方全场光环。
-   8 个读口（攻击/防御/noTargetOpp 两处/唤醒两处/auto move/EV-0583）统一走这里，不要各自拼一份判据。 */
+/* ── T-061：动态条件自身禁止标记（读时派生，不落盘 fb）──
+   CH-0260（櫻見 枝絵留）：未装备「プリンセスカード」（IT-0061）期间常时 noBattle；装备即解除。 */
+function condSelfForbidTags(array $r, string $seat, array $card): array
+{
+    if (empty($card['f'])) return [];
+    if (sstr($card['c'] ?? '') !== 'CH-0260') return [];
+    $charI = (int)($card['i'] ?? 0);
+    foreach (slotItems($r['zones'][$seat] ?? [], $charI) as $it) {
+        if (!is_array($it)) continue;
+        $ic = sstr($it['c'] ?? '');
+        if ($ic === 'IT-0061') return [];
+        $rec = ($ic !== '') ? cardRecord($ic) : null;
+        if (is_array($rec) && sstr($rec['n'] ?? '') === 'プリンセスカード') return [];
+    }
+    return ['noBattle'];
+}
+
+/* ── T-061：有效性别判定（Master 2026-12-31 裁决：sex 缺失按女处理，双性别 both 按男处理）── */
+function effectiveCharSex(string $cid): string
+{
+    $rec = ($cid !== '') ? cardRecord($cid) : null;
+    $raw = is_array($rec) ? sstr($rec['sex'] ?? '') : '';
+    if ($raw === 'male' || $raw === 'both') return 'male';
+    if ($raw === 'none') return 'none';
+    return 'female';   // female 或缺失 → 按女处理
+}
+
+/* ── T-061：道具装备条件白名单校验（仅 auto 模式权威拦截）── */
+function itemEquipDeny(array $r, string $itemCid, array $hostCard): string
+{
+    if (!roomIsAuto($r) || $itemCid === '') return '';
+    static $map = [
+        'IT-0104' => ['sex' => 'male', 'msg' => '道具「マグダラの聖骸布」只能装备在男性角色上'],
+    ];
+    $rule = $map[$itemCid] ?? null;
+    if ($rule === null) return '';
+    if (sstr($rule['sex'] ?? '') === 'male' && effectiveCharSex(sstr($hostCard['c'] ?? '')) !== 'male') {
+        return (string)$rule['msg'];
+    }
+    return '';
+}
+
+/* 角色最终禁止标记判定（只读）：实例 fb OR 静态白名单 OR 条件自身派生 OR 装备道具 OR 同格エリア OR 同列角色 OR 己方全场光环。
+   全部读口统一走这里，不要各自拼一份判据。 */
 function charHasForbid(array $r, string $seat, array $card, string $flag): bool
 {
     if (hasForbid($card, $flag)) return true;
+    if (in_array($flag, condSelfForbidTags($r, $seat, $card), true)) return true;
     if (in_array($flag, itemForbidTags($r, $seat, (int)($card['i'] ?? 0)), true)) return true;
     if (in_array($flag, areaForbidTags($r, $seat, sstr($card['slot'] ?? '')), true)) return true;
     if (in_array($flag, sameColForbidTags($r, $seat, $card), true)) return true;
@@ -3706,12 +3829,16 @@ function fieldPlacement(array $r, string $seat, string $layer, string $slot, int
             $hl = sstr($host['layer'] ?? '');
             if (!in_array($hl, ['char', 'item', 'area', 'other'], true)) $hl = cardLayer(sstr($host['c'] ?? ''));
             if ($hl !== 'char') return ['slot' => $slot, 'trash' => '', 'host' => 0, 'deny' => '道具只能装到角色上'];
+            $eqDeny = itemEquipDeny($r, $cardNo, $host);
+            if ($eqDeny !== '') return ['slot' => $slot, 'trash' => '', 'host' => 0, 'deny' => $eqDeny];
             if (count(slotItems($zones, $hostId)) >= ITEM_LIMIT) return ['slot' => $slot, 'trash' => '角色已装备道具，新道具被破坏', 'host' => 0, 'deny' => ''];
             return ['slot' => sstr($host['slot'] ?? $slot), 'trash' => '', 'host' => $hostId, 'deny' => ''];
         }
         // 手动搬运（move）没有 host 参数：一如既往按格反查宿主，前端给的 host 一律不认
         $hc = slotCharAnywhere($zones, $slot) ?? findCharInSlot($zones['field'] ?? [], $slot);   // 后者仅兜底没 layer 的老数据
         if ($hc === null) return ['slot' => $slot, 'trash' => "格 $slot 无角色，道具被破坏", 'host' => 0, 'deny' => ''];
+        $eqDeny = itemEquipDeny($r, $cardNo, $hc);
+        if ($eqDeny !== '') return ['slot' => $slot, 'trash' => '', 'host' => 0, 'deny' => $eqDeny];
         if (count(slotItems($zones, (int)$hc['i'])) >= ITEM_LIMIT) return ['slot' => $slot, 'trash' => '角色已装备道具，新道具被破坏', 'host' => 0, 'deny' => ''];
         return ['slot' => $slot, 'trash' => '', 'host' => (int)$hc['i'], 'deny' => ''];
     }
@@ -4428,7 +4555,7 @@ function abilityForbidCardSelection(array $r, string $seat, array $item, array $
     $opp = chainSeat($seat);
     $seats = ($targetMode === 'ownChar') ? [$seat]
            : (($targetMode === 'oppCharNotUsedDengeki') ? [$opp]
-           : (($targetMode === 'anyCharMaxDp2') ? ['1', '2'] : []));
+           : (($targetMode === 'anyCharMaxDp2' || $targetMode === 'anyChar') ? ['1', '2'] : []));
     if (!$seats) return null;
 
     $cands = [];
@@ -4490,17 +4617,38 @@ function abilityForbidSpec(string $cid, int $n): ?array
         'CH-5529'  => [3 => ['flag' => 'noBattle', 'dur' => 'turn', 'who' => 'pickedCard', 'target' => 'oppCharNotUsedDengeki', 'deckCost' => 1, 'loseAfter' => 'oppTurn', 'selection' => 'card']],
         'CH-2947'  => [2 => ['flag' => 'noTargetOpp', 'dur' => 'turn', 'who' => 'pickedCard', 'target' => 'ownChar', 'noRespond' => true, 'loseAfter' => 'perm', 'selection' => 'card']],
         'CH-2947B' => [2 => ['flag' => 'noTargetOpp', 'dur' => 'turn', 'who' => 'pickedCard', 'target' => 'ownChar', 'noRespond' => true, 'loseAfter' => 'perm', 'selection' => 'card']],
+        'CH-2947K' => [2 => ['flag' => 'noTargetOpp', 'dur' => 'turn', 'who' => 'pickedCard', 'target' => 'ownChar', 'noRespond' => true, 'loseAfter' => 'perm', 'selection' => 'card']],
+        // T-059：CH-2823（自回合任意角色 noTargetOpp）& CH-1623/B（自身参战中 + 牌库代偿 2 + 对战角色未行动/noBattle/战斗中断）
+        'CH-2823'  => [1 => ['flag' => 'noTargetOpp', 'dur' => 'turn', 'who' => 'pickedCard', 'target' => 'anyChar', 'timing' => 'ownTurn', 'selection' => 'card']],
+        'CH-1623'  => [2 => ['flag' => 'noBattle', 'dur' => 'turn', 'who' => 'battleOpp', 'timing' => 'inOwnBattle', 'deckCost' => 2, 'untapTarget' => true, 'abortBattle' => true]],
+        'CH-1623B' => [2 => ['flag' => 'noBattle', 'dur' => 'turn', 'who' => 'battleOpp', 'timing' => 'inOwnBattle', 'deckCost' => 2, 'untapTarget' => true, 'abortBattle' => true]],
     ];
     return $map[$cid][$n] ?? null;
 }
 
 /**
- * 使用时机白名单（S2b-5）：「相手ターン中に使用する」= 只能在**对方的回合**宣言。
- * 判据只认 abilityForbidSpec 里的 'timing' 字段 —— 不扫描卡文、不做泛化：
- * 白名单外的能力（含其他卡上同样写着「相手ターン中に使用する」但未收录的）一律返回 true，
- * 行为一字不变（少拦不误拦，同 abilityTurnLimit / abilityGameLimit 的口径）。
- * ⚠️ 唯一调用点在 chainAbilityEntry 的 ⑧（declare 与 respond 两条路共用同一份判据）。
+ * 使用时机白名单（S2b-5 / T-059）：
+ *   · oppTurn     ：只能在对方的回合宣言
+ *   · ownTurn     ：只能在自己的回合宣言
+ *   · inOwnBattle ：只能在该角色参加的战斗中宣言
+ * 白名单外一律放行（返回 ''），少拦不误拦。
  */
+function abilityTimingError(array $r, string $seat, int $charI, string $cid, int $n): string
+{
+    $sp = abilityForbidSpec($cid, $n);
+    if (!is_array($sp)) return '';
+    $tm = sstr($sp['timing'] ?? '');
+    if ($tm === 'oppTurn' && sstr($r['turn']['tp'] ?? '') === $seat)
+        return '这条能力只能在对方的回合使用';
+    if ($tm === 'ownTurn' && sstr($r['turn']['tp'] ?? '') !== $seat)
+        return '这条能力只能在自己的回合使用';
+    if ($tm === 'inOwnBattle') {
+        $b = battleOf($r);
+        if ($b === null || ((int)($b['a'] ?? 0) !== $charI && (int)($b['d'] ?? 0) !== $charI))
+            return '这条能力只能在这个角色参加的战斗中使用';
+    }
+    return '';
+}
 function abilityOppTurnOnly(array $r, string $seat, string $cid, int $n): bool
 {
     $sp = abilityForbidSpec($cid, $n);
@@ -4822,11 +4970,10 @@ function chainAbilityEntry(array $r, string $seat, int $i, int $n, string $src =
         }
     }
 
-    // ⑧ 使用时机（S2b-5）：「相手ターン中に使用する」= 只能在**对方的回合**使用。
-    //    判据来自 abilityForbidSpec 白名单的 timing 字段（唯一真源），**不扫描卡文、不泛化**：
-    //    白名单外的能力一律放行，行为一字不变。declare 与 respond 两条路共用这一处判据。
-    if (!abilityOppTurnOnly($r, $seat, $cid, $n))
-        return ['ok' => false, 'msg' => '这条能力只能在对方的回合使用'];
+    // ⑧ 使用时机（S2b-5 / T-059）：oppTurn / ownTurn / inOwnBattle，判据只认 abilityForbidSpec.timing
+    $tmErr = abilityTimingError($r, $seat, $i, $cid, $n);
+    if ($tmErr !== '')
+        return ['ok' => false, 'msg' => $tmErr];
 
     // ⑨ 青文字牌库代偿检查（T-055：CH-5529「電撃」需破弃自己牌库顶 1 张）
     $fSpecE = abilityForbidSpec($cid, $n);
@@ -5319,13 +5466,19 @@ function chainPrecheck(array $r, string $seat, array $op): string {
             if ($src !== null) {
                 $lay = sstr($src['layer'] ?? '');
                 if (!in_array($lay, ['char', 'area', 'item', 'other'], true)) $lay = cardLayer(sstr($src['c'] ?? ''));
-                if (chainDst($r, $seat, $lay, $op) === null)
+                $dstCheck = chainDst($r, $seat, $lay, $op);
+                if ($dstCheck === null)
                     return '道具的 host 必须指向自己场上那张角色（先把角色宣言结算落场，再宣言道具）';
+                // T-061：道具装备条件白名单校验（如 IT-0104 限男性角色；auto 模式宣言阶段当场拦截）
+                if ($lay === 'item' && (int)($dstCheck['host'] ?? 0) > 0) {
+                    $pvIt = fieldPlacement($r, $seat, 'item', sstr($dstCheck['slot'] ?? ''), $cid, (int)$dstCheck['host'], sstr($src['c'] ?? ''), true);
+                    if (($pvIt['deny'] ?? '') !== '') return (string)$pvIt['deny'];
+                }
                 // P0-b 登场制限（docs/32 §2.4 的尾巴）：宣言阶段就把非法格位挡下来。
                 // 判据仍是 fieldPlacement()（唯一实现），这里只把它当 dry-run 调用；
                 // 卡来自手牌、layer=char、且玩家**明确给了**六格之一才判 —— dst 留 null（未指定格位）
                 // 不算非法，那条走「结算时留在宣言区，请手动登场」，与 §2.4 的「不许猜」一致。
-                $wanted = sstr(chainDst($r, $seat, $lay, $op)['slot'] ?? '');
+                $wanted = sstr($dstCheck['slot'] ?? '');
                 if ($lay === 'char' && in_array($wanted, SLOTS, true)) {
                     $pv = fieldPlacement($r, $seat, 'char', $wanted, $cid, 0, sstr($src['c'] ?? ''), true);
                     if (($pv['deny'] ?? '') !== '') return (string)$pv['deny'];
@@ -7115,10 +7268,13 @@ function applyOps(array &$r, string $seat, array $ops): array {
                         'noMove' => '不能被移动',
                     ][$flag] ?? $flag;
                     $durTxt = ($dur === 'turn') ? '至回合结束' : '离场前';
-                    $srcKind = (sstr($sel['source'] ?? '') === 'ability') ? '能力自动结算' : '事件自动结算';
+                    $srcEnum = sstr($sel['source'] ?? '');
+                    $srcKind = ($srcEnum === 'trigger') ? '诱発自动结算'
+                             : (($srcEnum === 'ability') ? '能力自动结算' : '事件自动结算');
+                    $logK = ($srcEnum === 'trigger') ? 'trigger' : 'activation';
                     if ($candSeat !== '' && $chosen > 0 && forbidApply($r, $candSeat, [$chosen], $flag, $dur) > 0) {
                         addLog($r, $seat, $srcKind . ($an !== '' ? '「' . $an . '」' : '')
-                            . '：P' . $candSeat . ' 卡 ' . $chosen . ' 获得「' . $flagTxt . '」（' . $durTxt . '）', 'activation');
+                            . '：P' . $candSeat . ' 卡 ' . $chosen . ' 获得「' . $flagTxt . '」（' . $durTxt . '）', $logK);
                         // CH-5529「電撃」：整局内同一玩家的「電撃」不能再指定同名角色
                         if (sstr($fSpec['target'] ?? '') === 'oppCharNotUsedDengeki') {
                             $ne = roomNameEntry($r, $candCid);
@@ -7933,6 +8089,43 @@ function applyOps(array &$r, string $seat, array $ops): array {
                             addLog($r, $ownSeat, '能力「' . $an . '」：场上无可选合法目标，本次无标记', 'activation');
                         }
                         if ($at !== '') addLog($r, $ownSeat, '能力原文：' . $at, 'activation');
+                    } elseif ($fSpec !== null && sstr($fSpec['who'] ?? '') === 'battleOpp') {
+                        // T-059：CH-1623/B「人畜無害」—— 对战角色恢复未行动 + noBattle（至回合结束）+ 战斗中断
+                        $b = battleOf($r);
+                        $srcI = (int)($ab['i'] ?? 0);
+                        $oppSeat = '';
+                        $oppI = 0;
+                        if ($b !== null) {
+                            $ba = (int)($b['a'] ?? 0);
+                            $bd = (int)($b['d'] ?? 0);
+                            $bSeat = sstr($b['seat'] ?? '');
+                            $dSeat = chainSeat($bSeat);
+                            if ($srcI === $ba && $bd > 0) { $oppSeat = $dSeat; $oppI = $bd; }
+                            elseif ($srcI === $bd && $ba > 0) { $oppSeat = $bSeat; $oppI = $ba; }
+                        }
+                        $hitOpp = false;
+                        if ($oppSeat !== '' && $oppI > 0) {
+                            foreach (($r['zones'][$oppSeat]['field'] ?? []) as $fk => $fc) {
+                                if ((int)($fc['i'] ?? 0) !== $oppI || empty($fc['f'])) continue;
+                                if (!empty($fSpec['untapTarget'])) {
+                                    $r['zones'][$oppSeat]['field'][$fk]['r'] = 0;
+                                }
+                                forbidApply($r, $oppSeat, [$oppI], $fSpec['flag'], $fSpec['dur']);
+                                $hitOpp = true;
+                                break;
+                            }
+                        }
+                        if (!empty($fSpec['abortBattle']) && $b !== null) {
+                            $r['battle'] = null;
+                        }
+                        if ($hitOpp) {
+                            addLog($r, $ownSeat, '能力自动结算「' . $an . '」：对战角色 P' . $oppSeat . ' 卡 ' . $oppI
+                                . ' 恢复未行动并获得「不能指定为战斗参加角色」（至回合结束），战斗中断', 'activation');
+                        } else {
+                            addLog($r, $ownSeat, '能力自动结算「' . $an . '」：无对战角色可标记'
+                                . ($b !== null && !empty($fSpec['abortBattle']) ? '，战斗中断' : ''), 'activation');
+                        }
+                        if ($at !== '') addLog($r, $ownSeat, '能力原文：' . $at, 'activation');
                     } elseif ($fSpec !== null) {
                         // 源卡 = 能力持有角色；找不到就什么都不做（不猜「大概在这格」）
                         $srcCard = null;
@@ -8476,9 +8669,26 @@ if ($act === 'abilities') {
         echo lycee_json(['err' => '请指定要查询的卡号（cid 或 cids）']); exit;
     }
     $out = [];
-    foreach ($want as $one) $out[$one] = lycee_card_abilities($one);
+    $itemGrants = [];
+    foreach ($want as $one) {
+        $out[$one] = lycee_card_abilities($one);
+        $ig = itemGrantAbilitySpec($one);
+        if ($ig !== null) $itemGrants[$one] = $ig;
+    }
+    $basicDeclNames = [];
+    foreach (basicAbilityNames() as $bn) {
+        if (abilityEffectType($bn) === 'decl' && basicAbilityAction($bn) !== null) {
+            $basicDeclNames[] = $bn;
+        }
+    }
     header('Cache-Control: public, max-age=3600');   // 卡面数据不随对局变化
-    echo lycee_json(['ok' => true, 'count' => count($out), 'abilities' => $out]); exit;
+    echo lycee_json([
+        'ok' => true,
+        'count' => count($out),
+        'abilities' => $out,
+        'itemGrants' => $itemGrants,
+        'basicDeclNames' => $basicDeclNames,
+    ]); exit;
 }
 
 if ($act === 'gc') {

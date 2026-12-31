@@ -3418,16 +3418,25 @@ function tapOps(w) {
     const handImg8 = id => w8.document.querySelector(`#table .zone[data-zone="hand"][data-seat="1"] .cardimg[data-cardid="${id}"]`);
     sent8.length = 0;
     if (handImg8(idA8)) await dragCardTo(w8, handImg8(idA8), slotX8(1), slotY8);   // ① 宣言 → 自己未付清的 seq
-    await sleep(600);
-    const ch8a = (w8.LyceeApp.getState() || {}).chain || null;
-    const own8 = ((ch8a || {}).items || []).find(it => it && it.seat === '1' && it.paid !== true) || null;
+    // T-056：原 sleep(600) < 桌面 700ms 轮询周期，偶发在 pollState 返回前读到 chain===null 假红；改有界等待
+    let ch8a = null, own8 = null;
+    for (let t = 0; t < 25; t++) {
+      ch8a = (w8.LyceeApp.getState() || {}).chain || null;
+      own8 = ((ch8a || {}).items || []).find(it => it && it.seat === '1' && it.paid !== true) || null;
+      if (own8) break;
+      await sleep(100);
+    }
     sent8.length = 0;
     // ② 第二张拖到**同一个槽**（= 自己那条未付清的宣言）→ 这次是支付费用，不是新宣言
     if (handImg8(idB8)) await dragCardTo(w8, handImg8(idB8), slotX8(1), slotY8);
-    await sleep(900);
+    let ch8b = null;
+    for (let t = 0; t < 25; t++) {
+      ch8b = (w8.LyceeApp.getState() || {}).chain || null;
+      if (own8 && ((ch8b || {}).items || []).some(it => it && Number(it.seq) === Number(own8.seq) && it.paid === true)) break;
+      await sleep(100);
+    }
     const pay8 = sent8.filter(o => o.op === 'payCost');
     const declAgain8 = sent8.filter(o => o.op === 'declare');
-    const ch8b = (w8.LyceeApp.getState() || {}).chain || null;
     const paid8 = ((ch8b || {}).items || []).map(it => ({ seq: it.seq, paid: it.paid }));
     const payIds8 = (pay8[0] && Array.isArray(pay8[0].ids)) ? pay8[0].ids : [];
     const idsFromHand8 = payIds8.length > 0 && payIds8.every(x => handIds8.includes(Number(x)));
@@ -4443,6 +4452,92 @@ function tapOps(w) {
       && wireSL.length === 1 && wireSL[0].op === 'selectTarget'
       && JSON.stringify(wireSL[0].cols) === '[2]' && !('ids' in wireSL[0]),
       'kind=slot 复用 modal 与 shownSelIds 去重，且 wire 互斥传 cols 不传 ids');
+
+    /* ── T57-01 ~ T57-04（T-057）：主动能力开链 + 手牌费用 costIds + G1 道具能力 + 基本能力 + fb/gr 状态角标 ── */
+    w35.eval('clearInterval(polling);');
+    await w35.eval(`fetchAbilities(['CH-4231', 'CH-1071', 'IT-0054', 'CH-0067'])`);
+    const inject57 = () => w35.eval(`
+      S.mode = 'auto'; S.chain = null; S.selection = null;
+      S.zones['1'].hand = [{ i: 601, c: 'CH-0404B', f: true }];
+      S.zones['1'].field = [
+        { i: 501, c: 'CH-4231', f: true, r: 0, slot: 'G', layer: 'char', fb: [{ f: 'noBattle', d: 'turn' }] },
+        { i: 502, c: 'IT-0054', f: true, r: 0, slot: 'G', layer: 'item', host: 501 },
+        { i: 503, c: 'CH-0067', f: true, r: 0, slot: 'H', layer: 'char' },
+        { i: 504, c: 'CH-1071', f: true, r: 0, slot: 'I', layer: 'char' }
+      ];
+      renderTable();
+    `);
+    inject57();
+    await sleep(120);
+
+    // T57-04：桌面 .badge-status + 菜单 .card-status-hint
+    const stBadge = w35.document.querySelector('#table .badge-status');
+    const stBadgeTxt = stBadge ? stBadge.textContent.trim() : '';
+    w35.eval(`fieldCardMenu('1', S.zones['1'].field[0]);`);
+    await sleep(80);
+    const stHint = w35.document.querySelector('#modalBox .card-status-hint');
+    const stHintTxt = stHint ? stHint.textContent.trim() : '';
+    chk('T57-04', 'T-057 状态可视化：fb 角色桌面渲染 .badge-status（禁战），右键菜单显示 .card-status-hint 明细',
+      '.badge-status 文本="禁战"；.card-status-hint 含"不能参加战斗"',
+      `badge=${JSON.stringify(stBadgeTxt)} hint=${JSON.stringify(stHintTxt)}`,
+      stBadgeTxt === '禁战' && stHintTxt.includes('不能参加战斗'),
+      '左下角 .badge-status 与现有三枚角标互不重叠且已加入 CARD_DOM_SEL');
+
+    // T57-01：空链右键主动宣言带属性代偿的特殊能力 CH-1071 n=0（精密射撃，cost=[Flower,Flower]）→ 弹选费用卡 → declare 带 costIds
+    sent35.length = 0;
+    w35.eval(`fieldCardMenu('1', S.zones['1'].field[3]);`);
+    await sleep(80);
+    const spBtn = w35.document.querySelector('#modalBox button[data-special-ability="0"]');
+    if (spBtn) spBtn.dispatchEvent(new w35.MouseEvent('click', { bubbles: true }));
+    await sleep(100);
+    const pc1 = w35.document.querySelector('#modalBox .peekcard');
+    if (pc1) pc1.dispatchEvent(new w35.MouseEvent('click', { bubbles: true }));
+    const go1 = w35.document.querySelector('#declCostGo');
+    if (go1) go1.dispatchEvent(new w35.MouseEvent('click', { bubbles: true }));
+    await sleep(150);
+    const w57a = sent35.find(o => o && o.op === 'declare' && o.ability && Number(o.ability.i) === 504 && !o.ability.src);
+    chk('T57-01', 'T-057 主动开链宣言特殊能力：右键 CH-1071 点「宣言：精密射撃」→ 选费用卡 → wire 发 declare(ability+costIds)',
+      '菜单存在 [data-special-ability="0"]；确认后发出 {op:"declare", ability:{i:504,n:0}, costIds:[601]}',
+      `hasBtn=${!!spBtn} wire=${JSON.stringify(w57a || null)}`,
+      !!spBtn && !!w57a && Number(w57a.ability.n) === 0 && JSON.stringify(w57a.costIds) === '[601]',
+      '补齐「服务端有 declare ability + 前端无主动开链与 costIds 入口」缺口');
+
+    // T57-02：G1 道具授予能力 IT-0054（木登り，src:'item', srcI:502）
+    inject57();
+    sent35.length = 0;
+    w35.eval(`fieldCardMenu('1', S.zones['1'].field[0]);`);
+    await sleep(80);
+    const itBtn = w35.document.querySelector('#modalBox button[data-item-ability="502"]');
+    if (itBtn) itBtn.dispatchEvent(new w35.MouseEvent('click', { bubbles: true }));
+    await sleep(100);
+    const pc2 = w35.document.querySelector('#modalBox .peekcard');
+    if (pc2) pc2.dispatchEvent(new w35.MouseEvent('click', { bubbles: true }));
+    const go2 = w35.document.querySelector('#declCostGo');
+    if (go2) go2.dispatchEvent(new w35.MouseEvent('click', { bubbles: true }));
+    await sleep(150);
+    const w57b = sent35.find(o => o && o.op === 'declare' && o.ability && o.ability.src === 'item');
+    chk('T57-02', 'T-057 道具授予能力入口：宿主右键展示 IT-0054 木登り → 选费用卡 → wire 发 declare(src:"item", srcI:502, costIds)',
+      '菜单存在 [data-item-ability="502"]；发出 ability={i:501,n:0,src:"item",srcI:502} + costIds:[601]',
+      `hasBtn=${!!itBtn} wire=${JSON.stringify(w57b || null)}`,
+      !!itBtn && !!w57b && Number(w57b.ability.i) === 501 && Number(w57b.ability.srcI) === 502 && JSON.stringify(w57b.costIds) === '[601]',
+      'G1 道具授予能力通过 act=abilities itemGrants 下发，前端零硬编码');
+
+    // T57-03：基本能力入口（CH-0067 エスケープ）
+    inject57();
+    sent35.length = 0;
+    w35.eval(`fieldCardMenu('1', S.zones['1'].field[2]);`);
+    await sleep(80);
+    const bsBtn = w35.document.querySelector('#modalBox button[data-basic-ability="エスケープ"]');
+    if (bsBtn) bsBtn.dispatchEvent(new w35.MouseEvent('click', { bubbles: true }));
+    await sleep(150);
+    const w57c = sent35.find(o => o && o.op === 'ability' && o.name === 'エスケープ');
+    chk('T57-03', 'T-057 基本能力入口：CH-0067 右键展示「基本能力：エスケープ」→ 点击发 {op:"ability", ids:[503], name:"エスケープ"}',
+      '菜单存在 [data-basic-ability="エスケープ"]；发出 {op:"ability", ids:[503], name:"エスケープ"}',
+      `hasBtn=${!!bsBtn} wire=${JSON.stringify(w57c || null)}`,
+      !!bsBtn && !!w57c && JSON.stringify(w57c.ids) === '[503]',
+      'Q2=A：将基本能力统一接入角色右键菜单');
+
+    w35.eval('startPolling();');
 
     c35.dom.window.close();
   }

@@ -903,6 +903,25 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
   animation:downPulse 1.6s ease-in-out infinite;
   will-change:opacity;
 }
+/* T-057：场上卡 fb[] / gr[] 禁止与能力授予/失去状态角标（左下角，不与左上倒地/右上marker/右下已行动重叠） */
+.badge-status{
+  position:absolute;
+  font-size:10px; font-weight:700; line-height:1.45;
+  color:#fff; background:#6c4298;
+  border:1px solid rgba(255,255,255,.45);
+  border-radius:7px; padding:0 4px;
+  pointer-events:none;           /* 只是提示：不吃拖拽 / 右键 / 点桌面 */
+  white-space:nowrap;
+  z-index:30;
+}
+.card-status-hint{
+  background:rgba(108,66,152,.18);
+  border:1px solid rgba(168,124,220,.4);
+  border-radius:6px;
+  padding:5px 8px;
+  margin:6px 0;
+  color:#e4d6f7;
+}
 @media (prefers-reduced-motion: reduce){
   .badge-down{animation:none}
 }

@@ -342,7 +342,7 @@ const isCharCard = c => c.layer === 'char' || c.layer == null;   // 无 layer �
 // 只写 .cardimg 会漏掉角标（角标是 .cardimg 的**兄弟**节点，不是子节点）
 // 场上卡的 DOM 选择器（右键命中判定用）。**每加一种角标都必须补进这里**，
 // 否则右键落在角标上会被当成「空白格」→ 弹错菜单、把卡自己的菜单盖掉（本项目踩过）。
-const CARD_DOM_SEL = '.cardimg,.marker-badge,.rule-badge,.fromslot-badge,.badge-done,.badge-sideways,.rotate-badge,.badge-down';
+const CARD_DOM_SEL = '.cardimg,.marker-badge,.rule-badge,.fromslot-badge,.badge-done,.badge-sideways,.rotate-badge,.badge-down,.badge-status';
 
 // 某座位某格位的屏幕矩形 [x,y,w,h]
 // 格位仍 **严格点对称**（v2.3 两层契约的第 2 层，docs/16 §3.2）—— 镜像就在下面两行，**两行一个字符都别改**：
@@ -1345,6 +1345,14 @@ function chainResolve() {
  * 失败口径与 POSLIMIT 同一条软辅助纪律：拉不到 ⇒ 当作「这张卡没有可对应能力」，
  * 绝不把正常操作变死键，也不弹假的能力条目。 */
 const ABILITY_CACHE = Object.create(null);   // cid -> 条目数组（拉过才有键）
+const ITEM_GRANT_CACHE = Object.create(null); // itemCid -> G1 授予能力 spec 或 null
+let BASIC_DECL_NAMES = ['ステップ', 'サイドステップ', 'オーダーステップ', 'ジャンプ', 'タッチ', 'エスケープ'];
+const NON_DECL_BASIC_NAMES = new Set([
+  'アグレッシブ', 'ダッシュ', 'アタッカー', 'ディフェンダー', 'サイドアタック',
+  'タックス・ウェイクアップ', 'タックス・トラッシュ', 'エンゲージ', 'アシスト', 'サプライズ',
+  'リカバリー', 'ターンリカバリー', 'ペナルティ', 'ガッツ', 'ボーナス', 'デッキ・ボーナス',
+  'チャージ', 'プリンシパル', 'サポーター', 'コンバート',
+]);
 let ABILITY_PENDING = null;                  // 进行中的一次批量请求（同一帧内多个调用共用）
 let ABILITY_FAIL_AT = 0;                     // 上次失败的时刻：失败后 30s 内不再重试
 // 批量拉取（服务端上限 40 张）：只问**还没缓存过**的卡号，拉回来整批写缓存。
@@ -1357,8 +1365,15 @@ function fetchAbilities(cids) {
   if (Date.now() - ABILITY_FAIL_AT < 30000) return Promise.resolve();
   ABILITY_PENDING = api({ act: 'abilities', cids: need.join(',') }).then(j => {
     const map = (j && j.abilities) || {};
+    const ig = (j && j.itemGrants) || {};
+    if (j && Array.isArray(j.basicDeclNames) && j.basicDeclNames.length) {
+      BASIC_DECL_NAMES = j.basicDeclNames.slice();
+    }
     // 服务端漏给的卡号也写空数组（= 确实没有能力），否则每一帧都会重拉同一张
-    for (const c of need) ABILITY_CACHE[c] = Array.isArray(map[c]) ? map[c] : [];
+    for (const c of need) {
+      ABILITY_CACHE[c] = Array.isArray(map[c]) ? map[c] : [];
+      ITEM_GRANT_CACHE[c] = (ig && ig[c] && typeof ig[c] === 'object') ? ig[c] : null;
+    }
     return j;
   }).catch(() => {
     ABILITY_FAIL_AT = Date.now();
@@ -1376,7 +1391,15 @@ function abilityBlockedReason(card, a) {
   // ① [T] 要求角色未行动（规则 1289-1290 / 1293）：r=1 = 已行动
   const cost = Array.isArray(a && a.cost) ? a.cost : [];
   if (cost.indexOf('T') >= 0 && Number(card && card.r) === 1) return '已行动，[T] 付不出：先唤醒';
-  // ② 次数上限（规则 1143-1144 / 1949）：只认「１ターンに N 回まで使用可能」
+  // ② 印刷特殊能力被 gr[] 标记失能（lose special / allSpecial）
+  if (!(a && a.__itemSrc)) {
+    const abName = String((a && a.name) || '');
+    for (const g of (Array.isArray(card && card.gr) ? card.gr : [])) {
+      if (!g || g.m !== 'lose') continue;
+      if (g.k === 'allSpecial' || (g.k === 'special' && abName && g.n === abName)) return '该特殊能力已失能';
+    }
+  }
+  // ③ 次数上限（规则 1143-1144 / 1949）：只认「１ターンに N 回まで使用可能」
   const txt = String((a && a.text) || '');
   const m = txt.match(/１ターンに([０-９0-9]+)回まで使用可能/);
   if (m) {
@@ -1390,46 +1413,112 @@ function abilityBlockedReason(card, a) {
   return '';
 }
 
+function cardEquippedItems(seat, charI) {
+  const field = ((S && S.zones && S.zones[seat]) || {}).field || [];
+  return field.filter(x => x && x.c && (x.layer || layerOf(x.c)) === 'item' && Number(x.host) === Number(charI));
+}
+function cardItemGrants(seat, card) {
+  const out = [];
+  for (const it of cardEquippedItems(seat, card.i)) {
+    const spec = ITEM_GRANT_CACHE[it.c];
+    if (spec) out.push({ item: it, spec });
+  }
+  return out;
+}
+function cardActiveBasicAbilities(card) {
+  if (!card || !card.c) return [];
+  const gr = Array.isArray(card.gr) ? card.gr : [];
+  const lostAll = gr.some(g => g && g.m === 'lose' && g.k === 'allBasic');
+  if (lostAll) return [];
+  const lostNames = new Set(gr.filter(g => g && g.m === 'lose' && g.k === 'basic').map(g => String(g.n || '')));
+  const declSet = new Set(BASIC_DECL_NAMES);
+  const found = [];
+  const add = nm => {
+    if (!nm || !declSet.has(nm) || lostNames.has(nm) || found.includes(nm)) return;
+    found.push(nm);
+  };
+  for (const a of (ABILITY_CACHE[card.c] || [])) {
+    if (a && a.name) add(String(a.name));
+  }
+  for (const g of gr) {
+    if (g && g.m === 'grant' && g.k === 'basic' && g.n) add(String(g.n));
+  }
+  return found;
+}
+function cardDeclarableSpecials(seat, card) {
+  const declSet = new Set(BASIC_DECL_NAMES);
+  const list = ABILITY_CACHE[card.c] || [];
+  const out = [];
+  for (let n = 0; n < list.length; n++) {
+    const a = list[n];
+    if (!a || a.declarable !== true) continue;
+    const nm = String(a.name || '');
+    if (declSet.has(nm) || NON_DECL_BASIC_NAMES.has(nm)) continue;
+    out.push({ a, n, itemSrc: null, blocked: abilityBlockedReason(card, Object.assign({ __n: n }, a)) });
+  }
+  for (const { item, spec } of cardItemGrants(seat, card)) {
+    const a = { name: spec.name || cname(item.c), cost: spec.cost || [], text: spec.text || '', declarable: true };
+    const itemSrc = { src: 'item', srcI: Number(item.i), itemCid: item.c };
+    out.push({ a, n: 0, itemSrc, blocked: abilityBlockedReason(card, Object.assign({ __n: 0, __itemSrc: itemSrc }, a)) });
+  }
+  return out;
+}
+
 function myFieldAbilities() {
-  const zs = (S && S.zones) ? S.zones[mySeat()] : null;
+  const seat = mySeat();
+  const zs = (S && S.zones) ? S.zones[seat] : null;
   const field = (zs && Array.isArray(zs.field)) ? zs.field : [];
   const out = [];
   for (const c of field) {
     if (!c || !c.c) continue;
     if ((c.layer || layerOf(c.c)) !== 'char') continue;   // 只有角色有「能力」这回事
-    const list = ABILITY_CACHE[c.c];
-    if (!Array.isArray(list) || !list.length) continue;
-    // declarable!==true 的条目**不上按钮**：服务端也会拒（两条口子口径一致，但前端不该先摆一个点了必被拒的键）
-    const ok = list.map((a, n) => ({ a, n })).filter(x => x.a && x.a.declarable === true);
+    const ok = cardDeclarableSpecials(seat, c);
     if (!ok.length) continue;
-    // 带上「现在能不能用」的原因：能用的照常可点，不能用的**仍列出来但置灰并说明**
-    // —— 直接藏掉会让玩家以为「这张卡没有这条能力」，比置灰更难理解。
-    for (const it of ok) it.blocked = abilityBlockedReason(c, Object.assign({ __n: it.n }, it.a));
     out.push({ card: c, list: ok });
   }
   return out;
 }
-// 发一次能力对应。ids **不传**（服务端要求 ability 与 ids 二选一，同时给会被拒）。
-// ability = 该能力条目（含 cost）；auto 房间且 cost 含 [T] 时，先让玩家选要支付 [T] 的角色。
-// manual 房间保持旧行为：不收集 tapIds，代偿交给玩家自己后续用 pay 处理。
-function chainRespondAbility(cardId, n, ability) {
+// 统一特殊能力宣言/对应发包（T-057）：空链发 declare、响应窗口发 respond。
+// auto 模式下自动收集 [T] → tapIds 与属性手牌代偿 → costIds（含同能力兼具两者、以及 G1 道具授予能力 src:'item'）。
+// manual 模式保持旧行为，代偿由玩家手动处理。
+async function chainUseSpecialAbility(mode, cardId, n, ability, itemSrc) {
   if (!autoResolveOn()) return;
   if (!isSeatPlayer()) return toast('观战者不能操作');
-  if (!S || !S.chain) return toast('当前没有进行中的连锁');
+  if (mode === 'respond' && (!S || !S.chain)) return toast('当前没有进行中的连锁');
   const cost = (ability && Array.isArray(ability.cost)) ? ability.cost : [];
-  const nm = (ability && ability.name) ? ability.name : '能力';
-  const send = tapId => {
-    const body = { op: 'respond', ability: { i: Number(cardId), n: Number(n) } };
-    if (tapId) body.tapIds = [tapId];
-    return op(body).then(j => {
-      if (!j) return;   // 被拒：secret.warn 的 msg 已由 op() 原样 toast，这里不另编中文
-      toast('已用这条能力对应（卡留在场上，等待对方应对）', 2600);
-    });
-  };
-  if (roomModeAuto() && cost.indexOf('T') >= 0) {
-    return pickTapCost(nm).then(picked => (picked ? send(picked) : null));
+  const nm = (ability && ability.name) ? ability.name : `能力 ${Number(n) + 1}`;
+  const needTap = cost.indexOf('T') >= 0;
+  const attrCost = cost.filter(x => x && x !== 'T' && x !== '0');
+  let tapId = null;
+  let costIds = null;
+  if (roomModeAuto()) {
+    if (needTap) {
+      tapId = await pickTapCost(nm);
+      if (!tapId) return null;
+    }
+    if (attrCost.length > 0) {
+      costIds = await chainPickCost(attrCost.length, nm, '', attrCost);
+      if (!costIds) return null;
+    }
   }
-  return send(null);
+  const abObj = { i: Number(cardId), n: Number(n) };
+  if (itemSrc && itemSrc.src === 'item') {
+    abObj.src = 'item';
+    abObj.srcI = Number(itemSrc.srcI);
+  }
+  const body = { op: mode, ability: abObj };
+  if (tapId) body.tapIds = [tapId];
+  if (costIds && costIds.length) body.costIds = costIds;
+  return op(body).then(j => {
+    if (!j) return null;
+    toast(mode === 'respond'
+      ? '已用这条能力对应（卡留在场上，等待对方应对）'
+      : '已宣言特殊能力（卡留在场上，等待对方对应）', 2600);
+    return j;
+  });
+}
+function chainRespondAbility(cardId, n, ability, itemSrc) {
+  return chainUseSpecialAbility('respond', cardId, n, ability, itemSrc);
 }
 // 能力选择浮层：**复用现有 modal()**，不造第二套浮层（AGENTS §5 第 2 条的同一纪律）。
 // 一条能力都没有时返回 false（调用方据此不弹），有则弹并返回 true。
@@ -1453,18 +1542,19 @@ function chainRespondAbilityMenu() {
         const x = document.createElement('button');
         x.className = 'mitem';
         // 能力名可能为空（卡面以正文开头）：不编名字，直接写「能力 N」（AGENTS §4：只说是什么）
-        const nm = one.a && one.a.name ? one.a.name : `能力 ${one.n + 1}`;
+        const baseNm = one.a && one.a.name ? one.a.name : `能力 ${one.n + 1}`;
+        const nm = one.itemSrc ? `${baseNm}（装备：${cname(one.itemSrc.itemCid)}）` : baseNm;
         // 用不了的能力**照样列出来但置灰**：直接藏掉会让玩家以为「这张角色没有这条能力」，比置灰更难理解。
         const blocked = String(one.blocked || '');
         x.textContent = nm + (blocked ? `（不可用：${blocked}）` : '（→ 对应）');
         // title 只描述**是什么**，绝不写规则行号（AGENTS §4）
-        x.title = blocked || '这条能力作为一次对应进链：卡留在场上不动，效果与使用代偿都由你手动处理';
+        x.title = blocked || '这条能力作为一次对应进链：卡留在场上不动';
         if (blocked) {
           x.disabled = true;
           x.style.opacity = '0.55';
           x.style.cursor = 'not-allowed';
         } else {
-          x.onclick = () => { closeModal(); chainRespondAbility(g.card.i, one.n, one.a); };
+          x.onclick = () => { closeModal(); chainRespondAbility(g.card.i, one.n, one.a, one.itemSrc); };
         }
         wrap.appendChild(x);
       }
@@ -1592,15 +1682,16 @@ function cardCostCountOf(cid) {
   const c = cid ? CARDS[cid] : null;
   return (c && Array.isArray(c.cost)) ? c.cost.length : 0;
 }
-function chainPickCost(costN, titleName, targetCid) {
+function chainPickCost(costN, titleName, targetCid, needOverride) {
   return new Promise(resolve => {
     if (!(S && S.zones)) return resolve(null);
     const zs = S.zones[mySeat()] || {};
     const hand = Array.isArray(zs.hand) ? zs.hand : [];
-    if (hand.length < costN) { toast('手牌不足：宣言这张卡需要 ' + costN + ' 张费用卡'); return resolve(null); }
-    // P1a：目标卡所需属性序列（只读展示，匹配仍由服务端 costMatchError 裁决 —— 前端不写第二份判据）。
-    const needArr = (targetCid && CARDS[targetCid] && Array.isArray(CARDS[targetCid].cost))
-      ? CARDS[targetCid].cost : [];
+    if (hand.length < 1) { toast('手牌不足：支付费用需要至少 1 张手牌'); return resolve(null); }
+    // P1a：目标卡/能力所需属性序列（只读展示，匹配仍由服务端 costMatchError 按 EX 点数裁决 —— 前端不写第二份判据）。
+    const needArr = Array.isArray(needOverride)
+      ? needOverride
+      : ((targetCid && CARDS[targetCid] && Array.isArray(CARDS[targetCid].cost)) ? CARDS[targetCid].cost : []);
     const needHtml = needArr.length
       ? '<span class="cost-need-icons">所需费用：' + needArr.map(a =>
           `<img class="cost-attr-ico" src="${attrIcon(a)}" alt="${esc(a)}">`
@@ -1609,15 +1700,15 @@ function chainPickCost(costN, titleName, targetCid) {
     let settled = false;
     const finish = v => { if (settled) return; settled = true; modalCancelHook = null; resolve(v); };
     modal(`<h3>支付费用 · ${esc(titleName || '宣言')}</h3>
-      <div class="hint">${needHtml}这张卡需要 ${costN} 张手牌作为费用：请选够 ${costN} 张。属性是否满足由服务端判定（不满足会直接拒绝并提示缺什么）。</div>
+      <div class="hint">${needHtml}需要 ${costN} 点属性费用（按所选手牌 EX 点数支付）：请选择要支付的手牌，是否满足由服务端判定。</div>
       <div class="rowwrap" style="max-height:44vh;overflow:auto"></div>
-      <div class="row"><button class="primary" id="declCostGo" disabled>确认宣言 (0/${costN})</button><button id="declCostCancel">取消</button></div>`, b => {
+      <div class="row"><button class="primary" id="declCostGo" disabled>确认宣言 (已选 0 张 · 需 ${costN} 点)</button><button id="declCostCancel">取消</button></div>`, b => {
       const wrap = b.querySelector('.rowwrap');
       const goBtn = b.querySelector('#declCostGo');
       const pick = new Set();
       const syncBtn = () => {
-        goBtn.textContent = `确认宣言 (${pick.size}/${costN})`;
-        goBtn.disabled = pick.size !== costN;
+        goBtn.textContent = `确认宣言 (已选 ${pick.size} 张 · 需 ${costN} 点)`;
+        goBtn.disabled = pick.size < 1;
       };
       for (const c of hand) {
         const dd = document.createElement('div');
@@ -1640,7 +1731,7 @@ function chainPickCost(costN, titleName, targetCid) {
       }
       b.querySelector('#declCostCancel').onclick = () => { finish(null); closeModal(); };
       goBtn.onclick = () => {
-        if (pick.size !== costN) return toast('要选够 ' + costN + ' 张费用卡');
+        if (pick.size < 1) return toast('请至少选择 1 张费用卡');
         const picked = [...pick];
         finish(picked);
         closeModal();
@@ -1793,7 +1884,7 @@ function paintChainBar(dz, p) {
     // 能力条目是异步从服务端拿的（act=abilities）；还没拿到的那一帧先不画，拉到之后下一次渲染自然出现，
     // 绝不在这里现编条目 —— 前端一旦自己解析 eff，就出现两份解析器（AGENTS §5 第 1 条）。
     const field = (S.zones[mySeat()] || {}).field || [];
-    const want = field.filter(c => c && c.c && (c.layer || layerOf(c.c)) === 'char' && !ABILITY_CACHE[c.c]).map(c => c.c);
+    const want = field.filter(c => c && c.c && ['char', 'item'].includes(c.layer || layerOf(c.c)) && !ABILITY_CACHE[c.c]).map(c => c.c);
     if (want.length) fetchAbilities(want).then(() => { if (S) renderTable(); });
     // 链卡隔离：链进行中一律不弹旧 decl 菜单（第一期的隔离规则），能力入口也只在窗口对上时才挂
     if (myFieldAbilities().length) {
@@ -2378,8 +2469,15 @@ function drawFieldCard(d, p, c, left, top, w, h, z, cls) {
   // ダウン 独立于上面两者：卡可以「ダウン + 已行动」并存，也可以只有ダウン。
   // 放在最后是因为它钉左上角，不存在被覆盖的问题（右上给 marker，右下给 done/横置）。
   if (isDowned(c)) addDownBadge(d, left, top);
+  // T-057：场上卡 fb[] / gr[] 禁止与能力授予/失去状态角标（左下角，仅正面卡显示）
+  if (visible) addStatusBadge(d, left, top, c, w, h);
 }
 function renderField(t, p, cards) {
+  // T-057：自己场上角色与装备道具首次落场即预拉能力表（右键菜单可直接展示主动宣言/G1 道具/基本能力）
+  if (isMine(p) && Array.isArray(cards)) {
+    const want = cards.filter(c => c && c.c && ['char', 'item'].includes(c.layer || layerOf(c.c)) && !ABILITY_CACHE[c.c]).map(c => c.c);
+    if (want.length) fetchAbilities(want).then(() => { if (S) renderTable(); });
+  }
   const [x,y,w,h] = ZR[slotOf(p)].field;
   const d = document.createElement('div');
   d.className='zone'; d.dataset.zone='field'; d.dataset.seat=p; d.dataset.vslot = slotOf(p);
@@ -3121,9 +3219,70 @@ function fieldCardMenu(p, c) {
     // [T] 支付那一项必须写清 1289 的対象限制，否则玩家会把「点了没反应」当成 bug。
     // ⚠️ 所有项都仍是 .mitem 且仍在 #modalBox 后代（测试按文案 find .mitem，不按索引）。
     const mk=(l,f,tip,cls,host)=>{const x=document.createElement('button');x.className='mitem'+(cls?' '+cls:'');x.textContent=l;if(tip)x.title=tip;x.onclick=()=>{closeModal();f();};(host||b).appendChild(x);return x;};
+    // T-057：场上卡 fb[] / gr[] 状态明细（正面卡或本人可见）
+    if (c.f || isMine(p)) {
+      const stItems = formatCardStatusItems(c);
+      if (stItems.length) {
+        const sh = document.createElement('div');
+        sh.className = 'hint card-status-hint';
+        sh.textContent = '当前状态：' + stItems.map(x => x.full).join('；');
+        b.appendChild(sh);
+      }
+    }
     // P1-3.2：三层视觉分组。快捷区 2 列网格承载高频规则动作；区域移动 / 微调各入一组。
     // 折叠组必须 open —— 默认折叠会把「→墓地」等高频项藏起来，且测试会向组内按钮派发 click。
     const quick=document.createElement('div');quick.className='menu-quick-grid';b.appendChild(quick);
+    // T-057：自己场上正面角色的「能力使用」分组（特殊能力主动开链/响应 + G1 道具授予能力 + 基本能力）
+    let abGroup = null;
+    if (isMine(p) && isCharCard(c) && c.f && c.c) {
+      const fillAbilities = grp => {
+        grp.innerHTML = '<summary>能力使用…</summary>';
+        let count = 0;
+        const ch = S && S.chain;
+        const canDecl = autoResolveOn() && !ch;
+        const canResp = autoResolveOn() && !!ch && ch.window === 'response' && ch.priority === mySeat();
+        const mode = canDecl ? 'declare' : (canResp ? 'respond' : '');
+        for (const one of cardDeclarableSpecials(p, c)) {
+          const baseNm = (one.a && one.a.name) ? one.a.name : `能力 ${one.n + 1}`;
+          const nm = one.itemSrc ? `${baseNm}（装备：${cname(one.itemSrc.itemCid)}）` : baseNm;
+          const prefix = mode === 'respond' ? '⚡ 对应：' : '⚡ 宣言：';
+          const reason = one.blocked || (!autoResolveOn() ? '手动模式下不走自动连锁宣言' : (!mode ? '当前连锁窗口不可宣言' : ''));
+          const btn = mk(prefix + nm + (reason ? `（不可用：${reason}）` : ''),
+            () => { if (!reason && mode) chainUseSpecialAbility(mode, c.i, one.n, one.a, one.itemSrc); },
+            reason || (one.a && one.a.text ? String(one.a.text) : '宣言该特殊能力进入连锁'),
+            'mitem-ability', grp);
+          if (one.itemSrc) btn.dataset.itemAbility = String(one.itemSrc.srcI);
+          else btn.dataset.specialAbility = String(one.n);
+          if (reason) {
+            btn.disabled = true;
+            btn.style.opacity = '0.55';
+            btn.style.cursor = 'not-allowed';
+            btn.onclick = null;
+          }
+          count++;
+        }
+        for (const bName of cardActiveBasicAbilities(c)) {
+          const btn = mk(`基本能力：${bName}`,
+            () => op({ op: 'ability', ids: [c.i], name: bName }),
+            `使用基本能力「${bName}」`,
+            'mitem-basic-ability', grp);
+          btn.dataset.basicAbility = bName;
+          count++;
+        }
+        grp.hidden = (count === 0);
+      };
+      abGroup = document.createElement('details');
+      abGroup.className = 'menu-group menu-abilities';
+      abGroup.open = true;
+      abGroup.hidden = true;
+      b.appendChild(abGroup);
+      const wantCids = [c.c, ...cardEquippedItems(p, c.i).map(x => x.c)].filter(x => x && !ABILITY_CACHE[x]);
+      if (wantCids.length) {
+        fetchAbilities(wantCids).then(() => { if (abGroup.isConnected) fillAbilities(abGroup); });
+      } else {
+        fillAbilities(abGroup);
+      }
+    }
     const moves=document.createElement('details');moves.className='menu-group';moves.open=true;
     moves.innerHTML='<summary>移动到其他区域…</summary>';b.appendChild(moves);
     const fine=document.createElement('details');fine.className='menu-group';fine.open=true;
@@ -3403,6 +3562,46 @@ function addDownBadge(d, relx, rely) {
   b.title = '倒地（ダウン）：这场战斗判定为倒下，但卡尚未被破弃。'
     + '「不会倒地」（ダウンしない）的效果可以先把它救下来；没有介入时会在战斗结果里被破弃进墓地。';
   b.style.cssText = `right:auto;left:${relx + 2}px;top:${rely + 2}px`;
+  d.appendChild(b);
+  return b;
+}
+/* T-057：场上卡 fb[] / gr[] 禁止与能力授予/失去状态可视化（不含规则行号） */
+const FB_SHORT = {
+  noBattle: '禁战', noDefend: '禁防', noAttack: '禁攻',
+  noMove: '禁移', noWakeup: '禁醒', noTargetOpp: '禁指', disableAll: '失能',
+};
+const FB_FULL = {
+  noBattle: '不能参加战斗', noDefend: '不能防御', noAttack: '不能攻击',
+  noMove: '不能移动', noWakeup: '不能唤醒', noTargetOpp: '对方不能选为目标', disableAll: '全部能力无效',
+};
+const DUR_ZH = { turn: '本回合', oppTurn: '至对手回合结束', perm: '永久' };
+function formatCardStatusItems(c) {
+  const out = [];
+  for (const f of (Array.isArray(c && c.fb) ? c.fb : [])) {
+    if (!f || !f.f) continue;
+    const short = FB_SHORT[f.f] || String(f.f);
+    const full = (FB_FULL[f.f] || String(f.f)) + (DUR_ZH[f.d] ? `（${DUR_ZH[f.d]}）` : '');
+    out.push({ short, full });
+  }
+  for (const g of (Array.isArray(c && c.gr) ? c.gr : [])) {
+    if (!g || !g.m) continue;
+    const isLose = g.m === 'lose';
+    const short = isLose ? '失能' : '授能';
+    const target = g.k === 'allBasic' ? '全部基本能力' : (g.k === 'allSpecial' ? '全部特殊能力' : (g.n || '能力'));
+    const full = `${isLose ? '失去' : '获得'}「${target}」` + (DUR_ZH[g.d] ? `（${DUR_ZH[g.d]}）` : '');
+    out.push({ short, full });
+  }
+  return out;
+}
+function addStatusBadge(d, relx, rely, c, w, h) {
+  const items = formatCardStatusItems(c);
+  if (!items.length) return null;
+  const b = document.createElement('div');
+  b.className = 'badge-status';
+  b.textContent = items.length === 1 ? items[0].short : `${items[0].short}+${items.length - 1}`;
+  b.title = items.map(x => x.full).join('；');
+  const shiftUp = (!isCharCard(c) && c.r) ? 18 : 0;
+  b.style.cssText = `right:auto;left:${relx + 2}px;top:${rely + (h || CH) - 20 - shiftUp}px`;
   d.appendChild(b);
   return b;
 }

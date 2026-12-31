@@ -8448,13 +8448,15 @@ echo json_encode([
         findFC(stSel, '2', idIT),
         findFC(stSel, '2', idAR),
       ].every(x => !!x && !('fb' in x));
-      chk('GC-05', '台账对照：条件/复合/IT/AR 5 张卡不被静态化误拦',
-        'CH-0260/CH-5225/CH-3235 均可正常 attack；IT-0076/AR-0061 无 fb，且无道具的对照角色 CH-0062 仍在候选内',
+      // ⚠️ T-061 起 CH-0260 改为读时动态派生 noBattle（未装备 IT-0061 时禁战、零 fb 落盘），
+      //    故本条验：CH-0260 无 fb 且被拦；CH-5225 / CH-3235 仍可正常 attack；IT-0076 / AR-0061 无 fb 且不误拦对照 CH-0062。
+      chk('GC-05', '台账对照：静态白名单边界（CH-0260 已转 T-061 动态派生，CH-5225/CH-3235 不被误拦）',
+        'CH-0260 无 fb（未装备时动态禁战）；CH-5225/CH-3235 均可正常 attack；IT-0076/AR-0061 无 fb，对照角色 CH-0062 仍在候选内',
         `atk=${JSON.stringify([!!atk0260.battle, !!atk5225.battle, !!atk3235.battle])}；oppOkInCands=${cands.includes(idOppOk)}；allNoFb=${allNoFb}`,
         !!id0260 && !!id5225 && !!id3235 && !!idIT && !!idAR && !!idOppOk && !!idITHost
-        && !!atk0260.battle && !!atk5225.battle && !!atk3235.battle
+        && !atk0260.battle && !!atk5225.battle && !!atk3235.battle
         && cands.includes(idOppOk) && allNoFb,
-        '严格白名单：未核准为无条件自身常时的 5 张对照卡绝不被 staticForbidOf 拦截'
+        '严格白名单：CH-0260 已于 T-061 收编至 condSelfForbidTags 读时派生（见 T61-01），仍无 fb 落盘'
         + '（IT-0076 的宿主由 S2b-2 的道具派生另路剔除，见 GI-01/GI-01b）');
     }
 
@@ -8690,14 +8692,14 @@ echo json_encode([
     {
       const src = phpStripComments(fs.readFileSync(path.join(ROOT, 'server', 'api.php'), 'utf8'));
       const bare = (src.match(/(?<![A-Za-z_])hasForbid\(/g) || []).length;   // 函数定义 + charHasForbid 内那一次
-      // 函数定义 + 9 个读口（原 GI/S2b-2 的 6 个 + T-046 noMove + T-053 EV-0583 + T-055 abilityForbidCardSelection）
+      // 函数定义 + 10 个读口（原 GI/S2b-2 的 6 个 + T-046 noMove + T-053 EV-0583 + T-055 abilityForbidCardSelection + T-060 CH-5329 triggerResolveOne）
       const wrapped = (src.match(/charHasForbid\(/g) || []).length;
       const itemFn = (src.match(/function itemForbidTags\(/g) || []).length;
       const slotUse = /function itemForbidTags[\s\S]*?slotItems\(/.test(src); // 派生必须复用既有 slotItems
-      chk('GI-08', '读口逐个守门（源码级）：9 个读口全走 charHasForbid，hasForbid 本体未改',
-        '去注释后：裸 hasForbid( 恰 2 处（定义 + charHasForbid 内那一次）、charHasForbid( 恰 10 处（定义 + 9 读口）、itemForbidTags 存在且复用 slotItems()',
+      chk('GI-08', '读口逐个守门（源码级）：10 个读口全走 charHasForbid，hasForbid 本体未改',
+        '去注释后：裸 hasForbid( 恰 2 处（定义 + charHasForbid 内那一次）、charHasForbid( 恰 11 处（定义 + 10 读口）、itemForbidTags 存在且复用 slotItems()',
         `bare=${bare}；charHasForbid=${wrapped}；itemForbidTags=${itemFn}；usesSlotItems=${slotUse}`,
-        bare === 2 && wrapped === 10 && itemFn === 1 && slotUse,
+        bare === 2 && wrapped === 11 && itemFn === 1 && slotUse,
         '任何一处读口退回 hasForbid( → 裸计数 > 2 → 本断言翻红');
     }
   }
@@ -10277,6 +10279,32 @@ echo json_encode([
         `fb=${JSON.stringify(fAlly && fAlly.fb)} wPerm=${JSON.stringify(warns55(rPerm))}`,
         fbHas55(fAlly, 'noTargetOpp', 'turn') && warns55(rPerm).some(m => m.includes('失能')),
         'loseAfter=perm 在 clearTurnGrFb 中保留，离场才清');
+
+      // T56-01：补齐同文异画 CH-2947K（牧瀬 紅莉栖）命中相同 abilityForbidSpec 规则
+      const DK = ['CH-2947K', 'CH-0009', 'CH-0062', 'EV-0583', 'CH-1400', 'CH-4630', 'CH-2041', 'CH-0009', 'CH-0062', 'CH-4630', 'CH-2041', 'CH-1400'];
+      const ck = await mk55('t56-2947k', DK, 8);
+      const sk1 = await state(ck.room, ck.t1, '', 0);
+      const sk2 = await state(ck.room, ck.t2, '', 0);
+      const srcK = (sk1.zones['1'].hand || []).find(x => x.c === 'CH-2947K').i;
+      const allyK = (sk1.zones['1'].hand || []).find(x => x.c === 'CH-0009').i;
+      const evK2 = (sk2.zones['2'].hand || []).find(x => x.c === 'EV-0583').i;
+      const moonK2 = (sk2.zones['2'].hand || []).find(x => x.c === 'CH-1400').i;
+      await op(ck.room, ck.t1, '', [
+        { op: 'move', ids: [srcK], zone: 'field', slot: 'H' },
+        { op: 'move', ids: [allyK], zone: 'field', slot: 'G' },
+      ]);
+      const dK = await op(ck.room, ck.t1, '', [{ op: 'declare', ability: { i: srcK, n: 2 } }]);
+      const rKBlk = await op(ck.room, ck.t2, '', [{ op: 'respond', ids: [evK2], costIds: [moonK2] }]);
+      await op(ck.room, ck.t2, '', [{ op: 'pass' }]);
+      await op(ck.room, ck.t1, '', [{ op: 'pass' }]);
+      await op(ck.room, ck.t1, '', [{ op: 'resolve' }]);
+      const pickK = await op(ck.room, ck.t1, '', [{ op: 'selectTarget', ids: [allyK] }]);
+      const fAllyK = ((pickK.zones['1'] || {}).field || []).find(x => x.i === allyK);
+      chk('T56-01', 'CH-2947K 同文异画补齐：禁止对手对应 + 选己方标 noTargetOpp',
+        'declare 无 warn；respond 被拒；选中 allyK 带 fb{noTargetOpp,turn}',
+        `wD=${JSON.stringify(warns55(dK))} wR=${JSON.stringify(warns55(rKBlk))} fb=${JSON.stringify(fAllyK && fAllyK.fb)}`,
+        warns55(dK).length === 0 && warns55(rKBlk).some(m => m.includes('不能对应这条特殊能力')) && fbHas55(fAllyK, 'noTargetOpp', 'turn'),
+        'T-056 补漏：CH-2947K 与 CH-2947/B 逐字同文');
     }
 
     // T55-09 / T55-10 / T55-11 / T55-12：EV-0760「雨宿り」
@@ -10370,6 +10398,265 @@ echo json_encode([
         `battle=${stPick.battle} p1TrashSame=${p1TrashSame} logs=${JSON.stringify(logTail55(stPick, 5))}`,
         stPick.battle === null && logTail55(stPick, 5).some(m => m.includes('战斗中断')),
         'EV-0760 复用 battleAbortIfNoBattle');
+    }
+  }
+
+  /* ---------- T59 ~ T61：宣言型扩卡 + 诱发选目标闭环 + 动态装备/性别条件 ---------- */
+  section('T59~T61 · CH-2823 + CH-1623/B + CH-5329 诱发选目标 + CH-0260 + IT-0104 性别装备校验');
+  {
+    const mk60 = async (name, deck, openN, mode) => {
+      const createBody = { player: 'P1', name, pass: '' };
+      if (mode) createBody.mode = mode;
+      const c1 = (await srvPost('create', createBody)).json;
+      createdRooms.push(c1.room);
+      const j2 = await srvPost('join', { player: 'P2', room: c1.room, pass: '' });
+      const t1 = c1.token, t2 = j2.json.token;
+      await op(c1.room, t1, '', [{ op: 'init', open: openN || 0, cards: deck, noshuffle: 1 }]);
+      await op(c1.room, t2, '', [{ op: 'init', open: openN || 0, cards: deck, noshuffle: 1 }]);
+      await op(c1.room, t1, '', [{ op: 'janken', choice: 1 }]);
+      await op(c1.room, t2, '', [{ op: 'janken', choice: 2 }]); // P1 胜 = TP
+      if (mode === 'auto') {
+        await op(c1.room, t1, '', [{ op: 'wakeupAll' }]);
+      } else {
+        const sm = await state(c1.room, t1, '', 0);
+        if (sm.turn && sm.turn.phase === 'start') await op(c1.room, t1, '', [{ op: 'phaseNext' }]);
+      }
+      return { room: c1.room, t1, t2 };
+    };
+    const warns60 = st => (((st && st.secret) || {}).warn || []).map(x => String(x.msg || ''));
+    const fbHas60 = (card, f, d) => !!(card && Array.isArray(card.fb) && card.fb.some(x => x && x.f === f && (!d || x.d === d)));
+    const logTail60 = (st, n) => ((st && st.log) || []).slice(-(n || 6)).map(x => String(x.m || ''));
+
+    // T59-01 / T59-02：CH-2823「祝福の接吻」（自回合 + 任意角色 1 体 noTargetOpp + 对手回合拒）
+    {
+      const D = ['CH-2823', 'CH-0009', 'CH-0062', 'CH-4630', 'CH-1424', 'CH-2041', 'CH-0009', 'CH-0062'];
+      const c = await mk60('t59-2823', D, 6);
+      const s1 = await state(c.room, c.t1, '', 0);
+      const s2 = await state(c.room, c.t2, '', 0);
+      const src = (s1.zones['1'].hand || []).find(x => x.c === 'CH-2823').i;
+      const pay1 = (s1.zones['1'].hand || []).find(x => x.c === 'CH-0009').i;
+      const oppC = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0062').i;
+      // CH-2823 登场制限 wRw/wRw → 只能放在 H/K
+      await op(c.room, c.t1, '', [{ op: 'move', ids: [src], zone: 'field', slot: 'H' }]);
+      await op(c.room, c.t2, '', [{ op: 'move', ids: [oppC], zone: 'field', slot: 'G' }]);
+      const d1 = await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: src, n: 1 }, costIds: [pay1] }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const res1 = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const cands = ((res1.selection || {}).candidates || []).map(x => x.i);
+      const pk = await op(c.room, c.t1, '', [{ op: 'selectTarget', ids: [oppC] }]);
+      const fOpp = ((pk.zones['2'] || {}).field || []).find(x => x.i === oppC);
+      chk('T59-01', 'CH-2823「祝福の接吻」：自回合选双方任意角色标 noTargetOpp',
+        'cands 同时含 src(己方) 与 oppC(对方)；选 oppC 后获 fb{noTargetOpp,turn}',
+        `w=${JSON.stringify(warns60(d1))} cands=${JSON.stringify(cands)} fb=${JSON.stringify(fOpp && fOpp.fb)}`,
+        warns60(d1).length === 0 && cands.includes(src) && cands.includes(oppC) && fbHas60(fOpp, 'noTargetOpp', 'turn'),
+        'target=anyChar 复用 abilityForbidCardSelection');
+
+      // 交棒进入 P2 回合：P1 尝试宣言 ownTurn 能力 → 被拒
+      await op(c.room, c.t1, '', [{ op: 'turnPass' }]);
+      const s1b = await state(c.room, c.t1, '', 0);
+      const pay2 = (s1b.zones['1'].hand || []).find(x => x.c === 'CH-4630').i;
+      const dOpp = await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: src, n: 1 }, costIds: [pay2] }]);
+      chk('T59-02', 'CH-2823 时机守门：对手回合宣言 ownTurn 能力被拒',
+        'warn 含「只能在自己的回合使用」',
+        `warns=${JSON.stringify(warns60(dOpp))}`,
+        warns60(dOpp).some(m => m.includes('只能在自己的回合使用')),
+        'abilityTimingError 统一校验 oppTurn/ownTurn/inOwnBattle');
+    }
+
+    // T59-03 / T59-04：CH-1623 / CH-1623B「人畜無害」（参战中 + deckCost=2 + 对战角色未行动/noBattle + 战斗中断）
+    {
+      const D = ['CH-1623', 'CH-1623B', 'CH-4630', 'CH-1424', 'CH-0062', 'CH-0009', 'CH-4630', 'CH-1424', 'CH-0009', 'CH-0062'];
+      const c = await mk60('t59-1623', D, 6);
+      const s1 = await state(c.room, c.t1, '', 0);
+      const s2 = await state(c.room, c.t2, '', 0);
+      const c1623 = (s1.zones['1'].hand || []).find(x => x.c === 'CH-1623').i;
+      const sun1 = (s1.zones['1'].hand || []).find(x => x.c === 'CH-4630').i;
+      const sun2 = (s1.zones['1'].hand || []).find(x => x.c === 'CH-1424').i;
+      const oppDef = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0062').i;
+      // CH-1623 登场制限 RwR/wRw → 只能放在 G/I/K；P1 G（左列）正对 P2 L（右列，后卫），
+      // 而在服务端 battleSameCol 中按持有者视角 G↔J，故防御者放 J
+      await op(c.room, c.t1, '', [{ op: 'move', ids: [c1623], zone: 'field', slot: 'G' }]);
+      await op(c.room, c.t2, '', [{ op: 'move', ids: [oppDef], zone: 'field', slot: 'J' }]);
+      // 非战斗中宣言 → 被拒
+      const dOut = await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: c1623, n: 2 }, costIds: [sun1, sun2] }]);
+      // 发起战斗并由 P2 同列 J 防御（CH-0062 r→1）
+      await op(c.room, c.t1, '', [{ op: 'attack', ids: [c1623] }]);
+      await op(c.room, c.t2, '', [{ op: 'defend', ids: [oppDef] }]);
+      await op(c.room, c.t2, '', [{ op: 'battlePass' }]); // pri 移交 P1
+      const preDeck = ((await state(c.room, c.t1, '', 0)).zones['1'].deck || []).length;
+      const dIn = await op(c.room, c.t1, '', [{ op: 'declare', ability: { i: c1623, n: 2 }, costIds: [sun1, sun2] }]);
+      const postDeck = (dIn.zones['1'].deck || []).length;
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const resIn = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const fOpp = ((resIn.zones['2'] || {}).field || []).find(x => x.i === oppDef);
+      chk('T59-03', 'CH-1623「人畜無害」：非参战被拒；参战中 deck-2 + 对战角色未行动 & noBattle + 战斗中断',
+        '非战斗被拒；参战宣言牌库减 2；结算后 oppDef.r===0、带 noBattle、battle===null',
+        `wOut=${JSON.stringify(warns60(dOut))} wIn=${JSON.stringify(warns60(dIn))} deck=${preDeck}→${postDeck} oppR=${fOpp && fOpp.r} oppFb=${JSON.stringify(fOpp && fOpp.fb)} battle=${resIn.battle}`,
+        warns60(dOut).some(m => m.includes('参加的战斗')) && warns60(dIn).length === 0
+        && postDeck === preDeck - 2 && fOpp && Number(fOpp.r) === 0
+        && fbHas60(fOpp, 'noBattle', 'turn') && resIn.battle === null,
+        'inOwnBattle + deckCost=2 + who=battleOpp');
+
+      // T59-04：异画 CH-1623B 同文同效
+      const cB = await mk60('t59-1623b', ['CH-1623B', 'CH-4630', 'CH-1424', 'CH-0062', 'CH-0009', 'CH-0009', 'CH-0062', 'CH-4630'], 5);
+      const sb1 = await state(cB.room, cB.t1, '', 0);
+      const sb2 = await state(cB.room, cB.t2, '', 0);
+      const srcB = (sb1.zones['1'].hand || []).find(x => x.c === 'CH-1623B').i;
+      const bs1 = (sb1.zones['1'].hand || []).find(x => x.c === 'CH-4630').i;
+      const bs2 = (sb1.zones['1'].hand || []).find(x => x.c === 'CH-1424').i;
+      const oppB = (sb2.zones['2'].hand || []).find(x => x.c === 'CH-0062').i;
+      await op(cB.room, cB.t1, '', [{ op: 'move', ids: [srcB], zone: 'field', slot: 'G' }]);
+      await op(cB.room, cB.t2, '', [{ op: 'move', ids: [oppB], zone: 'field', slot: 'J' }]);
+      await op(cB.room, cB.t1, '', [{ op: 'attack', ids: [srcB] }]);
+      await op(cB.room, cB.t2, '', [{ op: 'defend', ids: [oppB] }]);
+      await op(cB.room, cB.t2, '', [{ op: 'battlePass' }]);
+      await op(cB.room, cB.t1, '', [{ op: 'declare', ability: { i: srcB, n: 2 }, costIds: [bs1, bs2] }]);
+      await op(cB.room, cB.t2, '', [{ op: 'pass' }]);
+      await op(cB.room, cB.t1, '', [{ op: 'pass' }]);
+      const resB = await op(cB.room, cB.t1, '', [{ op: 'resolve' }]);
+      const fOppB = ((resB.zones['2'] || {}).field || []).find(x => x.i === oppB);
+      chk('T59-04', 'CH-1623B 异画同步生效：对战角色未行动 + noBattle + 战斗中断',
+        'oppB.r===0、带 fb{noBattle,turn}、battle===null',
+        `oppR=${fOppB && fOppB.r} fb=${JSON.stringify(fOppB && fOppB.fb)} battle=${resB.battle}`,
+        !!fOppB && Number(fOppB.r) === 0 && fbHas60(fOppB, 'noBattle', 'turn') && resB.battle === null,
+        '同文异画同步收录');
+    }
+
+    // T60-01 / T60-02：CH-5329「空気の読めない『生涯の友』」（登场诱发 → selection 选同列对手 1 体 noBattle）
+    {
+      const D = ['CH-5329', 'CH-0062', 'CH-0009', 'CH-4630', 'CH-4804', 'CH-2041'];
+      const c = await mk60('t60-5329', D, 6);
+      const s1 = await state(c.room, c.t1, '', 0);
+      const s2 = await state(c.room, c.t2, '', 0);
+      const c5329 = (s1.zones['1'].hand || []).find(x => x.c === 'CH-5329').i;
+      const oppH = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0062').i;
+      const oppK = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0009').i;
+      const oppOff = (s2.zones['2'].hand || []).find(x => x.c === 'CH-4630').i;
+      // P1 G（col=0）的正对面同列（点对称镜像）：P2 的 I（col=2, AF）与 L（col=2, DF）；H（col=1）为偏列
+      await op(c.room, c.t2, '', [
+        { op: 'move', ids: [oppH], zone: 'field', slot: 'I' },
+        { op: 'move', ids: [oppK], zone: 'field', slot: 'L' },
+        { op: 'move', ids: [oppOff], zone: 'field', slot: 'H' },
+      ]);
+      // CH-5329 登场制限 RwR/RwR → 放 G 格
+      const entered = await op(c.room, c.t1, '', [{ op: 'move', ids: [c5329], zone: 'field', slot: 'G' }]);
+      const sel = entered.selection;
+      const cands = ((sel || {}).candidates || []).map(x => x.i);
+      const pk = await op(c.room, c.t1, '', [{ op: 'selectTarget', ids: [oppK] }]);
+      const fK = ((pk.zones['2'] || {}).field || []).find(x => x.i === oppK);
+      const fH = ((pk.zones['2'] || {}).field || []).find(x => x.i === oppH);
+      chk('T60-01', 'CH-5329 登场诱发 → selection 闭环：仅枚举同列对方角色，选中后标 noBattle（且不外泄 source）',
+        'selection 剥离 source 且 prompt 含「诱発」；候选恰含 oppH/oppK 不含 oppOff；选 oppK 后仅 oppK 带 noBattle',
+        `hasSrc=${!!sel && ('source' in sel)} prompt=${JSON.stringify(sel && sel.prompt)} cands=${JSON.stringify(cands)} oppK=${oppK} oppH=${oppH} oppOff=${oppOff} fK=${JSON.stringify(fK && fK.fb)} fH=${fH && ('fb' in fH)}`,
+        !!sel && !('source' in sel) && String(sel.prompt || '').includes('诱発') && cands.length === 2
+        && cands.includes(oppH) && cands.includes(oppK) && !cands.includes(oppOff)
+        && fbHas60(fK, 'noBattle', 'turn') && !!fH && !('fb' in fH)
+        && logTail60(pk, 4).some(m => m.includes('诱発自动结算')),
+        '打通 triggerResolveOne → selection → selectTarget 通用闭环（并遵守 sanitize 剥离 source 契约）');
+
+      // T60-02：同列无合法候选（对手被 CH-4804 光环保护 noTargetOpp）时不挂空 selection
+      const c2 = await mk60('t60-5329-empty', D, 6);
+      const e1 = await state(c2.room, c2.t1, '', 0);
+      const e2 = await state(c2.room, c2.t2, '', 0);
+      const src2 = (e1.zones['1'].hand || []).find(x => x.c === 'CH-5329').i;
+      const aura2 = (e2.zones['2'].hand || []).find(x => x.c === 'CH-4804').i;
+      await op(c2.room, c2.t2, '', [{ op: 'move', ids: [aura2], zone: 'field', slot: 'I' }]);
+      const ent2 = await op(c2.room, c2.t1, '', [{ op: 'move', ids: [src2], zone: 'field', slot: 'G' }]);
+      chk('T60-02', 'CH-5329 边界：同列对手受 noTargetOpp 保护时过滤候选，0 候选不挂空 selection',
+        'selection===null 且日志含「同列无可选对方正面角色」',
+        `sel=${ent2.selection} logs=${JSON.stringify(logTail60(ent2, 5))}`,
+        ent2.selection === null && logTail60(ent2, 5).some(m => m.includes('同列无可选对方正面角色')),
+        'triggerResolveOne 走 charHasForbid 读口，空候选绝不挂死 selection');
+    }
+
+    // T61-01：CH-0260「イレギュラー」（未装备 IT-0061 プリンセスカード 期间常时 noBattle，装备解除，卸下恢复）
+    {
+      const D = ['CH-0260', 'IT-0061', 'CH-0062', 'CH-0009', 'CH-4630', 'CH-1424'];
+      const c = await mk60('t61-0260', D, 6);
+      const s1 = await state(c.room, c.t1, '', 0);
+      const c260 = (s1.zones['1'].hand || []).find(x => x.c === 'CH-0260').i;
+      const it61 = (s1.zones['1'].hand || []).find(x => x.c === 'IT-0061').i;
+      await op(c.room, c.t1, '', [{ op: 'move', ids: [c260], zone: 'field', slot: 'G' }]);
+      const atkNo = await op(c.room, c.t1, '', [{ op: 'attack', ids: [c260] }]);
+      const fNo = ((atkNo.zones['1'] || {}).field || []).find(x => x.i === c260);
+      // 装备 IT-0061 → 可攻击
+      await op(c.room, c.t1, '', [{ op: 'move', ids: [it61], zone: 'field', slot: 'G' }]);
+      const atkOk = await op(c.room, c.t1, '', [{ op: 'attack', ids: [c260] }]);
+      // 结束战斗 + 卸下 IT-0061 + 唤醒 → 再次禁攻
+      await op(c.room, c.t2, '', [{ op: 'defend', ids: [] }]);
+      await op(c.room, c.t2, '', [{ op: 'battlePass' }]);
+      await op(c.room, c.t1, '', [{ op: 'battlePass' }]);
+      await op(c.room, c.t1, '', [{ op: 'battleResolve' }]);
+      await op(c.room, c.t2, '', [{ op: 'battleDamage', via: 'deck', times: 10 }]);
+      await op(c.room, c.t1, '', [
+        { op: 'move', ids: [it61], zone: 'trash' },
+        { op: 'wakeup', ids: [c260] },
+      ]);
+      const atkOff = await op(c.room, c.t1, '', [{ op: 'attack', ids: [c260] }]);
+      chk('T61-01', 'CH-0260「イレギュラー」：未装备 IT-0061 禁攻且无 fb 落盘；装备后可攻；卸下后恢复禁攻',
+        '无道具 attack 拒且无 fb；装 IT-0061 后 battle 非空；卸下后 attack 再拒',
+        `wNo=${JSON.stringify(warns60(atkNo))} hasFb=${fNo && ('fb' in fNo)} okBtl=${!!atkOk.battle} wOff=${JSON.stringify(warns60(atkOff))}`,
+        warns60(atkNo).some(m => m.includes('バトル参加キャラに指定できない'))
+        && !!fNo && !('fb' in fNo) && !!atkOk.battle
+        && warns60(atkOff).some(m => m.includes('バトル参加キャラに指定できない')),
+        'condSelfForbidTags 读时查 slotItems，零落盘');
+    }
+
+    // T61-02 / T61-03：IT-0104「マグダラの聖骸布」（auto 模式性别装备校验 + 宿主读时 noWakeup）
+    {
+      // CH-0009(female) / CH-1126(none) / CH-2048(both→按男) / CH-5329(male) + 足够 Snow 费用卡（IT-0104 需 5 雪：3 张 EX=2 Snow）
+      const D = ['IT-0104', 'CH-0009', 'CH-1126', 'CH-2048', 'CH-5329', 'CH-0260', 'CH-0260', 'CH-0260', 'CH-0062', 'CH-4630'];
+      const c = await mk60('t61-it104', D, 8, 'auto');
+      const s1 = await state(c.room, c.t1, '', 0);
+      const it104 = (s1.zones['1'].hand || []).find(x => x.c === 'IT-0104').i;
+      const cFem = (s1.zones['1'].hand || []).find(x => x.c === 'CH-0009').i;
+      const cNone = (s1.zones['1'].hand || []).find(x => x.c === 'CH-1126').i;
+      const cBoth = (s1.zones['1'].hand || []).find(x => x.c === 'CH-2048').i;
+      const cMale = (s1.zones['1'].hand || []).find(x => x.c === 'CH-5329').i;
+      const snows = (s1.zones['1'].hand || []).filter(x => x.c === 'CH-0260').map(x => x.i);
+      // 直接摆 4 种性别角色到场（用 manual move 前先借由场位测试 declare host 校验）
+      await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'manual' }]);
+      await op(c.room, c.t1, '', [
+        { op: 'move', ids: [cFem], zone: 'field', slot: 'G' },
+        { op: 'move', ids: [cNone], zone: 'field', slot: 'H' },
+        { op: 'move', ids: [cBoth], zone: 'field', slot: 'I' },
+        { op: 'move', ids: [cMale], zone: 'field', slot: 'J' },
+      ]);
+      await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'auto' }]);
+
+      const dFem = await op(c.room, c.t1, '', [{ op: 'declare', ids: [it104], host: cFem, costIds: snows }]);
+      const dNone = await op(c.room, c.t1, '', [{ op: 'declare', ids: [it104], host: cNone, costIds: snows }]);
+      // both 按男处理 → 允许装备到 cBoth 上，且宿主获读时 noWakeup
+      const dBoth = await op(c.room, c.t1, '', [{ op: 'declare', ids: [it104], host: cBoth, costIds: snows }]);
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      await op(c.room, c.t1, '', [{ op: 'pay', ids: [cBoth] }]);
+      const wkBoth = await op(c.room, c.t1, '', [{ op: 'wakeup', ids: [cBoth] }]);
+      const fBoth = ((wkBoth.zones['1'] || {}).field || []).find(x => x.i === cBoth);
+      chk('T61-02', 'IT-0104 性别装备校验（Master 裁决）：female/none 拒；both 按男允许且宿主读时 noWakeup',
+        'dFem/dNone warn 含「只能装备在男性角色上」；dBoth 无 warn；cBoth 唤醒后仍 r===1 且无 fb 落盘',
+        `wFem=${JSON.stringify(warns60(dFem))} wNone=${JSON.stringify(warns60(dNone))} wBoth=${JSON.stringify(warns60(dBoth))} wWk=${JSON.stringify(warns60(wkBoth))} r=${fBoth && fBoth.r} hasFb=${fBoth && ('fb' in fBoth)}`,
+        warns60(dFem).some(m => m.includes('只能装备在男性角色上'))
+        && warns60(dNone).some(m => m.includes('只能装备在男性角色上'))
+        && warns60(dBoth).length === 0
+        && !!fBoth && Number(fBoth.r) === 1 && !('fb' in fBoth),
+        'effectiveCharSex: male/both→male, female/缺失→female, none→none');
+
+      // T61-03：卸下 IT-0104 后 cBoth 立刻恢复可唤醒，且明确 male(cMale) 也允许装备
+      await op(c.room, c.t1, '', [{ op: 'move', ids: [it104], zone: 'trash' }]);
+      const wkFree = await op(c.room, c.t1, '', [{ op: 'wakeup', ids: [cBoth] }]);
+      const fFree = ((wkFree.zones['1'] || {}).field || []).find(x => x.i === cBoth);
+      // 搬回 IT-0104 装到 male(cMale)
+      const eqMale = await op(c.room, c.t1, '', [{ op: 'move', ids: [it104], zone: 'field', slot: 'J' }]);
+      const onMale = ((eqMale.zones['1'] || {}).field || []).some(x => x.i === it104 && Number(x.host) === cMale);
+      chk('T61-03', 'IT-0104 卸下恢复唤醒 + 明确 male 角色装备放行',
+        '卸下后 cBoth.r===0；IT-0104 装到 cMale 成功（host===cMale）',
+        `freeR=${fFree && fFree.r} onMale=${onMale} wEq=${JSON.stringify(warns60(eqMale))}`,
+        !!fFree && Number(fFree.r) === 0 && onMale && warns60(eqMale).length === 0,
+        '读时派生不落盘，卸下立解');
     }
   }
 
