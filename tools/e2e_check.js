@@ -11010,6 +11010,334 @@ echo json_encode([
     }
   }
 
+  /* ---------- AL：场地卡 1 枚限制 + manual 欠费宣言出口 + 公开场上正面角色只读字段 bs（T-065 服务端） ---------- */
+  section('AL · 场地卡「このエリアは自分の場に１枚まで配置できる」1 枚限制 + manual 欠费宣言出口 + 公开场上正面角色只读 bs');
+  {
+    const mkAL = async (name, deck1, deck2, openN, mode) => {
+      const createBody = { player: 'P1', name, pass: '' };
+      if (mode) createBody.mode = mode;
+      const c1 = (await srvPost('create', createBody)).json;
+      createdRooms.push(c1.room);
+      const j2 = await srvPost('join', { player: 'P2', room: c1.room, pass: '' });
+      const t1 = c1.token, t2 = j2.json.token;
+      await op(c1.room, t1, '', [{ op: 'init', open: openN || 0, cards: deck1, noshuffle: 1 }]);
+      await op(c1.room, t2, '', [{ op: 'init', open: openN || 0, cards: deck2 || deck1, noshuffle: 1 }]);
+      return { room: c1.room, t1, t2 };
+    };
+    const warnsAL = st => (((st && st.secret) || {}).warn || []).map(x => String(x.msg || ''));
+    const logsAL = st => ((st && st.log) || []).map(l => String(l.m || ''));
+    const handAL = (st, seat, cid) => ((((st.zones || {})[seat] || {}).hand) || []).filter(c => c.c === cid).map(c => c.i);
+    const zoneAL = (st, seat, zn) => ((((st.zones || {})[seat] || {})[zn]) || []);
+    const byCid = (arr, cid) => arr.filter(c => c.c === cid);
+    const hasKey = (o, k) => !!o && Object.prototype.hasOwnProperty.call(o, k);
+
+    /* ── AL-01~04：场地卡「このエリアは自分の場に１枚まで配置できる」＝己方场上同卡/同名只能 1 张 ──
+       判据在 server/api.php 的 areaLimitOne()（卡文固定句）/ areaLimitDupDeny() / fieldPlacement()；
+       卡池实测恰 23 张 AR 带这句，其中 4 组同名异画（ガイア / 川神ハロウィン / 花火 / 時空転移プリン）。 */
+    {
+      const D = ['AR-0177', 'AR-0177', 'AR-0179', 'AR-0179B', 'AR-0180', 'AR-0104', 'AR-0104', 'CH-1010A', 'CH-0009'];
+      const c = await mkAL('al-area1', D, ['CH-0009'], 7);
+      await op(c.room, c.t1, '', [{ op: 'draw', n: 2 }]);   // open 上限 7：把剩下 2 张也抽进手牌（拿到 CH-1010A 当 Moon 费用）
+      let st = await state(c.room, c.t1, '', 0);
+      const w177 = handAL(st, '1', 'AR-0177');
+      const w179 = handAL(st, '1', 'AR-0179')[0];
+      const w179b = handAL(st, '1', 'AR-0179B')[0];
+      const w180 = handAL(st, '1', 'AR-0180')[0];
+      const w104 = handAL(st, '1', 'AR-0104');
+      const moon = handAL(st, '1', 'CH-1010A')[0];
+
+      // ① 第一张 AR-0177（ランチタイム・アヴェニュー）→ G：放行
+      await op(c.room, c.t1, '', [{ op: 'move', ids: [w177[0]], zone: 'field', slot: 'G' }]);
+      // ② 第二张同卡 → H：被拒（不破弃），卡留手牌、field 只有 1 张、墓地没有它
+      const r2 = await op(c.room, c.t1, '', [{ op: 'move', ids: [w177[1]], zone: 'field', slot: 'H' }]);
+      const f177a = byCid(zoneAL(r2, '1', 'field'), 'AR-0177');
+      chk('AL-01', '同卡第 2 张被拒：AR-0177 在场时再 move 一张 AR-0177 → 卡回手牌、field 仍 1 张、日志写明「己方场上已有同名场地卡」',
+        'field 里 AR-0177 恰 1 张（格 G）；第 2 张仍在 P1 手牌；墓地里没有 AR-0177；日志含「己方场上已有同名场地卡」',
+        `field177=${JSON.stringify(f177a.map(x => x.i + '@' + x.slot))}；第2张在手=${handAL(r2, '1', 'AR-0177').includes(w177[1])}；`
+        + `墓地177=${byCid(zoneAL(r2, '1', 'trash'), 'AR-0177').length}；日志尾=${JSON.stringify(logsAL(r2).slice(-1))}`,
+        f177a.length === 1 && f177a[0].slot === 'G'
+        && handAL(r2, '1', 'AR-0177').includes(w177[1])
+        && byCid(zoneAL(r2, '1', 'trash'), 'AR-0177').length === 0
+        && logsAL(r2).some(m => m.includes('己方场上已有同名场地卡')),
+        '拒绝 = deny（不改状态、卡回原区），不是破弃：把玩家的卡烧掉是过度惩罚（与 P0-b 登场制限同口径）');
+
+      // ③ 同名异画：AR-0179（時空転移プリン）在场 → AR-0179B 被拒（roomSameName 口径，不按卡号判）
+      const r3a = await op(c.room, c.t1, '', [{ op: 'move', ids: [w179], zone: 'field', slot: 'I' }]);
+      const r3b = await op(c.room, c.t1, '', [{ op: 'move', ids: [w179b], zone: 'field', slot: 'J' }]);
+      const f179 = byCid(zoneAL(r3b, '1', 'field'), 'AR-0179');
+      chk('AL-02', '同名异画被拒：AR-0179 在场时 AR-0179B（同卡名「時空転移プリン」）→ 被拒，卡留手牌',
+        'field 里 AR-0179 恰 1 张（格 I）、AR-0179B 0 张；AR-0179B 仍在手牌；日志含「己方场上已有同名场地卡」',
+        `f179=${JSON.stringify(f179.map(x => x.c + '@' + x.slot))}；f179B=${byCid(zoneAL(r3b, '1', 'field'), 'AR-0179B').length}；`
+        + `179B在手=${handAL(r3b, '1', 'AR-0179B').includes(w179b)}；首放warn=${JSON.stringify(warnsAL(r3a))}`,
+        f179.length === 1 && f179[0].slot === 'I' && byCid(zoneAL(r3b, '1', 'field'), 'AR-0179B').length === 0
+        && handAL(r3b, '1', 'AR-0179B').includes(w179b)
+        && logsAL(r3b).some(m => m.includes('己方场上已有同名场地卡')),
+        '23 张里 4 组同名异画（ガイア / 川神ハロウィン / 花火 / 時空転移プリン）→ 只比卡号会漏，必须走 roomSameName');
+
+      // ④ 不误伤：不同名的 1 枚限制场地可同时在场；普通场地卡（无固定句）可重复；同一张场内换格不受自己影响
+      const r4 = await op(c.room, c.t1, '', [
+        { op: 'move', ids: [w180], zone: 'field', slot: 'J' },       // AR-0180（朝ごはん，另一张 1 枚限制场地）
+        { op: 'move', ids: [w104[0]], zone: 'field', slot: 'H' },    // AR-0104（普通场地）
+        { op: 'move', ids: [w104[1]], zone: 'field', slot: 'K' },    // AR-0104 第 2 张
+        { op: 'move', ids: [w177[0]], zone: 'field', slot: 'L' },    // 同一张 AR-0177 场内换格 G→L
+      ]);
+      const f4 = zoneAL(r4, '1', 'field');
+      const f177b = byCid(f4, 'AR-0177');
+      chk('AL-03', '不误伤：不同名的 1 枚限制场地可同时在場；普通场地 AR-0104 可重复 2 张；同一张 AR-0177 场内换格（G→L）放行',
+        'field 同时有 AR-0177@L、AR-0179@I、AR-0180@J、AR-0104×2@H/K；本次 4 条 op 均无拒绝日志',
+        `field=${JSON.stringify(f4.map(x => x.c + '@' + x.slot))}；末条日志=${JSON.stringify(logsAL(r4).slice(-1))}`,
+        f177b.length === 1 && f177b[0].slot === 'L'
+        && byCid(f4, 'AR-0180').length === 1 && byCid(f4, 'AR-0180')[0].slot === 'J'
+        && byCid(f4, 'AR-0104').length === 2
+        && !logsAL(r4).slice(-4).some(m => m.includes('己方场上已有同名场地卡')),
+        '严格按卡文固定句（含「自分の」）匹配：AR-0160/AR-0085 写的是「このエリアは場に１枚まで配置できる」措辞不同，不在本判据内');
+
+      // ⑤ resolve 路径：declare 第二张 AR-0177（带 costIds 付清 Moon 费）→ P2 pass → P1 resolve
+      //    判据仍是 fieldPlacement（chainSendCard 的 pre[deny] 分支）：卡留在宣言区、不破弃、链照常清空
+      const d5 = await op(c.room, c.t1, '', [{ op: 'declare', ids: [w177[1]], slot: 'G', costIds: [moon] }]);
+      const it5 = ((d5.chain || {}).items || [])[0] || {};
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      const r5 = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const f177c = byCid(zoneAL(r5, '1', 'field'), 'AR-0177');
+      chk('AL-04', 'resolve 路径（chainSendCard）：declare 第 2 张 AR-0177 付清费用进链，结算时被 fieldPlacement 的 deny 拦下 → 卡留宣言区、field 仍 1 张、链清空',
+        'declare 后 chain.items[0].paid===true；P2 pass + P1 resolve 后 chain===null；第 2 张 AR-0177 在 1P 的 decl 里（不在 field）；'
+        + 'field 的 AR-0177 仍 1 张；日志含「留在宣言区」与「己方场上已有同名场地卡」；Moon 费用卡已进墓地',
+        `paid=${JSON.stringify(it5.paid)}；chain=${JSON.stringify(r5.chain)}；decl=${JSON.stringify(zoneAL(r5, '1', 'decl').map(x => x.c))}；`
+        + `field177=${JSON.stringify(f177c.map(x => x.c + '@' + x.slot))}；日志尾=${JSON.stringify(logsAL(r5).slice(-2))}`,
+        it5.paid === true && r5.chain === null
+        && zoneAL(r5, '1', 'decl').some(x => x.i === w177[1])
+        && f177c.length === 1
+        && logsAL(r5).some(m => m.includes('留在宣言区') && m.includes('己方场上已有同名场地卡'))
+        && zoneAL(r5, '1', 'trash').some(x => x.i === moon),
+        '与 P0-b 站位限制同一条既有分支：拒绝不破弃、链照常走完（不会因为一条非法落点把整条连锁卡死）');
+    }
+
+    /* ── AL-05~07：manual 欠费死锁（实测 5TSH rev=28 / F887 同源）──
+       实测事故：manual 模式「先 respond/declare 后 payCost」两步路径下，双方各押一条 paid=false 的宣言，
+       一旦手牌付不起 → resolve 要求全部 paid（被拒）、pass 只在 response 窗口可用（被拒）→ 链永久卡在
+       window='resolve'。本次两处修复：① respond 可支付性预检（堵源）② resolve 窗口的 pass 出口（双保险）。 */
+    {
+      const D1 = ['EV-0231', 'CH-0009', 'CH-0009', 'CH-0009', 'CH-0009', 'CH-0009', 'CH-0009'];
+      const D2 = ['EV-0077', 'CH-0009', 'CH-0009', 'CH-0009', 'CH-0009', 'CH-0009'];
+      const c = await mkAL('al-deadlock', D1, D2, 5);   // open 5：双方都留 1~2 张牌库，避免触发 deck-empty 胜负判定
+      let s1 = await state(c.room, c.t1, '', 0);
+      let s2 = await state(c.room, c.t2, '', 0);
+      const e1 = handAL(s1, '1', 'EV-0231')[0];   // 說教 cost=[Moon]
+      const e2 = handAL(s2, '2', 'EV-0077')[0];   // 配牌交換 cost=[Moon]
+      // 双方手牌都只有 CH-0009（a=[Snow]）→ 都付不起 Moon
+      const dc = await op(c.room, c.t1, '', [{ op: 'declare', ids: [e1] }]);
+      const stBefore = await state(c.room, c.t1, '', 0);
+      const rsp = await op(c.room, c.t2, '', [{ op: 'respond', ids: [e2] }]);
+      chk('AL-05', '堵源：manual respond 手牌付不起费用 → 被拒「手牌费用不足，无法对应」，链不变、卡仍在手牌、rev 不变',
+        'warn 含「手牌费用不足，无法对应」；chain.items 仍 1 条；EV-0077 仍在 2P 手牌且不在 2P decl；rev 不变',
+        `warn=${JSON.stringify(warnsAL(rsp))}；items=${((rsp.chain || {}).items || []).length}；`
+        + `在手=${handAL(rsp, '2', 'EV-0077').includes(e2)}；在decl=${zoneAL(rsp, '2', 'decl').some(x => x.i === e2)}；rev ${stBefore.rev}→${rsp.rev}`,
+        warnsAL(rsp).some(m => m.includes('手牌费用不足，无法对应'))
+        && ((rsp.chain || {}).items || []).length === 1
+        && handAL(rsp, '2', 'EV-0077').includes(e2)
+        && !zoneAL(rsp, '2', 'decl').some(x => x.i === e2)
+        && rsp.rev === stBefore.rev
+        && warnsAL(dc).length === 0,
+        '判据复用 costMatchError（与 payCost 同一份 EX 口径），只对 manual respond 加：declare 保留旧两步路径（e2e 大量 CH/Y/P 用例依赖）');
+
+      // ② 复现事故形状：双方各押一条 manual 欠费宣言（P2 用 declare 追加，manual 允许不带 costIds）
+      await op(c.room, c.t2, '', [{ op: 'declare', ids: [e2] }]);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);   // 链主表态 → 优先权 P2
+      const ps = await op(c.room, c.t2, '', [{ op: 'pass' }]);   // 非链主放弃对应 → window=resolve、优先权回链主 P1
+      const resRej = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      chk('AL-06', '事故形状：两条 manual 欠费宣言进链、双方 pass 后 window=resolve（旧实现此刻永久死锁：resolve 与 pass 都被拒）',
+        'pass 不报错；window===resolve 且 priority===1；两条 paid 均 false；此时 resolve 仍被拒「还有宣言没付清费用」',
+        `window=${(ps.chain || {}).window}；pri=${(ps.chain || {}).priority}；paid=${JSON.stringify(((ps.chain || {}).items || []).map(x => x.paid))}；`
+        + `resolveWarn=${JSON.stringify(warnsAL(resRej))}`,
+        !warnsAL(ps).length && (ps.chain || {}).window === 'resolve' && (ps.chain || {}).priority === '1'
+        && (((ps.chain || {}).items || []).every(x => x.paid === false))
+        && warnsAL(resRej).some(m => m.includes('还有宣言没付清费用')),
+        'resolve 的「全部付清」判据没有放宽（否则就是把没付钱的宣言白送结算）');
+
+      // ③ 出口：P1 在 resolve 窗口 pass → 放弃自己那条欠费宣言（seq 最大者），卡退回手牌、优先权移交仍有欠费条目的 P2
+      const ab1 = await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      const back1 = zoneAL(ab1, '1', 'hand').find(x => x.i === e1);
+      chk('AL-07', '出口：P1 在 resolve 窗口 pass → 放弃未付清费用的宣言 EV-0231（移出连锁、卡完整退回手牌）；优先权自动交给仍有欠费条目的 P2',
+        'warn 为空；日志含「放弃未付清费用的宣言：EV-0231（移出连锁」；EV-0231 回到 1P 手牌（f===true、无 dq/g/pd）且不在 decl；'
+        + 'chain 剩 1 条（seat=2）、window 仍 resolve、priority=2',
+        `warn=${JSON.stringify(warnsAL(ab1))}；日志尾=${JSON.stringify(logsAL(ab1).slice(-1))}；`
+        + `回手牌=${JSON.stringify(back1)}；chain=${JSON.stringify((ab1.chain || {}).items ? { seat: ab1.chain.items.map(x => x.seat), window: ab1.chain.window, pri: ab1.chain.priority } : null)}`,
+        !warnsAL(ab1).length
+        && logsAL(ab1).some(m => m.includes('放弃未付清费用的宣言：EV-0231（移出连锁'))
+        && !!back1 && back1.f === true && !hasKey(back1, 'dq') && !hasKey(back1, 'g') && !hasKey(back1, 'pd')
+        && !zoneAL(ab1, '1', 'decl').some(x => x.i === e1)
+        && !!ab1.chain && ab1.chain.items.length === 1 && ab1.chain.items[0].seat === '2'
+        && ab1.chain.window === 'resolve' && ab1.chain.priority === '2',
+        '选「seq 最大」与结算逆序（最后宣言的先结算）同一口径；优先权移交给仍有欠费卡条目的座位 —— 否则换成对手欠费时又会卡死');
+
+      // ④ P2 同样能放弃掉自己的那条：链清空、EV-0077 回 2P 手牌
+      const resRej2 = await op(c.room, c.t2, '', [{ op: 'resolve' }]);
+      const ab2 = await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      chk('AL-08', '出口（第二条）：P2 在 resolve 窗口 pass 放弃 EV-0077 → chain===null、卡回 2P 手牌；此前 resolve 仍被拒',
+        'resRej2 含「还有宣言没付清费用」；ab2 后 chain===null；EV-0077 回到 2P 手牌且不在 decl；日志含「放弃未付清费用的宣言：EV-0077（移出连锁」',
+        `resWarn=${JSON.stringify(warnsAL(resRej2))}；chain=${JSON.stringify(ab2.chain)}；`
+        + `回手牌=${handAL(ab2, '2', 'EV-0077').includes(e2)}；日志尾=${JSON.stringify(logsAL(ab2).slice(-1))}`,
+        warnsAL(resRej2).some(m => m.includes('还有宣言没付清费用'))
+        && ab2.chain === null
+        && handAL(ab2, '2', 'EV-0077').includes(e2)
+        && !zoneAL(ab2, '2', 'decl').some(x => x.i === e2)
+        && logsAL(ab2).some(m => m.includes('放弃未付清费用的宣言：EV-0077（移出连锁')),
+        '两条各自放弃后链自动清空：manual 桌面从此没有「谁也结不了算」的死局');
+    }
+
+    /* ── AL-08b/08c：第二种死锁形状 —— 链主已付清、对手的「对应」欠费 ──
+       只按「priority === 自己」开出口会在这里继续死锁：优先权在链主 P1，但 P1 没有欠费条目（pass 被拒）、
+       resolve 又被对手的欠费条目挡住。改成「谁欠费谁可放弃」才能覆盖全部形状。 */
+    {
+      const D1 = ['EV-0231', 'CH-1010A', 'CH-0009', 'CH-0009', 'CH-0009'];
+      const D2 = ['EV-0077', 'CH-1010A', 'CH-0009', 'CH-0009', 'CH-0009'];
+      const c = await mkAL('al-deadlock2', D1, D2, 4);   // open 4：双方各留 1 张牌库（不触发 deck-empty）
+      const s1 = await state(c.room, c.t1, '', 0);
+      const s2 = await state(c.room, c.t2, '', 0);
+      const e1 = handAL(s1, '1', 'EV-0231')[0];
+      const m1 = handAL(s1, '1', 'CH-1010A')[0];
+      const e2 = handAL(s2, '2', 'EV-0077')[0];
+      const d = await op(c.room, c.t1, '', [{ op: 'declare', ids: [e1], costIds: [m1] }]);   // seq1 已付清
+      // P2 手上有 Moon 支付卡（CH-1010A）→ 通过可支付性预检，但本次故意不带 costIds ⇒ 欠费条目入链
+      const rsp = await op(c.room, c.t2, '', [{ op: 'respond', ids: [e2] }]);
+      const its = ((rsp.chain || {}).items || []);
+      await op(c.room, c.t1, '', [{ op: 'pass' }]);   // 链主表态 → 优先权 P2
+      const p2 = await op(c.room, c.t2, '', [{ op: 'pass' }]);   // P2 放弃对应 → window=resolve、优先权回链主 P1
+      const res1 = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      const p1 = await op(c.room, c.t1, '', [{ op: 'pass' }]);
+      chk('AL-08b', '第二种死锁形状：链主 P1 已付清、对手 P2 的对应欠费（P2 手牌付得起所以 respond 放行）→ resolve 被拒、P1 的 pass 也被拒（自己无欠费条目）',
+        'respond 无 warn（precheck 只拦付不起的）；chain 两条 paid=[true,false]；双方 pass 后 window=resolve/priority=1；'
+        + 'resolve 含「还有宣言没付清费用」；P1 在 resolve 窗口 pass 含「现在不是对应窗口」',
+        `respWarn=${JSON.stringify(warnsAL(rsp))}；paid=${JSON.stringify(its.map(x => x.paid))}；`
+        + `window=${(p2.chain || {}).window}/pri=${(p2.chain || {}).priority}；resWarn=${JSON.stringify(warnsAL(res1))}；p1Warn=${JSON.stringify(warnsAL(p1))}`,
+        warnsAL(d).length === 0 && warnsAL(rsp).length === 0
+        && its.length === 2 && its[0].paid === true && its[1].paid === false
+        && (p2.chain || {}).window === 'resolve' && (p2.chain || {}).priority === '1'
+        && warnsAL(res1).some(m => m.includes('还有宣言没付清费用'))
+        && warnsAL(p1).some(m => m.includes('现在不是对应窗口')),
+        '只按 priority 开出口会让这个形状继续卡死 —— 出口判据改成「自己有 paid!==true 的手牌卡条目」');
+
+      const ab = await op(c.room, c.t2, '', [{ op: 'pass' }]);   // 欠费方 P2 放弃自己的对应
+      const res2 = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      chk('AL-08c', '欠费方 P2 放弃自己的对应 → 剩链主的已付清条目（priority 回链主），P1 resolve 把链走完',
+        'ab 后 chain 剩 1 条（seq=1/seat=1/paid=true），priority=1、window=resolve；EV-0077 回 2P 手牌；resolve 后 chain===null、EV-0231 进墓地',
+        `abWarn=${JSON.stringify(warnsAL(ab))}；chainAfterAb=${JSON.stringify(ab.chain ? { seat: ab.chain.items.map(x => x.seat), seq: ab.chain.items.map(x => x.seq), paid: ab.chain.items.map(x => x.paid), pri: ab.chain.priority, w: ab.chain.window } : null)}；`
+        + `末态chain=${JSON.stringify(res2.chain)}；EV-0077在手=${handAL(ab, '2', 'EV-0077').includes(e2)}`,
+        !warnsAL(ab).length && !!ab.chain && ab.chain.items.length === 1 && ab.chain.items[0].paid === true
+        && ab.chain.items[0].seat === '1' && ab.chain.priority === '1' && ab.chain.window === 'resolve'
+        && handAL(ab, '2', 'EV-0077').includes(e2)
+        && res2.chain === null && zoneAL(res2, '1', 'trash').some(x => x.i === e1),
+        '两种死锁形状（双方都欠费 / 仅对手欠费）都能走完，auto 路径不受影响');
+    }
+
+    /* ── AL-09：auto 模式行为不变（带 costIds 付清的条目在 resolve 窗口不接受「放弃」，正常 resolve 走完）── */
+    {
+      const D1 = ['EV-0231', 'CH-1010A', 'CH-0009', 'CH-0009', 'CH-0009', 'CH-0009', 'CH-0009', 'CH-0009', 'CH-0009'];
+      const D2 = ['CH-0009', 'CH-0009', 'CH-0009', 'CH-0009', 'CH-0009', 'CH-0009', 'CH-0009', 'CH-0009', 'CH-0009'];
+      const c = await mkAL('al-auto', D1, D2, 7, 'auto');
+      await op(c.room, c.t1, '', [{ op: 'janken', choice: 1 }]);
+      await op(c.room, c.t2, '', [{ op: 'janken', choice: 2 }]);   // P1 胜 = TP
+      await op(c.room, c.t1, '', [{ op: 'wakeupAll' }]);            // auto 回合初重置确认 → 进 main
+      const s1 = await state(c.room, c.t1, '', 0);
+      const e1 = handAL(s1, '1', 'EV-0231')[0];
+      const m1 = handAL(s1, '1', 'CH-1010A')[0];
+      const d = await op(c.room, c.t1, '', [{ op: 'declare', ids: [e1], costIds: [m1] }]);
+      const it = ((d.chain || {}).items || [])[0] || {};
+      await op(c.room, c.t2, '', [{ op: 'pass' }]);
+      const p1 = await op(c.room, c.t1, '', [{ op: 'pass' }]);     // paid=true → 出口不成立，仍被拒
+      const res = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
+      chk('AL-09', 'auto 模式回归：带 costIds 付清的宣言（paid=true）在结算窗口 pass 仍被拒（原文案），随后 resolve 正常走完',
+        'declare 后 paid===true 且无 warn；P1 在 resolve 窗口 pass → warn 含「现在不是对应窗口」；resolve 后 chain===null、EV-0231 进墓地',
+        `paid=${JSON.stringify(it.paid)}；declareWarn=${JSON.stringify(warnsAL(d))}；passWarn=${JSON.stringify(warnsAL(p1))}；`
+        + `chain=${JSON.stringify(res.chain)}；trashHasE1=${zoneAL(res, '1', 'trash').some(x => x.i === e1)}`,
+        it.paid === true && warnsAL(d).length === 0
+        && warnsAL(p1).some(m => m.includes('现在不是对应窗口'))
+        && res.chain === null && zoneAL(res, '1', 'trash').some(x => x.i === e1),
+        '出口判据只看数据（window=resolve + priority 是自己 + 有自己 paid!==true 的手牌卡条目）：auto 不可能有欠费条目 ⇒ 整条分支在 auto 永不成立');
+    }
+
+    /* ── AL-10~14：公开场上正面角色只读派生字段 bs（T-065 Q1=A；前端只读 c.bs，不再重复算光环/道具）──
+       契约：bs = {ap,dp,sp}（每键仅当 battleStat 非 null 时放入，值类型 int）；只挂 zones[p].field 里
+       layer=char 且 f 为真的卡；盖伏/hand/deck/trash/decl/tapped/非角色一律没有；双方与观战视角都能看到；
+       纯派生，不写回房间、不落盘。 */
+    {
+      const D1 = ['CH-0009', 'CH-0260', 'CH-1126', 'CH-0009', 'CH-0009'];
+      const D2 = ['CH-0260', 'CH-0260', 'CH-1126'];
+      const c = await mkAL('al-bs', D1, D2, 5);
+      const s0 = await state(c.room, c.t1, '', 0);
+      const s0b = await state(c.room, c.t2, '', 0);
+      const a1 = handAL(s0, '1', 'CH-0009')[0];   // ap2/dp2/sp2
+      const a2 = handAL(s0, '1', 'CH-1126')[0];   // ap8/dp6/sp0
+      const a3 = handAL(s0, '1', 'CH-0260')[0];   // 盖伏那张（与 CH-0009 不同名，避开同名登场拦截）
+      const a4 = handAL(s0, '1', 'CH-0009')[1];   // 稍后进墓地
+      const a5 = handAL(s0, '1', 'CH-0009')[2];   // 稍后进横置区
+      const b1 = handAL(s0b, '2', 'CH-0260')[0];  // 对手正面角色 ap3/dp4/sp2
+      await op(c.room, c.t1, '', [
+        { op: 'move', ids: [a1], zone: 'field', slot: 'G' },
+        { op: 'move', ids: [a2], zone: 'field', slot: 'H' },
+        { op: 'move', ids: [a3], zone: 'field', slot: 'I', f: false },   // 盖伏
+        { op: 'move', ids: [a4], zone: 'trash' },
+        { op: 'move', ids: [a5], zone: 'tapped' },
+      ]);
+      await op(c.room, c.t2, '', [{ op: 'move', ids: [b1], zone: 'field', slot: 'G' }]);
+      let s1 = await state(c.room, c.t1, '', 0);
+      let s2 = await state(c.room, c.t2, '', 0);
+      const findI = (arr, id) => arr.find(x => x.i === id) || null;
+      const f1 = findI(zoneAL(s1, '1', 'field'), a1);
+      const f2 = findI(zoneAL(s1, '1', 'field'), a2);
+      const f3 = findI(zoneAL(s1, '1', 'field'), a3);
+      const fOpp1 = findI(zoneAL(s2, '1', 'field'), a1);
+      const fOpp2 = findI(zoneAL(s2, '1', 'field'), a3);
+      const gOpp = findI(zoneAL(s1, '2', 'field'), b1);
+      chk('AL-10', '正面角色带只读 bs：CH-0009 → {ap:2,dp:2,sp:2}、CH-1126 → {ap:8,dp:6,sp:0}（与 battleStat 口径一致，0 值不省略）',
+        'a1.bs 严格等于 {ap:2,dp:2,sp:2}；a2.bs 严格等于 {ap:8,dp:6,sp:0}',
+        `a1.bs=${JSON.stringify(f1 && f1.bs)}；a2.bs=${JSON.stringify(f2 && f2.bs)}`,
+        !!f1 && JSON.stringify(f1.bs) === JSON.stringify({ ap: 2, dp: 2, sp: 2 })
+        && !!f2 && JSON.stringify(f2.bs) === JSON.stringify({ ap: 8, dp: 6, sp: 0 }),
+        'bs 是服务端派生的当前有效值（原始 + md + continuous + stack + サポート，上限 127），前端不再自己算');
+
+      chk('AL-11', '盖伏角色（f=false）任何视角都没有 bs；对手视角看那张卡仍是 c===null（不泄露卡号也不泄露数值）',
+        '自己视角 a3 在 field 且无 bs 键；对手视角同一张卡无 bs 且 c===null',
+        `自己视角 a3 keys=${JSON.stringify(f3 ? Object.keys(f3) : null)}；对手视角 a3=${JSON.stringify(fOpp2 && { c: fOpp2.c, f: fOpp2.f, hasBs: hasKey(fOpp2, 'bs') })}`,
+        !!f3 && !hasKey(f3, 'bs') && !!fOpp2 && !hasKey(fOpp2, 'bs') && fOpp2.c === null,
+        'bs 生成在 hideCard 之后的过滤层，且只看 hideCard 后的 f —— 盖伏卡天然拿不到 bs');
+
+      chk('AL-12', '对手视角与己方视角都能看到场上正面角色的 bs（公开信息）：P1 看对手 CH-0260 → {3,4,2}；对手看 P1 CH-0009 → {2,2,2}',
+        'fOpp1.bs === {ap:2,dp:2,sp:2}；gOpp.bs === {ap:3,dp:4,sp:2}',
+        `对手看a1.bs=${JSON.stringify(fOpp1 && fOpp1.bs)}；P1看对手b1.bs=${JSON.stringify(gOpp && gOpp.bs)}`,
+        !!fOpp1 && JSON.stringify(fOpp1.bs) === JSON.stringify({ ap: 2, dp: 2, sp: 2 })
+        && !!gOpp && JSON.stringify(gOpp.bs) === JSON.stringify({ ap: 3, dp: 4, sp: 2 }),
+        'bs 是公开派生值，不改变任何隐藏逻辑（hideCard 对盖伏的剥离不变）');
+
+      const sp3 = await state(c.room, 'not-a-real-token', '', 0);
+      const specBs = (zoneAL(sp3, '1', 'field')[0] || {}).bs;
+      const leaks = [];
+      for (const zn of ['hand', 'deck', 'trash', 'tapped', 'decl']) {
+        for (const cc of [...zoneAL(s1, '1', zn), ...zoneAL(s1, '2', zn)]) if (hasKey(cc, 'bs')) leaks.push(zn + ':' + cc.c);
+      }
+      const nonCharField = zoneAL(s1, '1', 'field').filter(x => !String(x.c || '').startsWith('CH') && hasKey(x, 'bs')).length;
+      chk('AL-13', 'hand/deck/trash/tapped/decl 与非角色都没有 bs；观战视角同样能看到正面角色的 bs',
+        '五个非 field 区里带 bs 的卡数 = 0；观战看到的 a1.bs === {2,2,2}',
+        `leaks=${JSON.stringify(leaks)}；观战a1.bs=${JSON.stringify(specBs)}`,
+        leaks.length === 0 && nonCharField === 0 && JSON.stringify(specBs) === JSON.stringify({ ap: 2, dp: 2, sp: 2 }),
+        'bs 只写给 zones[p].field 里 layer=char 且 f 为真的卡；tapped/deck/hand 等一律不挂');
+
+      // ① md 修正后 bs 是当前值（battleStat 口径），原始 cardStat 不变
+      await op(c.room, c.t1, '', [{ op: 'modify', ids: [a1], ap: 2, dp: -1 }]);
+      s1 = await state(c.room, c.t1, '', 0);
+      const f1b = findI(zoneAL(s1, '1', 'field'), a1);
+      // ② 不落盘：直接读房间 JSON 文件原文，里面不出现 "bs"
+      const roomTxt = fs.readFileSync(path.join(ROOT, 'server', 'rooms', c.room + '.json'), 'utf8');
+      chk('AL-14', 'md 修正后 bs 走当前有效值（CH-0009 AP+2/DP-1 → {ap:4,dp:1,sp:2}，md 仍只有增量）；bs 是纯派生：房间 JSON 原文里不出现 "bs"',
+        'bs 严格等于 {ap:4,dp:1,sp:2}；卡上 md={ap:2,dp:-1}；server/rooms/<RID>.json 不含 "bs"',
+        `bs=${JSON.stringify(f1b && f1b.bs)}；md=${JSON.stringify(f1b && f1b.md)}；落盘含bs=${roomTxt.includes('"bs"')}`,
+        !!f1b && JSON.stringify(f1b.bs) === JSON.stringify({ ap: 4, dp: 1, sp: 2 })
+        && JSON.stringify(f1b.md) === JSON.stringify({ ap: 2, dp: -1 })
+        && !roomTxt.includes('"bs"'),
+        'sanitize 只改 $out（响应副本），绝不写回 $r：落盘房间里没有 bs，下一次 sanitize 仍由 battleStat 现算');
+    }
+  }
+
   /* ---------- 汇总 ---------- */
   console.log('\n══════════ 汇总 ══════════');
   const pass = R.filter(x => x.ok).length, fail = R.filter(x => !x.ok);

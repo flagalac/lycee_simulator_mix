@@ -944,3 +944,68 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
 @media (prefers-reduced-motion: reduce){
   .zone[data-zone="hand"].hand-over{animation:none}
 }
+
+/* ══════════════════════════════════════════════════════════════════════════
+   T-064 / T-065：登场引导高亮 · 支援候选高亮 · 场上有效数值条 · 战斗条预览
+   ── 约束（每条都对应一条既有契约）──
+   · 只追加，不改任何既有几何：不写死 width/height/left/top 去覆盖内联值，
+     不碰 .zone / .slot-cell / #table 的矩形 → L-04（每座位七区）与 L-09（卡组列两块）原样成立。
+   · 新节点都不带 `.zone` 类、不带 data-zone ⇒ 不会被区统计抓进去。
+   · 颜色一律走主题变量（--ok / --gold / --acc2 / --cyan / --tx / --tx2 / --line / --hud-bd），
+     4 套主题（tcg-dark / cyber / tabletop / classic）零硬编码主题色。
+   · 全部 pointer-events:none：只做「看得出来」，绝不抢卡图/卡堆的拖拽与右键。
+   ══════════════════════════════════════════════════════════════════════════ */
+
+/* T-064-2：合法登场空位。app.js 的 paintLegalSlots() 只加/去 class，几何由 .slot-cell 既有内联值给。
+   ⚠️ 不写 pointer-events（.slot-cell 恒为 none，写了 auto 会吃掉格内卡片的拖拽 —— 项目反复踩过）。
+   用 border-color + box-shadow，刻意避开 outline（rules.js 的 rel-adj 占着）与 background 的 [data-row] 规则冲突：
+   本规则在文件末尾、同权重后出现 ⇒ 拖拽期间合法空位盖过 AF/DF 底色，松手即恢复。 */
+.slot-cell.slot-legal{
+  border-color:var(--ok,#5dbb7e);
+  background-color:var(--slot-legal-bg,rgba(93,187,126,.12));
+  box-shadow:inset 0 0 0 2px var(--slot-legal-bd,var(--ok,#5dbb7e)),inset 0 0 14px rgba(93,187,126,.22);
+}
+
+/* T-064-3：战斗中「可支援友军」（サポーター 主要素候选）外发光。与 .battle-attacker/.battle-defender 同族，
+   只加 box-shadow；颜色用 --gold 与「攻方红 / 守方青」区分开。 */
+.cardimg.support-cand{box-shadow:0 0 0 2px var(--gold,#ffe9a8),0 0 14px rgba(255,233,168,.55)}
+
+/* T-065-1：场上角色有效数值条（AP/DP/SP）。底部叠加在卡图内，`left/top/width` 由 app.js 内联给
+   （只写 left+width，绝不写 right —— absolute 两边钉住会把盒子拉成整行）。
+   与被修正过的数值不同 ⇒ .stat-mod 变色（默认 --gold，主题变量）。 */
+.stat-bar{
+  position:absolute;
+  display:flex;align-items:center;justify-content:center;gap:3px;
+  border-radius:4px;background:rgba(0,0,0,.68);
+  color:#e8eef7;
+  font-size:9px;font-weight:700;line-height:1.4;letter-spacing:-.1px;
+  white-space:nowrap;overflow:hidden;
+  box-shadow:0 1px 3px rgba(0,0,0,.45);
+  pointer-events:none;z-index:31;
+}
+.stat-bar .stat-item{flex:0 0 auto}
+.stat-bar .stat-mod{color:var(--gold,#ffe9a8)}
+.stat-bar.stat-bar-mod{box-shadow:inset 0 0 0 1px var(--gold,#ffe9a8),0 1px 3px rgba(0,0,0,.45)}
+
+/* T-065-2：战斗条内嵌预览（双方实时 AP/DP + 伤害预览）。只是读数，不吃事件。 */
+.battle-preview{
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center;
+  padding:2px 9px;border-radius:8px;
+  background:rgba(0,0,0,.26);
+  border:1px solid var(--hud-bd,var(--line));
+  font-size:11px;font-weight:400;line-height:1.5;
+  color:var(--tx2,#9aa3b2);
+  pointer-events:none;
+}
+.battle-preview .bp-side,.battle-preview .bp-dmg{white-space:nowrap}
+.battle-preview .bp-atk .bp-val{color:var(--acc2,#f0917b);font-weight:700}
+.battle-preview .bp-def .bp-val{color:var(--cyan,#7ecbe0);font-weight:700}
+.battle-preview .bp-dmg{color:var(--tx,#e8eaf0);font-weight:700}
+/* 顺序在 .bp-val 之后：被修正过的数值在这里也变色（与场上数值条同一语义） */
+.battle-preview .bp-mod{color:var(--gold,#ffe9a8);font-weight:800}
+.battle-preview .bp-none{opacity:.85}
+.battle-preview .bp-dmg-unknown{color:var(--tx2,#9aa3b2);font-weight:400}
+
+/* T-064-1：费用卡弹窗里 EX=0 的手牌置灰（只提示、仍可点 —— 是否付得起由服务端判定）。 */
+.peekcard.cost-ex-zero{opacity:.5;filter:grayscale(.85)}
+.peekcard.cost-ex-zero .cost-ex-zero-tag{background:rgba(154,163,178,.22);color:var(--tx2,#9aa3b2)}

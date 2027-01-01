@@ -552,7 +552,7 @@ function hideCard(array $card, bool $mine, bool $revealed = false, string $zone 
     //    数值走 cards.json 按 c 回查；但只要有一天有人把数值缓存进卡实例（战斗系统很可能这么做），
     //    这里不写就会把盖伏角色的攻防与 DMG 白送给对手 —— 而卡号已经被置 null 了，玩家根本不知道自己漏了。
     //    这是「防将来」的一行，不是当前有 bug。
-    unset($o['m'], $o['stack'], $o['ap'], $o['dp'], $o['sp'], $o['dmg'], $o['cont'], $o['gr'], $o['fb'], $o['et']);
+    unset($o['m'], $o['stack'], $o['ap'], $o['dp'], $o['sp'], $o['dmg'], $o['cont'], $o['gr'], $o['fb'], $o['et'], $o['bs']);
     // cont 声明含 host / slot / selector 目标模式：盖伏时一并剥掉，避免泄露宿主格位与能力结构。
     // gr / fb / et 为实例级能力获得/丧失、禁止标记与本回合登场标记：盖伏时一并剥掉。
     return $o;
@@ -3012,6 +3012,31 @@ function sanitize(array $r, string $seat): array {
             }
         }
     }
+    /* T-065：公开场上**正面角色**的只读有效数值 `bs` = ['ap'=>当前有效AP, 'dp'=>…, 'sp'=>…]。
+       契约（冻结）：前端只读 c.bs，不在前端重复算光环 / 道具 / 常時 / サポート 修正 —— 唯一口径是
+       battleStat()（原始值 + md + continuous + stack + battle.sp，上限 127）。
+       · 只挂在 zones[p].field 里 layer=char 且 f 为真（正面）的卡上；盖伏 / hand / deck / trash /
+         decl / tapped / 非角色一律没有这个键（盖伏判断在 hideCard 之后，c=null 的卡自然被 f 拦下）。
+       · 双方视角都挂（公开信息）：自己的视角与对手视角都能看到对手的 bs；它不改变隐藏逻辑。
+       · 纯派生：只写进 $out（响应副本），**不写回 $r、不落盘**。$out['zones'] 是值拷贝，改它不影响 $r。
+       · 整次 sanitize 只算一次 continuous（$contCache）与一次 stack（battleStat 内部静态口径），
+         避免每张卡每个属性各扫一遍全场。 */
+    $contCache = recomputeContinuous($r);
+    foreach (['1', '2'] as $p) {
+        foreach (($out['zones'][$p]['field'] ?? []) as $k => $c) {
+            if (!is_array($c) || empty($c['f'])) continue;
+            if (sstr($c['c'] ?? '') === '') continue;
+            $lay = sstr($c['layer'] ?? '');
+            if (!in_array($lay, ['char', 'item', 'area', 'other'], true)) $lay = cardLayer(sstr($c['c'] ?? ''));
+            if ($lay !== 'char') continue;
+            $bs = [];
+            foreach (['ap', 'dp', 'sp'] as $bk) {
+                $bv = battleStat($r, $p, (int)($c['i'] ?? 0), $c, $bk, $contCache);
+                if ($bv !== null) $bs[$bk] = (int)$bv;   // 缺数据（null）不放键：绝不默认 0
+            }
+            if ($bs) $out['zones'][$p]['field'][$k]['bs'] = $bs;
+        }
+    }
     // M2 公开徽标：revealedIds 只含「本人发起公开」的卡实例 id，且只在非空时才挂载字段，
     // 因此对手与观战视角的响应里根本不存在该键（最小化暴露面，遵守信息隐藏铁律）。
     if ($ownIds) $out['revealedIds'] = array_values(array_unique($ownIds));
@@ -3873,6 +3898,39 @@ function sameNameDeny(array $r, string $seat, string $cardNo, int $cidI): string
     }
     return '';
 }
+/* 场地卡的「このエリアは自分の場に１枚まで配置できる」= 自己场上同名的这张场地只能有 1 张。
+   判据直接读卡文固定句（卡池实测恰 23 张 AR 带这句，含 4 组同名异画：ガイア / 川神ハロウィン /
+   花火 / 時空転移プリン —— 所以「同名」不能只按卡号判，必须走 roomSameName）。
+   ⚠️ 只认带「自分の」的固定句：AR-0160 / AR-0085 写的是「このエリアは**場**に１枚まで配置できる」
+      （没有「自分の」），措辞不同、语义也未核实 ⇒ 不在本条范围，绝不按「看着像」扩大。
+   缺卡 / 缺原文 → false（放行：软辅助纪律，缺数据不把正常操作变成死键）。 */
+function areaLimitOne(string $cid): bool {
+    if ($cid === '') return false;
+    $c = cardRecord($cid);
+    if ($c === null) return false;
+    $eff = sstr($c['eff'] ?? '');
+    return $eff !== '' && strpos($eff, 'このエリアは自分の場に１枚まで配置できる') !== false;
+}
+/* 「このエリアは自分の場に１枚まで配置できる」的重复配置拦截（被拒绝 = 不改状态，卡留原处）。
+   口径与 sameNameDeny() 一致：field 与 TAPPED 都算「场上」（横置区是暂存区，卡并没有离场），
+   排除当前实例 $cidI 自己（场内换格不受影响）。同卡号 或 同名（roomSameName）任一命中即拒。 */
+function areaLimitDupDeny(array $r, string $seat, string $cardNo, int $cidI): string {
+    if ($cardNo === '' || !areaLimitOne($cardNo)) return '';
+    foreach (['field', TAPPED] as $zn) {
+        foreach (($r['zones'][$seat][$zn] ?? []) as $c) {
+            if (!is_array($c)) continue;
+            if ((int)($c['i'] ?? 0) === $cidI) continue;
+            $lay = sstr($c['layer'] ?? '');
+            if (!in_array($lay, ['char', 'area', 'item', 'other'], true)) $lay = cardLayer(sstr($c['c'] ?? ''));
+            if ($lay !== 'area') continue;
+            $other = sstr($c['c'] ?? '');
+            if ($other === '') continue;
+            if ($other === $cardNo || roomSameName($r, $cardNo, $other))
+                return '己方场上已有同名场地卡（这张场地卡自己场上只能配置１张），不能再配置';
+        }
+    }
+    return '';
+}
 function fieldPlacement(array $r, string $seat, string $layer, string $slot, int $cidI, int $hostId = 0,
                         string $cardNo = '', bool $fromHand = false): array {
     // 登场制限必须在「自动补位」之前看玩家**实际要的**格：没指格位时是服务端自己在挑，
@@ -3900,6 +3958,11 @@ function fieldPlacement(array $r, string $seat, string $layer, string $slot, int
         if ($occ && (int)$occ['i'] !== $cidI) return ['slot' => $slot, 'trash' => "格 $slot 已有角色，新角色被破坏", 'host' => 0, 'deny' => ''];
     } elseif ($layer === 'area') {
         if (slotArea($zones['field'] ?? [], $slot)) return ['slot' => $slot, 'trash' => "格 $slot 已有场地卡，新场地卡被破坏", 'host' => 0, 'deny' => ''];
+        // 「このエリアは自分の場に１枚まで配置できる」：己方场上同名只能 1 张 → 拒绝（不破弃），卡留原处。
+        // move 路径由 fieldPlacement 的 deny 分支 handle（卡回原区 + 日志）；resolve 路径由 chainSendCard
+        // 的既有 pre['deny'] 分支处理（卡留在宣言区，提示换卡）。
+        $aLim = areaLimitDupDeny($r, $seat, $cardNo, $cidI);
+        if ($aLim !== '') return ['slot' => $slot, 'trash' => '', 'host' => 0, 'deny' => $aLim];
     } elseif ($layer === 'item') {
         if ($hostId > 0) {
             // 规则 0814：道具的目标必须是**自己场上已存在的角色**（不是还在宣言区的角色）。
@@ -5377,6 +5440,25 @@ function chainOwnUnpaid(?array $ch, string $seat): bool {
     }
     return false;
 }
+// 结算窗口的「放弃未付清费用的手牌条目」出口：返回该座位可放弃的条目下标（无则 -1）。
+// 只认**手牌卡条目**（有卡号/卡实例、非能力条目 —— 能力条目卡不动、不会把卡押在宣言区）。
+// 选哪一条：与结算逆序（1092-1099「最后宣言的先结算」）同一口径 —— 取 seq 最大的那条。
+// 为什么需要它：manual 模式保留「先 declare/respond、后 payCost」的两步路径，但一旦手牌付不起
+// 费用，条目就永远是 paid!==true；resolve 要求全部 paid、而 pass 原先只在 response 窗口可用
+// ⇒ 链会永久卡在 window='resolve'（实测 5TSH rev=28 双方各押一条欠费宣言，谁都没有出口）。
+function chainAbandonIndex(array $ch, string $seat): int {
+    $hit = -1; $best = -1;
+    foreach (($ch['items'] ?? []) as $k => $it) {
+        if (!is_array($it)) continue;
+        if (sstr($it['seat'] ?? '') !== $seat) continue;
+        if (($it['paid'] ?? null) === true) continue;
+        if (!empty($it['ability']) && is_array($it['ability'])) continue;
+        if (sstr($it['card'] ?? '') === '' && (int)($it['i'] ?? 0) <= 0) continue;
+        $s = (int)($it['seq'] ?? 0);
+        if ($s > $best) { $best = $s; $hit = $k; }
+    }
+    return $hit;
+}
 // 把 costIds（手牌）与 tapIds（场上角色）真正扣掉。返回实际破弃的费用卡张数。
 // ⚠️ 只处理**已经通过 chainPrecheck 校验**的 id；这里再查一次是为了避开同一请求内的竞态
 //    （前面几条 op 刚把某张手牌付掉）—— 查不到就跳过，绝不凭空扣一张不存在的卡。
@@ -5711,6 +5793,14 @@ function chainPrecheck(array $r, string $seat, array $op): string {
         }
         case 'pass': {
             if ($ch === null) return '没有进行中的连锁，无法放弃对应';
+            // 结算窗口的欠费出口（manual 两步路径的兜底）：链上还有属于自己、未付清费用的手牌卡条目时，
+            // 允许用 pass 放弃**那一条**宣言（移出连锁、卡退回手牌）。
+            // ⚠️ 刻意**不要求** priority === $seat：进 resolve 时优先权交给链主（items[0]），
+            //    「链主已付清、对手的对应欠费」这一形状下优先权座位没有任何合法动作（resolve 被欠费
+            //    条目挡住、pass 又不是欠费方）—— 只按优先权开出口会留下第二种死锁。改成「谁欠费谁可放弃」。
+            // 判据只看数据（窗口 / 自己有无欠费卡条目），不按模式分支：auto 模式下不存在欠费条目
+            //（declare/respond 当场付清），所以这条在 auto 永远不成立、行为一字不变。
+            if ($ch['window'] === 'resolve' && chainAbandonIndex($ch, $seat) >= 0) return '';
             if ($ch['window'] !== 'response') return '现在不是对应窗口（当前阶段：' . ($ch['window'] === 'resolve' ? '结算' : '宣言') . '）';
             if ($ch['priority'] !== $seat) return '现在不是自己的对应时机（优先权在 P' . $ch['priority'] . '）';
             if (roomIsAuto($r) && chainOwnUnpaid($ch, $seat)) return '自己还有没付清费用的宣言，先支付费用再放弃对应';
@@ -5774,6 +5864,27 @@ function chainPrecheck(array $r, string $seat, array $op): string {
             }
             $payErrR = chainAtomicCostError($r, $seat, $op, sstr($src['c'] ?? ''), $cid, []);
             if ($payErrR !== '') return $payErrR;
+            // 堵源（manual 两步路径的永久死锁）：respond 的卡面 cost 非空、且本次没带 costIds 时，
+            // 先看**整副手牌（排除这张自己）**付不付得起。付不起就不该让它进链 —— 否则它会以
+            // paid!==true 躺在 window='resolve' 里，让整条连锁永远结算不了（曾实测 5TSH 卡死）。
+            // 判据复用 costMatchError（与 payCost / chainCostIdsError 同一份 EX 口径），不另写一套；
+            // auto 模式本来就强制当场带 costIds（chainAtomicCostError 已挡），这里只补 manual。
+            if (!roomIsAuto($r) && !array_key_exists('costIds', $op)) {
+                $needR = chainNeedCost(sstr($src['c'] ?? ''), []);
+                if ($needR) {
+                    $aListR = []; $dataOkR = true;
+                    foreach (($r['zones'][$seat]['hand'] ?? []) as $hc) {
+                        if (!is_array($hc)) continue;
+                        if ((int)($hc['i'] ?? 0) === $cid) continue;   // 正在对应的这张卡本身不能当自己的费用
+                        $ciR = cardCostInfo(sstr($hc['c'] ?? ''));
+                        if ($ciR === null) { $dataOkR = false; continue; }
+                        $aListR[] = ['a' => $ciR['a'], 'ex' => $ciR['ex']];
+                    }
+                    // 任意一张手牌查不到卡数据 → 与 chainCostIdsError 同口径按「数据缺失」放行（软辅助纪律）
+                    if ($dataOkR && costMatchError($needR, $aListR) !== '')
+                        return '手牌费用不足，无法对应';
+                }
+            }
             return '';
         }
         case 'resolve': {
@@ -8064,6 +8175,63 @@ function applyOps(array &$r, string $seat, array $ops): array {
             case 'pass': {
                 $ch = chainOf($r);
                 if ($ch === null) break;
+                // 结算窗口的欠费出口（与 chainPrecheck 的 pass 放行同一判据 chainAbandonIndex）：
+                // 把该座位上 seq 最大的一条未付清手牌卡条目移出连锁，卡从宣言区完整退回手牌。
+                if (($ch['window'] ?? '') === 'resolve') {
+                    $abIdx = chainAbandonIndex($ch, $seat);
+                    if ($abIdx >= 0) {
+                        $ab = $r['chain']['items'][$abIdx];
+                        $abSeq = (int)($ab['seq'] ?? 0);
+                        // 该条目押在宣言区的卡：链上 cards[] 记的是实例号（老数据可能只有 i）
+                        $abIds = [];
+                        if (!empty($ab['cards']) && is_array($ab['cards']))
+                            foreach ($ab['cards'] as $m) if (is_array($m) && (int)($m['i'] ?? 0) > 0) $abIds[] = (int)$m['i'];
+                        if (!$abIds && (int)($ab['i'] ?? 0) > 0) $abIds[] = (int)$ab['i'];
+                        $backN = 0;
+                        foreach ($abIds as $bid) {
+                            $k = null;
+                            foreach (($r['zones'][$seat]['decl'] ?? []) as $dk => $dc)
+                                if ((int)($dc['i'] ?? 0) === $bid && !isset($dc['g'])) { $k = $dk; break; }
+                            if ($k === null) continue;             // 已不在宣言区（例如被手动搬走）：不凭空造卡
+                            $bc = $r['zones'][$seat]['decl'][$k];
+                            array_splice($r['zones'][$seat]['decl'], $k, 1);
+                            // 清掉入链时加的临时字段；回手牌与抽到的牌同形（f=true 由 PRIVATE_ZONES 隐藏）
+                            unset($bc['dq'], $bc['pd'], $bc['g'], $bc['ref'], $bc['slot'], $bc['layer'], $bc['host'], $bc['x'], $bc['y']);
+                            $bc['f'] = true; $bc['r'] = 0;
+                            insertCard($r, $seat, 'hand', $bc, 'bottom');
+                            $backN++;
+                        }
+                        // 这条宣言已付的费用卡（manual 路径挂在同一条 dq、pd=1 上）：放弃的是宣言本身，
+                        // 已支付的成本不退（规则 1168），按 resolve 同一条路 chainFlushCost 收进墓地。
+                        // 不收的话它们会永远留在宣言区（dq 指向一条已经不在链上的条目）。
+                        $abFlush = chainFlushCost($r, $seat, $abSeq, $abIds);
+                        $items = $r['chain']['items'];
+                        array_splice($items, $abIdx, 1);
+                        if (!$items) {
+                            $r['chain'] = null;
+                        } else {
+                            $r['chain']['items'] = array_values($items);
+                            // 优先权移交：优先给「还有未付清卡条目」的座位（最高 seq 那条），
+                            // 否则回链主（items[0]），与 resolve 结算后的回法一致（规则 868-869）。
+                            $priA = ''; $bestA = -1;
+                            foreach ($r['chain']['items'] as $rit) {
+                                if (!is_array($rit) || ($rit['paid'] ?? null) === true) continue;
+                                if (!empty($rit['ability']) && is_array($rit['ability'])) continue;
+                                $rs = (int)($rit['seq'] ?? 0);
+                                if ($rs > $bestA) { $bestA = $rs; $priA = sstr($rit['seat'] ?? ''); }
+                            }
+                            if ($priA !== '1' && $priA !== '2') $priA = sstr($r['chain']['items'][0]['seat'] ?? '');
+                            if ($priA !== '1' && $priA !== '2') $priA = $seat;
+                            $r['chain']['priority'] = $priA;
+                            $r['chain']['window'] = 'resolve';
+                        }
+                        $abCid = sstr($ab['card'] ?? '');
+                        addLog($r, $seat, '放弃未付清费用的宣言：' . ($abCid !== '' ? $abCid : ('卡 ' . (int)($ab['i'] ?? 0)))
+                            . '（移出连锁' . ($backN > 0 ? '，卡退回手牌' : '')
+                            . ($abFlush > 0 ? '；已付费用卡 ' . $abFlush . ' 张 → 墓地' : '') . '）');
+                        break;
+                    }
+                }
                 $owner = sstr($r['chain']['items'][0]['seat'] ?? '');   // 链主 = 开这条链的人（items[0]）
                 $r['chain']['passes'][$seat] = true;
                 // ⚠️ 单方即结算：非链主 pass = **没人对应这条宣言** → 当场开结算窗口、优先权归还链主。

@@ -95,6 +95,39 @@ function attackBlockedReason(c) {
 }
 function canAttackWith(c) { return attackBlockedReason(c) === ''; }
 
+/* ── T-065 有效数值读取（唯一口径 = 服务端 sanitize 下发的只读字段 c.bs）──────
+ * 契约（与 server/api.php 的 sanitize / hideCard 对齐，2026 冻结）：
+ *   · bs = { ap, dp, sp } 只出现在场上**正面角色**上（服务端按 battleStat() 算：
+ *     原始值 + md + 常時 continuous + 叠放 + サポート 修正，上限 127）。
+ *   · **缺键 = 该属性无数据**（服务端不放 0）⇒ 前端也不许默认 0。
+ *   · bs 缺失（旧服务端 / 旧房间 / 盖伏 / 非角色）⇒ 回退 cards.json 的卡面原值，不报错、不猜修正。
+ *     ⚠️ 前端**绝不**自己重算光环 / 道具 / 常時 / 支援 —— 两份判据必然漂移（AGENTS §5 第 1 条）。 */
+function fieldCardByI(id) {
+  const n = Number(id);
+  if (!(n > 0) || !S || !S.zones) return null;
+  for (const s of ['1', '2']) {
+    for (const c of (((S.zones[s] || {}).field) || [])) {
+      if (c && Number(c.i) === n) return c;
+    }
+  }
+  return null;
+}
+// 卡面原始值（cards.json）。缺字段 / null / 非数字 ⇒ null（**绝不 default 成 0**）
+function cardBaseStat(cid, key) {
+  const info = cid ? CARDS[cid] : null;
+  const v = info ? info[key] : null;
+  return (typeof v === 'number' && Number.isFinite(v)) ? v : null;
+}
+// 当前有效数值：优先 c.bs（含 md / 常時 / 支援修正），缺键回退卡面原值；两者都没有 ⇒ null
+function effStatOf(card, cid, key) {
+  const bs = (card && card.bs && typeof card.bs === 'object') ? card.bs : null;
+  const base = cardBaseStat(cid, key);
+  const cur = bs ? bs[key] : null;
+  if (typeof cur === 'number' && Number.isFinite(cur)) return { v: cur, base, from: 'bs' };
+  if (base !== null) return { v: base, base, from: 'card' };
+  return null;
+}
+
 // 战斗状态条：显示在哪、轮到谁、该做什么。
 // 挂在宣言区的区名行上（与 paintChainBar 同一个落点），保证两套状态提示不会各占一块地方。
 function paintBattleBar(dz, p) {
@@ -123,6 +156,8 @@ function paintBattleBar(dz, p) {
     + '不指定防御者时，攻击直接对牌库造成伤害；对方有盾时可以逐点选择「用盾代受」或「破弃牌库」。'
     + '卡面效果给出「優先」情報时，可用「标记優先」让本场战斗按優先判定。';
   bar.appendChild(label);
+  // T-065（P0-3 / Q1=A）：双方实时 AP/DP + 伤害预览内嵌在同一根战斗条里（不再单开一块浮层）。
+  paintBattlePreview(bar, b);
 
   const mkBtn = (id, text, tip, fn, primary) => {
     const x = document.createElement('button');
@@ -194,6 +229,70 @@ function paintBattleBar(dz, p) {
   // 宿主取不到（旧缓存 / 第三方页面）时优雅降级回 dz，避免「桌面整个不渲染」。
   const host = document.getElementById('hudActionHost') || dz;
   host.appendChild(bar);
+}
+
+/* ── T-065 战斗条预览：双方实时 AP/DP + 伤害预览（P0-3，Q1=A）───────────────
+ * 三条口径，一条都不许自作主张：
+ *   ① 当前有效值优先读 c.bs（服务端 battleStat 派生）；缺 bs 回退 cards.json 原值 —— 不报错。
+ *   ② 伤害预览取**攻击者的原始 DMG**（cards.json 的 dmg 优先、ap 兜底）：伤害不吃修正/支援，
+ *      与服务端「伤害用元のＡＰ」同一口径；前端只照抄，不拿 bs 的当前 AP 冒充伤害。
+ *   ③ 数据缺失时**不写 0**（那会写成一个真伤害值），明确提示「按卡面手动处理」。
+ * 战斗结束 / battle 为空时整根条都不在（renderTable 每帧重建 DOM）⇒ 预览自动消失，无需清理钩子。 */
+function paintBattlePreview(bar, b) {
+  if (!bar || !b || typeof bar.appendChild !== 'function') return null;
+  const wrap = document.createElement('div');
+  wrap.className = 'battle-preview';
+  wrap.id = 'battlePreview';
+  const seatName = s => (s === '1' ? 'P1' : 'P2');
+  const atkSeat = b.seat === '2' ? '2' : '1';
+  const defSeat = atkSeat === '1' ? '2' : '1';
+  // 单侧：名字 + AP/DP（值不同源时标 bp-mod，与场上数值条同一套「被修正」语义）
+  const mkSide = (cls, label, card, cid, seat) => {
+    const el = document.createElement('span');
+    el.className = 'bp-side ' + cls;
+    el.appendChild(document.createTextNode(label + ' ' + seatName(seat) + (cid ? ' ' + cname(cid) : '') + '：'));
+    for (const k of ['ap', 'dp']) {
+      const st = effStatOf(card, cid, k);
+      const mod = !!(st && st.from === 'bs' && st.base !== null && st.base !== st.v);
+      const v = document.createElement('span');
+      v.className = 'bp-val bp-' + k + (mod ? ' bp-mod' : '');
+      v.textContent = ' ' + k.toUpperCase() + ' ' + (st ? st.v : '—');
+      el.appendChild(v);
+    }
+    wrap.appendChild(el);
+    return el;
+  };
+  const atkCard = fieldCardByI(b.a);
+  const atkCid = (atkCard && atkCard.c) ? atkCard.c : '';
+  mkSide('bp-atk', '攻方', atkCard, atkCid, atkSeat);
+  const defId = Number(b.d) || 0;
+  if (defId > 0) {
+    const defCard = fieldCardByI(defId);
+    mkSide('bp-def', '守方', defCard, (defCard && defCard.c) ? defCard.c : '', defSeat);
+  } else {
+    const none = document.createElement('span');
+    none.className = 'bp-side bp-def bp-none';
+    none.textContent = '守方：不指定防御者（伤害直击牌库）';
+    wrap.appendChild(none);
+  }
+  // 伤害预览：攻击者的原始 DMG（dmg 优先、ap 兜底；两者都缺 ⇒ 不写 0）
+  const info = atkCid ? CARDS[atkCid] : null;
+  let rawDmg = null;
+  if (info) {
+    if (typeof info.dmg === 'number' && Number.isFinite(info.dmg)) rawDmg = info.dmg;
+    else if (typeof info.ap === 'number' && Number.isFinite(info.ap)) rawDmg = info.ap;
+  }
+  const dmgEl = document.createElement('span');
+  dmgEl.className = 'bp-dmg' + (rawDmg === null ? ' bp-dmg-unknown' : '');
+  if (rawDmg === null) {
+    dmgEl.textContent = '伤害预览：—（缺少伤害数据，请按卡面手动处理）';
+  } else {
+    dmgEl.textContent = '伤害预览：' + rawDmg;
+    dmgEl.dataset.dmg = String(rawDmg);
+  }
+  wrap.appendChild(dmgEl);
+  bar.appendChild(wrap);
+  return wrap;
 }
 
 /* ── シールド区数量角标（规则 0450）───────────────────────────────────────
@@ -273,6 +372,22 @@ function supportMainCandidates() {
   });
 }
 
+/* ── T-064 战斗支援（サポーター）高亮：可支援友军（= 主要素候选）────────────
+ * 复用 supportMainCandidates()（与服务端 supportMainCheck 同一组判据的展示侧）：
+ * 与战斗参加角色相邻（曼哈顿 1 邻，表在服务端 supportAdjacentSlots）+ 未行动 + 非倒地 + 自己场上。
+ * 只在「有战斗且未进结算窗口」时亮 —— 结算窗口里服务端已拒绝支援，亮着等于骗人。
+ * 只是高亮：能不能支援、加到哪个能力值，全由服务端 supportMainCheck / supportApply 裁决。 */
+function supportHighlightOn() {
+  const b = S && S.battle;
+  return !!(b && b.ph !== 'result');
+}
+function supportCandIds() {
+  const out = new Set();
+  if (!supportHighlightOn()) return out;
+  for (const c of supportMainCandidates()) out.add(Number(c.i));
+  return out;
+}
+
 // 给指定的「对象」发起サポート。$targetI 是玩家想加强的那张卡的实例 id。
 function supportForTarget(targetI) {
   const b = S && S.battle;
@@ -342,7 +457,8 @@ const isCharCard = c => c.layer === 'char' || c.layer == null;   // 无 layer �
 // 只写 .cardimg 会漏掉角标（角标是 .cardimg 的**兄弟**节点，不是子节点）
 // 场上卡的 DOM 选择器（右键命中判定用）。**每加一种角标都必须补进这里**，
 // 否则右键落在角标上会被当成「空白格」→ 弹错菜单、把卡自己的菜单盖掉（本项目踩过）。
-const CARD_DOM_SEL = '.cardimg,.marker-badge,.rule-badge,.fromslot-badge,.badge-done,.badge-sideways,.rotate-badge,.badge-down,.badge-status';
+// T-065 新增 `.stat-bar`（有效数值条，底部叠加）—— 与其它角标同为卡图兄弟节点，必须在这里。
+const CARD_DOM_SEL = '.cardimg,.marker-badge,.rule-badge,.fromslot-badge,.badge-done,.badge-sideways,.rotate-badge,.badge-down,.badge-status,.stat-bar';
 
 // 某座位某格位的屏幕矩形 [x,y,w,h]
 // 格位仍 **严格点对称**（v2.3 两层契约的第 2 层，docs/16 §3.2）—— 镜像就在下面两行，**两行一个字符都别改**：
@@ -1697,28 +1813,44 @@ function chainPickCost(costN, titleName, targetCid, needOverride) {
           `<img class="cost-attr-ico" src="${attrIcon(a)}" alt="${esc(a)}">`
         ).join('') + '</span>'
       : '';
+    // T-064（P0-2）：EX 点数实时汇总 —— 确认按钮上的「共 EX K 点」= 已选支付卡的 cards.json `ex` 之和。
+    // 只做提示：够不够付仍由服务端 costMatchError 裁决（button 的 disabled 只看「有没有选卡」，不看点数）。
+    const exOf = c => {
+      const info = (c && c.c) ? CARDS[c.c] : null;
+      const v = info ? Number(info.ex) : NaN;
+      return (Number.isFinite(v) && v > 0) ? v : 0;      // 缺 ex / 非法值按 0，不猜
+    };
+    const exById = new Map(hand.map(c => [c.i, exOf(c)]));
     let settled = false;
     const finish = v => { if (settled) return; settled = true; modalCancelHook = null; resolve(v); };
     modal(`<h3>支付费用 · ${esc(titleName || '宣言')}</h3>
       <div class="hint">${needHtml}需要 ${costN} 点属性费用（按所选手牌 EX 点数支付）：请选择要支付的手牌，是否满足由服务端判定。</div>
       <div class="rowwrap" style="max-height:44vh;overflow:auto"></div>
-      <div class="row"><button class="primary" id="declCostGo" disabled>确认宣言 (已选 0 张 · 需 ${costN} 点)</button><button id="declCostCancel">取消</button></div>`, b => {
+      <div class="row"><button class="primary" id="declCostGo" disabled>确认宣言 (已选 0 张 · 共 EX 0 点 · 需 ${costN} 点)</button><button id="declCostCancel">取消</button></div>`, b => {
       const wrap = b.querySelector('.rowwrap');
       const goBtn = b.querySelector('#declCostGo');
       const pick = new Set();
+      // EX 总和每次现算（不维护增量，避免增删不同步）—— 从已选集合求值，天然不会漂
+      const exTotal = () => { let n = 0; for (const id of pick) n += (exById.get(id) || 0); return n; };
       const syncBtn = () => {
-        goBtn.textContent = `确认宣言 (已选 ${pick.size} 张 · 需 ${costN} 点)`;
+        goBtn.textContent = `确认宣言 (已选 ${pick.size} 张 · 共 EX ${exTotal()} 点 · 需 ${costN} 点)`;
         goBtn.disabled = pick.size < 1;
       };
       for (const c of hand) {
         const dd = document.createElement('div');
-        dd.className = 'peekcard'; dd.style.cursor = 'pointer';
+        // T-064：EX 0 的手牌置灰并给出可见标记（仍可点选 —— 前端只提示、不拦截，也不替玩家做选择）
+        const exNum = exOf(c);
+        dd.className = 'peekcard' + (exNum === 0 ? ' cost-ex-zero' : '');
+        dd.style.cursor = 'pointer';
         // P1a：每张手牌叠属性图标 + EX 角标（卡数据来自本地 cards.json，非服务端私密区）。
         const info = c.c ? CARDS[c.c] : null;
         const attrs = (info && Array.isArray(info.a)) ? info.a : [];
-        const exVal = (info && info.ex != null) ? `EX:${info.ex}` : '';
+        const exTag = exNum === 0
+          ? '<span class="cost-ex-tag cost-ex-zero-tag">EX 0 · 不能支付</span>'
+          : ((info && info.ex != null) ? `<span class="cost-ex-tag">${esc('EX:' + info.ex)}</span>` : '');
         const metaHtml = attrs.map(a => `<img class="cost-attr-ico" src="${attrIcon(a)}" alt="${esc(a)}">`).join('')
-          + (exVal ? `<span class="cost-ex-tag">${esc(exVal)}</span>` : '');
+          + exTag;
+        if (exNum === 0) dd.title = 'EX 点数为 0：这张卡付不出属性费用（只是提示；够不够仍由服务端判定）';
         // 卡名来自对局状态 -> 一律 esc()（SEC-1）
         dd.innerHTML = `<img src="${c.c ? img(c.c) : back}" onerror="this.src='${back}'"><div>${c.c ? esc(cname(c.c)) : '??'}</div>`
           + (metaHtml ? `<div class="peekcard-meta">${metaHtml}</div>` : '');
@@ -2450,7 +2582,9 @@ function drawFieldCard(d, p, c, left, top, w, h, z, cls) {
     ? (Number(btl.a) === c.i ? ' battle-attacker' : (Number(btl.d) === c.i ? ' battle-defender' : ''))
     : '';
   im.className = 'cardimg' + (cls?' '+cls:'') + (c.f?'':' facedown') + (oppHidden?' opp':'')
-               + (selected.has(c.i)?' sel':'') + (c.r?' rotated':'') + btlCls;
+               + (selected.has(c.i)?' sel':'') + (c.r?' rotated':'') + btlCls
+               // T-064：战斗中的可支援友军（サポーター 主要素候选）——只加 class，不动任何几何/指针事件
+               + ((isMine(p) && supportHighlightOn() && supportCandIds().has(Number(c.i))) ? ' support-cand' : '');
   im.style.cssText = `width:${w}px;height:${h}px;left:${left}px;top:${top}px;z-index:${z+stack.length}`;
   const tf = cardRot(p, c.r ? 90 : 0);
   if (tf) im.style.transform = tf;
@@ -2471,6 +2605,9 @@ function drawFieldCard(d, p, c, left, top, w, h, z, cls) {
   if (isDowned(c)) addDownBadge(d, left, top);
   // T-057：场上卡 fb[] / gr[] 禁止与能力授予/失去状态角标（左下角，仅正面卡显示）
   if (visible) addStatusBadge(d, left, top, c, w, h);
+  // T-065：有效数值条（AP/DP/SP）。**只有服务端下发 c.bs 时才画** —— 没有 bs（旧服务端 / 盖伏 /
+  // 非角色）时整条不出现，既有显示一字不变，也绝不拿卡面原值冒充"当前有效值"。
+  if (visible && c.bs && typeof c.bs === 'object') addStatBar(d, left, top, c, w, h);
 }
 function renderField(t, p, cards) {
   // T-057：自己场上角色与装备道具首次落场即预拉能力表（右键菜单可直接展示主动宣言/G1 道具/基本能力）
@@ -2735,6 +2872,41 @@ function posAllowedSlots(cid) {
   }
   return out;
 }
+/* ── T-064 登场「合法空位」高亮（纯视觉提示；裁决仍在服务端）──────────────
+ * 判据与 firstAllowedEmptySlotForMySeat() / deployBlocked() 的②段**同源**：
+ *   角色层 && posAllowedSlots(cid) 命中 && 该格尚无角色（角色层的空位口径，见 firstEmptySlotForMySeat）。
+ * 返回 [] 的两种情形都**不高亮**：非角色 / 没有点阵记录（POSLIMIT 未加载或该卡缺记录 = 全部放行）。
+ * 为什么不硬亮「全部 6 格」：没有限制可言时点亮反而像有规则，等于给玩家假信号。
+ * ⚠️ 同名拦截（deployBlocked①段）是引擎软辅助、与格位无关（同名 = 全场一条），不参与逐格高亮。 */
+function deployLegalSlots(card) {
+  if (!card || !card.c) return [];
+  if ((card.layer || layerOf(card.c)) !== 'char') return [];
+  const allow = posAllowedSlots(card.c);
+  if (!allow || !allow.length) return [];
+  const zs = (S && S.zones) ? S.zones[mySeat()] : null;
+  const field = (zs && Array.isArray(zs.field)) ? zs.field : [];
+  const hasChar = new Set();
+  for (const c of field) {
+    if (!c || !c.slot) continue;
+    if (c.layer === 'char' || !c.layer) hasChar.add(c.slot);
+  }
+  return allow.filter(s => !hasChar.has(s));
+}
+// 给「我的场地」里对应的 .slot-cell 加 `.slot-legal`；传空数组/不传 = 全部清掉。
+// 只动 class，不写任何内联几何 → L-04（七区）/ L-09（卡组列）与 1600×900 区域矩形一字不动。
+function paintLegalSlots(slots) {
+  const t = document.getElementById('table');
+  if (!t) return 0;
+  const meS = mySeat();
+  const want = new Set(Array.isArray(slots) ? slots : []);
+  let n = 0;
+  for (const el of t.querySelectorAll('.slot-cell')) {
+    const hit = !!(el.dataset && el.dataset.seat === meS && want.has(el.dataset.slot));
+    if (hit) { el.classList.add('slot-legal'); n++; }
+    else el.classList.remove('slot-legal');
+  }
+  return n;
+}
 // src = 拖拽**来源区**（'hand' / 'field' / 'tapped' / 'decl' / undefined=未知）。
 // 只有它能让落点分流知道「手牌 → 场上/墓地」要不要顺带补一张幻影，以及「手牌 → 宣言区槽」是不是付费。
 function attachDrag(el, ids, fc, src) {
@@ -2745,6 +2917,12 @@ function attachDrag(el, ids, fc, src) {
     e.preventDefault(); el.setPointerCapture(e.pointerId);
     const st = toTable(e);
     drag = { ids, el, sx:st.x, sy:st.y, ox:st.x, oy:st.y, fc, src, moved:false };
+    // T-064：手牌起拖 → 立刻点亮「可登场的合法空位」（与 deployBlocked / firstAllowedEmptySlot 同源判据）。
+    // 只亮不拦：落点合法性仍由 deployBlocked 软拦截 + 服务端 move 裁决。
+    if (src === 'hand') {
+      const hc = handCardsOf(ids)[0];
+      paintLegalSlots(hc ? deployLegalSlots(hc) : []);
+    }
   };
   el.onpointermove = e => {
     if (!drag || drag.el!==el) return;
@@ -2761,6 +2939,7 @@ function attachDrag(el, ids, fc, src) {
   el.onpointerup = e => {
     if (!drag || drag.el!==el) return;
     const d = drag; drag = null;
+    paintLegalSlots([]);   // T-064：拖拽结束（无论是否真拖动）= 撤掉合法空位高亮
     if (!d.moved) return;         // click, not drag
     const st = toTable(e);
     // ① 宣言区槽（v2.4，docs/17 §4.5）：手牌 → 某条连锁 = 付费（declCost）。先于格位判定：
@@ -2829,6 +3008,8 @@ function attachDrag(el, ids, fc, src) {
     // 手牌 → 墓地 = 「事件/弃牌落墓」，按契约也补一张幻影（其它组合一律不补：docs/17 §4.5 的 ⚠️）
     if (d.src === 'hand' && (z.zone==='field' || z.zone==='trash')) autoPhantom(r, d.ids);
   };
+  // 触摸被系统打断（滚动 / 手势取消）时 pointerup 不会来：这里兜一道，别让高亮留在桌上
+  el.onpointercancel = () => { paintLegalSlots([]); };
 }
 // 落位成功后自动生成幻影（docs/17 §4.5）：服务端按 ref 去重，重复调用安全；
 // op() 失败时返回 null —— 此时**不发** declAdd，否则会为一次没成的搬运凭空造出幻影。
@@ -3608,6 +3789,43 @@ function addStatusBadge(d, relx, rely, c, w, h) {
   b.title = items.map(x => x.full).join('；');
   const shiftUp = (!isCharCard(c) && c.r) ? 18 : 0;
   b.style.cssText = `right:auto;left:${relx + 2}px;top:${rely + (h || CH) - 20 - shiftUp}px`;
+  d.appendChild(b);
+  return b;
+}
+/* ── T-065 场上角色有效数值条（底部叠加，读 c.bs）───────────────────────────
+ * 为什么要它：`md` 修正 / 常時 continuous / サポート 加值都只活在服务端 battleStat() 里，
+ * 卡图印的是**卡面原值** —— 支援打出去了、AP+3 生效了，桌面上完全看不出来。
+ * 读数纪律：只读服务端下发的 `c.bs`；与 cards.json 原值不同 ⇒ 该格加 `.stat-mod` 变色。
+ * 定位：与其它角标同族（zone 容器内绝对定位），只写 left/top + width、**不写 right**
+ * （absolute 两边都钉会把盒子拉成整行，本项目踩过）。底部已有角标（已行动/横置/状态）时上移一行。
+ * ⚠️ pointer-events:none（与角标一致）：不吃拖拽与右键；选择器已进 CARD_DOM_SEL，
+ *    即使将来放开指针事件也不会被当成"空白格"弹出空格菜单。 */
+function addStatBar(d, relx, rely, c, w, h) {
+  const bs = (c && c.bs && typeof c.bs === 'object') ? c.bs : null;
+  if (!bs) return null;
+  const items = [];
+  for (const [k, lab] of [['ap', 'AP'], ['dp', 'DP'], ['sp', 'SP']]) {
+    const cur = bs[k];
+    if (typeof cur !== 'number' || !Number.isFinite(cur)) continue;   // 缺键 = 无数据，不补 0
+    const base = cardBaseStat(c.c, k);
+    items.push({ k, lab, cur, mod: (base !== null && base !== cur) });
+  }
+  if (!items.length) return null;
+  const b = document.createElement('div');
+  b.className = 'stat-bar' + (items.some(it => it.mod) ? ' stat-bar-mod' : '');
+  const barH = 14;
+  // 底部被「已行动 / 横置 / 状态」占着时抬起一行，避免两枚角标叠成一坨
+  const bottomBusy = !!(isDone(c) || c.r || formatCardStatusItems(c).length);
+  const top = rely + (h || CH) - barH - (bottomBusy ? 19 : 3);
+  b.style.cssText = `left:${relx}px;top:${top}px;width:${w || CW}px;height:${barH}px;right:auto`;
+  for (const it of items) {
+    const s = document.createElement('span');
+    s.className = 'stat-item stat-' + it.k + (it.mod ? ' stat-mod' : '');
+    s.dataset.k = it.k;
+    s.dataset.v = String(it.cur);
+    s.textContent = it.lab + ' ' + it.cur;
+    b.appendChild(s);
+  }
   d.appendChild(b);
   return b;
 }

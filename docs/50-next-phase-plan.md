@@ -1,0 +1,80 @@
+# 50 · 下一阶段规则与玩法优化计划（AI 战斗闭环 + 牌桌可视化 + 高频基本能力 + 构筑体验）
+
+> 编制时间：2027-01-01（基于仓库快照 `3303b8f5`，前序计划 `49-next-phase-plan.md` 的 `T-056`~`T-062` 与多主题架构已落地）
+> 唯一真源约束：测试基线见 `AGENTS.md §3`，op 全集见 `docs/03-architecture.md`，本文不重复抄录动态计数。
+
+## 1. 背景与源码审计发现
+
+在 `T-056`~`T-062` 收口后，底层核心状态机（EX 最大流付费、回合自动抽牌与重置确认、`chain` 连锁、`fb[]`/`gr[]` 守门与 `nextWakeup` 跨回合生命周期）已较为完备。结合旧版 Lycee 核心规则与实际对局链路核查，当前影响**实战可玩性**与**规则还原度**的主要缺口集中在四个方面：
+
+1. **AI 对手完全缺失战斗与支援逻辑**（`tools/ai_opponent.js`）：
+   - `T-058` 已补齐 `auto` 模式的 `turn.pending`、`selection`、原子 `costIds` 与 `handAdjust`，但全文件未接入 `attack` / `defend` / `battlePass` / `battleResolve` / `battleDamage` 及 `サポーター`；
+   - 人机测试或练牌时 AI 不会主动进攻；更严重的是，一旦玩家对 AI 发起攻击进入 `battle.ph === 'defend'` 或 `'damage'`，AI 无法表态，对局会直接在战斗阶段停滞。
+2. **牌桌即时战局信息与费用预览不足**（`web/app.js`、`web/style.css`）：
+   - 服务端 `battleStat()` 已汇总基础值、常时光环、`m` 修正与 `battle.sp`，但场上角色仅显示 `已行动` / `ダウン` / `fb·gr` 角标，未在卡面或 `paintBattleBar()` 中呈现当前有效 `AP / DP / SP` 与 `DMG` 结算预览；
+   - `chainPickCost()` 已展示目标属性图标与单卡 `EX:N` 标签，但确认按钮仅计数张数（`已选 X 张 · 需 N 点`），未实时汇总已选手牌的 EX 总点数，也未对 `EX=0` 手牌作置灰提示；
+   - 准备登场角色或发动 `サポーター` 时，桌面缺少合法空位（`posAllowedSlots()`）与可支援邻接角色的高亮引导。
+3. **高频基本能力与核心战斗/费用规则仍停留在手动提示**（`server/api.php`）：
+   - `case 'ability'` 当前真正自动执行的仅 `サポーター` 与 `エスケープ`；高频位移系（`ステップ` / `サイドステップ` / `オーダーステップ` / `オーダーチェンジ` / `ジャンプ` / `タッチ`）在具备 `selection.kind = 'slot'` 与 `noMove` 读口后，仍仅写日志提示手动处理；
+   - `アシスト`（手牌作为五属性任一支付费用）尚未接入 `costMatchError()` 最大流模型，导致符合规则的付费组合被误拒；
+   - `basicAbilityAction()` 已登记 `サイドアタック` / `アタッカー` / `ディフェンダー`，但 `battleDefendCheck()` 与 `battleResolve()` 尚未消费；
+   - 规则 `0226` 手牌宣言能力尚无入口；`T-062` 的 `nextWakeup` 已落基建与首批 8 张代表卡，剩余 78 张同类卡待按批扩充。
+4. **构筑器校验与对局节奏辅助不足**（`web/gallery.js`、`web/decklib.js`、`web/app.js`）：
+   - 构筑面板缺少面向 Lycee 组牌的核心统计（60 张校验、同名/同号上限提示、属性分布、EX=0/1/2/3 曲线与 AF/DF 站位点阵配比）及按 EX/站位/基本能力的快捷筛选；
+   - 对局日志混杂系统自动结算与“需手动处理”的原文提示，缺少按类别筛选（全部 / 战斗与连锁 / 待手动处理）与高频操作快捷键（如 `Esc` 取消、`Space` 快捷表态）。
+
+## 2. 优先级与任务分解（建议微任务化推进）
+
+每批严格遵守 `AGENTS.md §6` 单域隔离与小上下文原则（单任务 1~3 个文件），先打通最直接的玩法卡点，再递进扩展规则与体验。
+
+| 批次 | 编号 | 域 | 目标与交付内容 | 验收落点 |
+|---|---|---|---|---|
+| **P0-1** | **T-063** | D | **AI 战斗最小不卡死闭环**（`tools/ai_opponent.js`）：在 `decide()` 新增 `decideBattle()`，处理 `defend`（同列有未行动 DF 且不亏则指定，否则 `ids:[]`）、`damage`（有盾优先盾或破牌库）、`battle`（`battlePass`）、`result`（`battleResolve`）；己方 `main` 阶段对可进攻的 AF 角色发起 `attack` | 双 AI 与人机 `auto` 房完整战斗冒烟通过，无 `defend`/`damage` 停滞 |
+| **P0-2** | **T-064** | B | **付费弹窗 EX 实时汇总与牌桌高亮引导**（`web/app.js`、`web/style.css`）：① `chainPickCost()` 实时汇总已选 EX 点数并置灰提醒 `EX=0` 手牌（最终裁决仍归服务端 `costMatchError`）；② 拖拽/准备登场角色时高亮 `posAllowedSlots()` 合法空位；③ 战斗支援时高亮邻接可支援友军 | `ui_flow` 新增 EX 汇总文案、`EX=0` 标记与合法格位高亮断言；`L-04`/`L-09` 几何红线全绿 |
+| **P0-3** | **T-065** | B | **场上有效 AP/DP/SP 与战斗条预览**（`web/app.js`、`web/style.css`）：① 场上正面角色底部叠加轻量有效数值条（有修正时变色标出，同步加入 `CARD_DOM_SEL` 防右键穿透）；② `paintBattleBar()` 内嵌双方实时 `AP / DP` 与 `DMG` 预览（所有玩家可见文案不含规则行号，数据走 `textContent`/`esc()`） | `ui_flow` 新增数值条显示、右键命中穿透守门与战斗预览断言 |
+| **P1-1** | **T-066** | A+B+D | **位移系基本能力真执行闭环**（先出只读契约草案再实施）：将 `ステップ` / `サイドステップ` / `オーダーステップ` / `オーダーチェンジ` / `ジャンプ` / `タッチ` 接入「付代偿 → 选合法目标格/换位对象 → 自动移位并联动 `noMove` 与移动诱发」 | `e2e` 覆盖 6 类位移正反例、`noMove` 拦截与 `undo` 回滚；`ui_flow` 覆盖选格交互 |
+| **P1-2** | **T-067** | A+D | **`アシスト` 接入 EX 费用最大流 + AI 适配**：`cardCostInfo()` / `costMatchError()` 识别含基本能力 `アシスト` 的手牌（破弃支付时属性扩展为五属性任一），`tools/ai_opponent.js` 的 `costFeasible()` 同步对齐 | `e2e` 新增 `アシスト` 跨属性支付正反例、EX=0 边界与 AI 选费回归 |
+| **P1-3** | **T-068** | A+D | **战斗关键词落地与 AI 支援进阶**：① `battleDefendCheck()` / `battleResolve()` 消费 `サイドアタック`（斜向防御列规则）与 `アタッカー`/`ディフェンダー` 明确语义；② `tools/ai_opponent.js` 接入邻接未行动角色 `サポーター` 决策 | `e2e` 新增 `サイドアタック` 防御列正反例；双 AI 战斗日志出现合法支援 |
+| **P2-1** | **T-069** | A+D | **`nextWakeup` 扩卡与手牌宣言能力调研**：① 按 `T-062` 已冻结契约分批扩充剩余 78 张 `nextWakeup` 卡白名单；② 产出「手牌宣言能力（规则 0226）」只读契约草案，评估白名单范围与 UI 入口 | `e2e` 增量回归抽样；草案明确前后端零猜边界 |
+| **P2-2** | **T-070** | B | **构筑器校验/EX 曲线与战报分层体验**（`web/gallery.js`、`web/decklib.js`、`web/app.js`）：① 构筑器增加 60 张/同名上限提示、属性与 EX=0/1/2/3 分布条、按 EX/站位/基本能力筛选；② 日志区新增「全部 / 战斗与连锁 / 待手动处理」筛选及 `Esc`/`Space` 快捷键 | `ui_flow` 新增构筑统计、日志筛选与快捷键防冲突断言 |
+
+## 3. 开工前待 Master 拍板的 4 个口径点
+
+| 编号 | 议题 | 可选口径 | 建议 |
+|---|---|---|---|
+| **Q1** | `T-065` 场上有效 AP/DP/SP 数据来源 | **A**：服务端在公开场上卡状态派生轻量只读字段（`hideCard()` 同步剥离盖伏卡），前端零重复算光环；**B**：前端仅读本地 `cards.json` 原始值 + `m` + `battle.sp` | **建议 A**（避免前后端两套光环/道具数值计算漂移，且 `W3-02` 盖伏隔离需同步明确只对正面卡输出） |
+| **Q2** | `T-066` 位移系基本能力是否走统一 `selection.kind = 'slot'` | **A**：扩展 `selection.kind = 'slot'` 支持 `mode = 'cell'`（单格选择，与现有 `mode = 'col'` 共用 `selectTarget`）；**B**：复用 `case 'ability'` 传 `dstSlot` 一步到位 | **建议 A**（交互与 `T-049` 一致，且能兼容未来带选格的特殊能力） |
+| **Q3** | `T-067` `アシスト` 识别方式 | **A**：基于 `abilities.php` 解析出的基本能力名精确匹配 `アシスト`（且排除被 `lose` 失能的情况）；**B**：静态卡号白名单 | **建议 A**（基本能力名结构化可靠，覆盖全卡池且无需维护长白名单） |
+| **Q4** | `T-068` `サイドアタック` 口径 | 需先核对旧版 2005 规则与 FAQ 中「斜向防御 / 攻击」的精确格位映射（AF 左/中/右对应 DF 哪几格），再定案写代码 | 先做只读规则核对后再编码，避免按记忆写错格位表 |
+
+## 4. 工程红线与明确不做（Non-Goals）
+
+- **坚守“不猜、不静默结算”边界**（`AGENTS.md §0`）：涉及自由文本歧义、未实现时机或需玩家主观决策的特殊能力继续降级提示原文，不做通用自然语言解释器。
+- **不破坏零依赖与布局契约**：前端保持纯原生 ESM + CSS，不引入构建链与外部框架；不改动 `1600×900` 区域矩形与 `L-04`/`L-09` 几何契约；所有新增卡面角标/数值条必须同步登记进 `CARD_DOM_SEL`。
+- **文案与安全铁律**：玩家可见文案与日志严禁出现规则行号（`TXT-01`）；服务端返回字符串一律走 `textContent` 或 `esc()`。
+- **测试与文档卫生**：每批任务落地后先清理残留房间再跑 `node tools/collab.js verify --full`，统一在 `AGENTS.md §3` 更新基线数字，新增文档后同步更新 `docs/README.md` 并通过 `docs_structure_check.js`。
+
+---
+
+## 5. 本轮交付记录（2027-01-01，Master「改一轮」指令）
+
+> 前置：2027-01-01 双 AI 对战测试 7 场（`tools/tmp/ai_battle_{A,B}*.log`、`ai_battle_D1~D3.log`）挖出 2 个 P1；
+> 口径裁决：**Q1=A**（服务端派生只读 `bs`）· **Q2=A 待做**（T-066 用）· **Q3=A 不实施**（见下）· Q4 未核对（T-068 前置）。
+
+| 项 | 状态 | 落点 / 证据 |
+|---|---|---|
+| **测试 P1-1** 场地「このエリアは自分の場に１枚まで配置できる」同名 1 枚拦截 | ✅ 落地 | `areaLimitOne()` / `areaLimitDupDeny()` / `fieldPlacement()` area 分支（`server/api.php`）；卡池实测 23 张、含 4 组同名异画（ガイア / 川神ハロウィン / 花火 / 時空転移プリン）→ 按 `roomSameName` 判同名；e2e `AL-01~04` |
+| **测试 P1-2** manual 欠费连锁死锁双保险 | ✅ 落地 | 堵源：`chainPrecheck` respond 分支 manual 可支付性预检（复用 `costMatchError`）；出口：`chainAbandonIndex()` + resolve 窗口 `pass` 放弃欠费手牌条目（卡退回手牌、已付费用卡进墓地、优先权重算）。⚠️ 口径：放弃出口**不要求** `priority===seat`（「链主已付清 + 对手欠费」第二种死锁形状，`AL-08b/08c` 钉住）；e2e `AL-05~09` |
+| **T-063** AI 战斗最小不卡死闭环 + auto 主动攻击 | ✅ 落地 | `decideBattle()` / `planAttack()`（`tools/ai_opponent.js`）；defend（同列 DF 合法者按 DP 降序，无合法 `ids:[]`）/ battlePass / battleResolve / battleDamage（盾优先）；`inBattle` 闸门战斗中不开新链；双 AI `--auto` 三场 0 被拒、链终态 null；battleDamage 相位离线分支验证 30 条（真机未跑到，卡组无搬盾手段） |
+| **T-064** 付费弹窗 EX 实时汇总 + 高亮引导 | ✅ 落地 | `chainPickCost()`「已选 X 张 · 共 EX K 点 · 需 M 点」+ `.cost-ex-zero` 置灰；`deployLegalSlots`/`paintLegalSlots`（`.slot-legal`，只反映 poslimit，同名是全场性提示不逐格）；支援邻接高亮 `.support-cand`（复用 `supportMainCandidates()`）；ui_flow `EX-01~04` |
+| **T-065** 场上有效数值条 + 战斗条预览（Q1=A） | ✅ 落地 | 服务端 `sanitize()` 给公开正面角色派生只读 `bs={ap,dp,sp}`（`battleStat` 口径、不落盘、盖伏无键，e2e `AL-10~14`）；前端 `addStatBar`（`.stat-bar` 进 `CARD_DOM_SEL`，修正变色）+ `paintBattlePreview`（AP/DP/DMG 预览，缺 dmg 不写 0）；ui_flow `BS-01~06` |
+| **T-067** `アシスト` 接入最大流 | ❌ 不立项 | **卡池实测 0 张**（`web/cards.json` / `carddb.json` / `spider_cards.json` 全文 0 命中；`オーダーチェンジ` 同为 0 张）。按「卡池数字是决策依据」（`docs_claims_check` 文化）不写死代码；若未来导入带 `アシスト` 的卡再按 Q3=A 实施 |
+| AI 客户端修复（测试 P2） | ✅ 落地 | manual respond 去掉付不起兜底（只 respond `planCost.ok` 的 EV）；`planCostForce` 颜色兜底仅限 auto 分支、manual 直接退让且同条目只提示一次；`auditSameName`/`planDeclare` 纳入场地 1 枚限制 |
+
+**基线**（`AGENTS.md §3` 已同步）：ui_flow **185→195** · e2e **473→489** · ast **496**（守门断言文本更新：`recomputeContinuous` 读侧合法调用点 2→3，新增 sanitize 派生 bs）。`collab verify --full` 全绿（2027-01-01，332s / 328s 两轮）。
+
+**遗留 / 下批候选**：
+1. `AR-0160` / `AR-0085` 写「このエリアは**場**に１枚まで配置できる」（无「自分の」）语义未核实，未纳入拦截；需规则核对后另开。
+2. T-066 位移系真执行（Q2=A 选格契约草案先行）、T-068 战斗关键词 + `サイドアタック` 格位映射核对（Q4）、T-069 `nextWakeup` 扩卡与手牌宣言能力草案、T-070 构筑器统计与日志筛选。
+3. AI 战斗中的 EV 宣言（规则 1850 允许）保守未做，只走完已开链；要 AI 战斗中打事件另立任务。
+4. 前端细节：拖拽中 `.slot-legal` 可能被 `renderTable` 重绘冲掉（仅视觉）；支援高亮为「战斗期间常亮」，如需「进入支援流程才亮」可切换；真机主题观感待浏览器肉眼验收。

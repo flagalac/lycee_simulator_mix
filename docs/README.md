@@ -29,6 +29,7 @@
 | [47-agy-delivery-log-20261227.md](47-agy-delivery-log-20261227.md) | **2026-12-27 反重力 agy 提交台账**（3 个提交的文件、修复问题、主控纠错；第 4 轮 429 失败） | 复盘 agy 产出、核对版本归属时查 |
 | [48-next-phase-plan.md](48-next-phase-plan.md) | **v4.0 第六期执行计划（已交付）**（S2b-6 / `selection.kind='slot'` / G1·G2 道具授予 / EV-0583 / T-054~T-055） | 查第六期设计溯源 |
 | [49-next-phase-plan.md](49-next-phase-plan.md) | **v4.0 第七期执行计划（进行中）**（P0 前端能力闭环 & AI `auto` 适配 & 测试卫生 + P1 `T-059~T-061` + P2 `T-062` 草案） | 排当前批次优先级必读 |
+| [50-next-phase-plan.md](50-next-phase-plan.md) | **v4.0 第八期：玩法优化计划 + §5 本轮交付记录**（T-063 AI 战斗闭环 / T-064 EX 汇总与高亮 / T-065 `bs` 数值条与战斗预览 / 场地同名 1 枚拦截 / manual 欠费死锁双保险 / T-067 卡池 0 张不立项） | 查本轮溯源与遗留项 |
 | [../AGENTS.md](../AGENTS.md) | **双端协作规则唯一真源**（文件域划分、测试基线、协作协议） | **所有 agent 开工前必读** |
 
 ### B. 规则基准与考古语料

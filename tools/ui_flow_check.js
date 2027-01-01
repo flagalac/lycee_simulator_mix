@@ -4625,6 +4625,250 @@ function tapOps(w) {
         'storage 事件驱动多开标签页主题一致');
     }
 
+    /* ── EX-01 ~ EX-04（T-064）+ BS-01 ~ BS-06（T-065）──────────────────────────
+       付费弹窗 EX 实时汇总 · 登场合法空位高亮 · 支援邻接高亮 · 场上有效数值条 · 战斗条预览。
+       全部在 w35 里做：先停轮询（否则下一拍 state 回包会把注入的 S 冲掉），每段自己重注入状态再 renderTable()。
+       ⚠️ 观测必须与 renderTable() 落在**同一个 eval 内**：renderField 会异步 fetchAbilities → 回来再 renderTable
+          一次，跨 await 再读 DOM 会读到被重画后的空结果（自测时 legal 高亮一度因此恒空）。
+       ⚠️ 夹具里的 bs 是自己注入的（服务端的 bs 由 sanitize 下发，本文件不依赖它在场：缺 bs 的降级路径由 BS-06 另测）。 */
+    w35.eval('clearInterval(polling);');
+    await sleep(60);
+    {
+      const cardDomSel = w35.eval('CARD_DOM_SEL');
+
+      /* EX-01 / EX-02：chainPickCost 的「已选 X 张 · 共 EX K 点 · 需 M 点」实时汇总 + EX=0 置灰 */
+      const ex = w35.eval(`(function(){
+        S.chain = null; S.battle = null; S.selection = null;
+        if (S.turn) S.turn.pending = null;          // 否则 maybeWakeupPrompt 会抢弹 #modal，把费用弹窗盖掉
+        S.zones['1'].hand = [
+          { i: 701, c: 'CH-0009', f: true },
+          { i: 702, c: 'CH-0001', f: true },
+          { i: 703, c: 'CH-1299', f: true }
+        ];
+        window.__exPick = chainPickCost(2, 'EX 汇总探测', 'CH-0009');
+        const btn = () => document.querySelector('#declCostGo');
+        const cards = () => Array.from(document.querySelectorAll('#modalBox .peekcard'));
+        const initTxt = btn() ? btn().textContent : '';
+        const initDis = btn() ? btn().disabled : null;
+        const info = cards().map(c => ({ cls: c.className || '', txt: c.textContent || '', title: c.title || '' }));
+        const pick = k => { const c = cards()[k]; if (c) c.dispatchEvent(new MouseEvent('click', { bubbles: true })); return btn() ? btn().textContent : ''; };
+        const t1 = pick(0);   // CH-0009 ex 2 → 共 2
+        const t2 = pick(1);   // CH-0001 ex 3 → 共 5
+        const t3 = pick(2);   // CH-1299 ex 0 → 仍 5（只提示、不拦点选）
+        const t4 = pick(1);   // 取消 CH-0001 → 共 2
+        const disAfter = btn() ? btn().disabled : null;
+        return { initTxt, initDis, info, t1, t2, t3, t4, disAfter };
+      })()`);
+      w35.eval('closeModal();');
+      await sleep(40);
+      chk('EX-01', 'T-064 付费弹窗实时汇总：确认按钮显示「已选 X 张 · 共 EX K 点 · 需 M 点」，K = 已选支付卡 cards.json 的 ex 之和并随点选实时变化（EX=0 不增点数、也不拦点选）',
+        '初始「已选 0 张 · 共 EX 0 点 · 需 2 点」且 disabled；选 CH-0009(ex2)→共 EX 2 点；再选 CH-0001(ex3)→共 EX 5 点；'
+        + '再选 CH-1299(ex0)→张数 3 但共 EX 仍 5 点；取消 CH-0001→张数 2、共 EX 2 点',
+        `init=${JSON.stringify(ex.initTxt)} disabled=${ex.initDis} → ${JSON.stringify([ex.t1, ex.t2, ex.t3, ex.t4])}`,
+        ex.initDis === true && /已选 0 张 · 共 EX 0 点 · 需 2 点/.test(ex.initTxt)
+        && /已选 1 张 · 共 EX 2 点 · 需 2 点/.test(ex.t1)
+        && /已选 2 张 · 共 EX 5 点 · 需 2 点/.test(ex.t2)
+        && /已选 3 张 · 共 EX 5 点 · 需 2 点/.test(ex.t3)
+        && /已选 2 张 · 共 EX 2 点 · 需 2 点/.test(ex.t4),
+        'EX 只是「已选支付卡的 ex 之和」这条提示：够不够付仍由服务端 costMatchError 裁决，'
+        + '按钮的 disabled 仍只看「有没有选卡」（前端不写第二份匹配判据、也不替玩家拦）');
+
+      const exInfo = ex.info || [];
+      chk('EX-02', 'T-064 EX=0 的手牌在费用弹窗里置灰并带可见标记（class `cost-ex-zero` + 文案「EX 0」+ title），EX>0 的手牌保持原样「EX:N」',
+        'CH-1299(ex=0) 的 .peekcard 带 cost-ex-zero、文案含「EX 0 · 不能支付」、有 title；CH-0009 / CH-0001 不带该 class 且分别含 EX:2 / EX:3',
+        `${JSON.stringify(exInfo.map(x => x.cls + '｜' + x.txt.slice(-18)))}；title=${JSON.stringify(exInfo[2] ? exInfo[2].title : '')}`,
+        exInfo.length === 3
+        && /cost-ex-zero/.test(exInfo[2].cls) && /EX 0/.test(exInfo[2].txt) && String(exInfo[2].title || '').length > 0
+        && !/cost-ex-zero/.test(exInfo[0].cls) && /EX:2/.test(exInfo[0].txt)
+        && !/cost-ex-zero/.test(exInfo[1].cls) && /EX:3/.test(exInfo[1].txt),
+        'EX=0 的卡付不出属性费用，摆在那儿而不标记只会让玩家反复点；置灰 + 文案是提示，能否付清仍由服务端判');
+
+      /* EX-03：拖拽手牌角色 → 合法空位高亮（按 posAllowedSlots 夹具） */
+      const lg = w35.eval(`(function(){
+        POSLIMIT = { 'CH-0003': 'RRR/www' };    // 夹具：CH-0003 仅 G/H/I 可登场；G 已被占 ⇒ 只剩 H/I
+        S.chain = null; S.battle = null; S.selection = null;
+        S.zones['1'].field = [{ i: 901, c: 'CH-0009', f: true, r: 0, slot: 'G', layer: 'char' }];
+        S.zones['1'].hand = [{ i: 801, c: 'CH-0003', f: true }];
+        renderTable();
+        const im = document.querySelector('#table .zone[data-zone="hand"][data-seat="1"] .cardimg[data-cardid="801"]');
+        if (!im) return { im: false };
+        im.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 60, clientY: 700 }));
+        const on = Array.from(document.querySelectorAll('#table .zone[data-zone="field"] .slot-cell.slot-legal'))
+          .map(e => e.dataset.seat + '|' + e.dataset.slot);
+        im.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true, button: 0, clientX: 60, clientY: 700 }));
+        return {
+          im: true, on,
+          off: document.querySelectorAll('.slot-cell.slot-legal').length,
+          cells: document.querySelectorAll('#table .slot-cell').length,
+          otherSlots: Array.from(document.querySelectorAll('#table .zone[data-zone="field"] .slot-cell')).length
+        };
+      })()`);
+      chk('EX-03', 'T-064 登场引导：手牌角色起拖时给「合法且空着」的格位加 `.slot-legal`（判据同 posAllowedSlots），松手即撤；不动格位数量',
+        '夹具 POSLIMIT={"CH-0003":"RRR/www"}、自己 G 已被占 → 只亮 1|H 与 1|I（对手格不亮、被占的 G 不亮）；pointerup 后 .slot-legal 归零；仍恰好 12 个 .slot-cell',
+        `亮起=${JSON.stringify(lg.on || [])}；松手后残留=${lg.off}；.slot-cell 总数=${lg.cells}；场地格位=${lg.otherSlots}`,
+        lg.im === true && JSON.stringify(lg.on) === JSON.stringify(['1|H', '1|I'])
+        && lg.off === 0 && lg.cells === 12 && lg.otherSlots === 12,
+        '只加 class、不写内联几何 ⇒ L-04（每座位七个合法区）与 L-09（卡组列只剩两块）原样成立；'
+        + '判据与 deployBlocked②段 / firstAllowedEmptySlotForMySeat 同源，缺记录（放行）时不亮（没限制可言）');
+
+      /* EX-04：战斗支援（サポーター）邻接可支援友军高亮 */
+      const sp = w35.eval(`(function(){
+        S.chain = null; S.selection = null;
+        S.battle = { a: 901, d: 0, seat: '1', ph: 'battle', pri: '1' };
+        S.zones['1'].field = [
+          { i: 901, c: 'CH-0009', f: true, r: 1, slot: 'G', layer: 'char' },
+          { i: 902, c: 'CH-0003', f: true, r: 0, slot: 'H', layer: 'char' },
+          { i: 903, c: 'CH-1649', f: true, r: 1, slot: 'J', layer: 'char' },
+          { i: 904, c: 'CH-1071', f: true, r: 0, slot: 'K', layer: 'char' }
+        ];
+        renderTable();
+        const on = Array.from(document.querySelectorAll('#table .zone[data-zone="field"] .cardimg.support-cand')).map(e => e.dataset.cardid);
+        S.battle.ph = 'result'; renderTable();
+        const inResult = document.querySelectorAll('.cardimg.support-cand').length;
+        S.battle = null; renderTable();
+        const none = document.querySelectorAll('.cardimg.support-cand').length;
+        return { on, inResult, none };
+      })()`);
+      chk('EX-04', 'T-064 战斗支援高亮：战斗进行中给「与战斗参加角色相邻（同列上下 + 同排左右，6 格曼哈顿 1 邻）且未行动」的自己角色加 `.support-cand`；结算窗口 / 无战斗时不亮',
+        '攻方在 1|G：H 相邻未行动 → 亮；J 相邻但已行动 → 不亮；K 不相邻 → 不亮；ph="result" 与 battle=null 时都不亮',
+        `亮起=${JSON.stringify(sp.on)}；result=${sp.inResult}；无战斗=${sp.none}`,
+        JSON.stringify(sp.on) === JSON.stringify(['902']) && sp.inResult === 0 && sp.none === 0,
+        '邻接表与服务端 supportAdjacentSlots() 逐格一致（前端没有第二套几何）；候选复用 supportMainCandidates()，'
+        + '与 supportMainCheck 同判据 —— 结算窗口里服务端已拒绝支援，亮着就是骗人');
+
+      /* BS-01 / BS-02：场上正面角色的有效数值条（读 c.bs，与卡面原值不同 ⇒ 变色） */
+      const bs = w35.eval(`(function(){
+        S.chain = null; S.battle = null; S.selection = null;
+        S.zones['1'].field = [
+          { i: 901, c: 'CH-0009', f: true, r: 0, slot: 'G', layer: 'char', bs: { ap: 4, dp: 2, sp: 3 } },
+          { i: 902, c: 'CH-0003', f: true, r: 0, slot: 'H', layer: 'char' },
+          { i: 903, c: 'CH-1649', f: false, r: 0, slot: 'I', layer: 'char', bs: { ap: 9, dp: 9, sp: 9 } }
+        ];
+        S.zones['2'].field = [
+          { i: 951, c: null, f: false, r: 0, slot: 'G', layer: 'char', bs: { ap: 9, dp: 9, sp: 9 } }
+        ];
+        renderTable();
+        const bars = Array.from(document.querySelectorAll('#table .stat-bar'));
+        const b0 = bars[0];
+        return {
+          n: bars.length,
+          seat: (b0 && b0.closest('.zone')) ? b0.closest('.zone').dataset.seat : '',
+          txt: b0 ? b0.textContent : '',
+          mods: b0 ? Array.from(b0.querySelectorAll('.stat-mod')).map(x => x.textContent) : [],
+          hit: b0 ? !!b0.closest(${JSON.stringify(cardDomSel)}) : false,
+          hasZoneClass: b0 ? !!b0.closest('.zone[data-zone]') && b0.classList.contains('zone') : false
+        };
+      })()`);
+      chk('BS-01', 'T-065 场上正面角色底部叠加有效数值条：读 c.bs 显示 AP/DP/SP，与 cards.json 原值不同的项变色（.stat-mod）；新节点命中 CARD_DOM_SEL',
+        'CH-0009(原值 2/2/2) 注入 bs{ap:4,dp:2,sp:3} → 只有一枚 .stat-bar（挂在 1 号座位场地）、文案「AP 4 DP 2 SP 3」、'
+        + '.stat-mod 恰为 AP 4 与 SP 3；节点 .closest(CARD_DOM_SEL) 为真（右键不会穿透到空格菜单）',
+        `bars=${bs.n} seat=${bs.seat} txt=${JSON.stringify(bs.txt)} mods=${JSON.stringify(bs.mods)} hitCARD_DOM_SEL=${bs.hit}`,
+        bs.n === 1 && bs.seat === '1' && /AP 4/.test(bs.txt) && /DP 2/.test(bs.txt) && /SP 3/.test(bs.txt)
+        && JSON.stringify(bs.mods) === JSON.stringify(['AP 4', 'SP 3']) && bs.hit === true,
+        '只读服务端 battleStat 派生的 bs（md / 常時 / 支援都在里面）—— 前端不重算修正，否则必然与服务端分叉；'
+        + 'classList 不带 .zone、不带 data-zone ⇒ 不进 L-04 的区统计；样式走主题变量（--gold）不硬编码主题色');
+
+      chk('BS-02', 'T-065 bs 缺失时的降级：无 bs 的角色 / 盖伏角色（f=false）/ 对手隐藏卡（c=null）都不画数值条，也不报错（原有显示一字不变）',
+        '只有带 bs 的正面角色出现 .stat-bar（n=1）；902 无 bs、903 自己盖伏、951 对手隐藏卡虽带 bs 字段 → 一律不画',
+        `bars=${bs.n}（期望 1）；txt=${JSON.stringify(bs.txt)}`,
+        bs.n === 1 && bs.hasZoneClass === false,
+        '「缺 bs 就不画」是最小且不撒谎的降级：没拿到服务端有效值时不拿卡面原值冒充"当前值"；'
+        + '同时挡住「盖伏卡 bs 字段泄漏」的显示面（服务端 hideCard 已 unset bs，前端再守一道）');
+
+      /* BS-03：右键不穿透守门（CARD_DOM_SEL 文案 + 行为 + 负向对照） */
+      const rc = w35.eval(`(function(){
+        const bar = document.querySelector('#table .zone[data-zone="field"] .stat-bar');
+        const box = document.querySelector('#modalBox');
+        box.innerHTML = '';
+        const zone = document.querySelector('#table .zone[data-zone="field"][data-seat="1"]');
+        if (!bar || !zone) return { ok: false };
+        bar.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 0, clientY: 0 }));
+        const onBar = Array.from(box.querySelectorAll('.mitem')).map(b => b.textContent);
+        const shownOnBar = document.querySelector('#modal').hidden === false;
+        // 负向对照：右键落在场地容器本身（不是任何卡的 DOM）→ 空格菜单确实弹得出来，
+        // 说明「命中 CARD_DOM_SEL 就 return」这条分流是有效的（否则这个断言是空的）
+        box.innerHTML = '';
+        const rr = slotRect('1', 'G');
+        zone.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: rr[0] + rr[2] / 2, clientY: rr[1] + rr[3] / 2 }));
+        const onZone = Array.from(box.querySelectorAll('.mitem')).map(b => b.textContent);
+        closeModal();
+        return { ok: true, onBar, shownOnBar, onZone };
+      })()`);
+      chk('BS-03', 'T-065 右键守门：`.stat-bar` 已加入 CARD_DOM_SEL；右键落在数值条上**不会**被当成空白格弹出「上角色/贴场地卡」菜单（对照：右键场地容器本身才弹空格菜单）',
+        'CARD_DOM_SEL 含 .stat-bar；在 .stat-bar 上派发 contextmenu → #modalBox 无 .mitem 且 #modal 仍隐藏；'
+        + '同样派发在场地容器上 → 弹出空格菜单（含「上角色」）',
+        `sel 含 stat-bar=${cardDomSel.indexOf('.stat-bar') >= 0}；条上右键 items=${JSON.stringify(rc.onBar)} shown=${rc.shownOnBar}；`
+        + `容器右键 items=${JSON.stringify((rc.onZone || []).slice(0, 3))}`,
+        cardDomSel.indexOf('.stat-bar') >= 0 && rc.ok === true
+        && rc.shownOnBar === false && (rc.onBar || []).length === 0
+        && (rc.onZone || []).some(t => /上角色/.test(t)),
+        'cardDOM 约定：**每加一种场上角标都必须进 CARD_DOM_SEL**，否则右键落上去会弹错菜单并把卡自己的菜单盖掉（项目踩过）；'
+        + '负向对照证明「不进选择器」时确实会被判成空白格');
+
+      /* BS-04 ~ BS-06：paintBattleBar 内嵌双方实时 AP/DP + 伤害预览 */
+      const pv = w35.eval(`(function(){
+        S.chain = null; S.selection = null;
+        S.zones['1'].field = [
+          { i: 601, c: 'CH-1071', f: true, r: 1, slot: 'G', layer: 'char', bs: { ap: 6, dp: 3, sp: 2 } }
+        ];
+        S.zones['2'].field = [
+          { i: 651, c: 'CH-0009', f: true, r: 0, slot: 'G', layer: 'char', bs: { ap: 2, dp: 5, sp: 2 } }
+        ];
+        S.battle = { a: 601, d: 651, seat: '1', ph: 'battle', pri: '1' };
+        renderTable();
+        const bar = document.querySelector('#battleBar');
+        const p = document.querySelector('#battlePreview');
+        const both = { txt: bar ? bar.textContent : '', mods: p ? Array.from(p.querySelectorAll('.bp-mod')).map(x => x.textContent) : [] };
+        S.battle = { a: 601, d: 0, seat: '1', ph: 'defend', pri: '2' };
+        renderTable();
+        const b2 = document.querySelector('#battleBar');
+        const none = { txt: b2 ? b2.textContent : '' };
+        // 无 bs：回退 cards.json 原值（CH-1071 = AP4 / DP3），且预览仍在
+        S.zones['1'].field = [{ i: 601, c: 'CH-1071', f: true, r: 1, slot: 'G', layer: 'char' }];
+        S.battle = { a: 601, d: 0, seat: '1', ph: 'battle', pri: '1' };
+        renderTable();
+        const b3 = document.querySelector('#battleBar');
+        const nobs = { txt: b3 ? b3.textContent : '' };
+        // 缺 dmg/ap 数据（EV 卡）：不默认 0；battle 为空后预览清除
+        ABILITY_CACHE['EV-0639'] = [];
+        S.zones['1'].field = [{ i: 601, c: 'EV-0639', f: true, r: 1, slot: 'G', layer: 'char' }];
+        renderTable();
+        const b4 = document.querySelector('#battleBar');
+        const nodmg = { txt: b4 ? b4.textContent : '' };
+        S.battle = null; renderTable();
+        return { both, none, nobs, nodmg,
+          cleared: { bar: !!document.querySelector('#battleBar'), pv: document.querySelectorAll('.battle-preview').length } };
+      })()`);
+      chk('BS-04', 'T-065 战斗条内嵌双方实时 AP/DP 与伤害预览：攻方读 bs（AP 6）、守方读 bs（DP 5）；伤害预览取攻击者**原始 dmg**（CH-1071 dmg=4，不是被修正后的 AP 6）；被修正的项变色',
+        'ph="battle"、a=601(bs.ap=6)/d=651(bs.dp=5) → #battlePreview 文案含「攻方 P1」「AP 6」「守方 P2」「DP 5」「伤害预览：4」，且 .bp-mod 命中 AP 6 与 DP 5',
+        `preview=${JSON.stringify(pv.both.txt)}；bp-mod=${JSON.stringify(pv.both.mods)}`,
+        /攻方 P1/.test(pv.both.txt) && / AP 6/.test(pv.both.txt) && /守方 P2/.test(pv.both.txt) && / DP 5/.test(pv.both.txt)
+        && /伤害预览：4/.test(pv.both.txt)
+        && pv.both.mods.some(t => /AP 6/.test(t)) && pv.both.mods.some(t => /DP 5/.test(t)),
+        '伤害不吃修正（服务端「伤害用元のＡＰ」），而 AP/DP 判断吃当前值 —— 两者分开显示正是把这条口径摆到玩家眼前，'
+        + '不再出现「面板写 AP 6 却只打 4 张」这种看着像 bug 的正常结算');
+
+      chk('BS-05', 'T-065 战斗条预览：守方未指定（battle.d=0）时写明「不指定防御者（伤害直击牌库）」，伤害预览照常显示',
+        'ph="defend"、d=0 → 预览含「不指定防御者」与「伤害直击牌库」，且仍显示「伤害预览：4」',
+        `preview=${JSON.stringify(pv.none.txt)}`,
+        /不指定防御者/.test(pv.none.txt) && /伤害直击牌库/.test(pv.none.txt) && /伤害预览：4/.test(pv.none.txt),
+        '与「不指定」按钮、SVG 箭头指向牌库同一套口径：不指定 ≠ 没有战斗，只是伤害走牌库');
+
+      chk('BS-06', 'T-065 预览的降级与清理：无 bs 时回退 cards.json 的 ap/dp（不崩）；攻击者缺 dmg/ap 数据时不写 0 而提示按卡面手动处理；battle 为空时整块预览消失',
+        '去掉 bs → 预览显示「 AP 4」「 DP 3」且伤害预览仍为 4；把攻击者换成无 ap/dmg 的 EV-0639 → 「伤害预览：—」且不含「伤害预览：0」；S.battle=null 后 #battleBar 与 .battle-preview 都不存在',
+        `无bs=${JSON.stringify(pv.nobs.txt.slice(0, 90))}；缺数据=${JSON.stringify(pv.nodmg.txt.slice(0, 110))}；清理后=${JSON.stringify(pv.cleared)}`,
+        / AP 4/.test(pv.nobs.txt) && / DP 3/.test(pv.nobs.txt) && /伤害预览：4/.test(pv.nobs.txt)
+        && /伤害预览：—/.test(pv.nodmg.txt) && !/伤害预览：0/.test(pv.nodmg.txt)
+        && pv.cleared.bar === false && pv.cleared.pv === 0,
+        '缺数据不许默认成 0（0 是一个真伤害值，会静默误导玩家）；预览只在有战斗时存在 —— renderTable 每帧重建 DOM，'
+        + '战斗结束自动消失，不需要额外的清理钩子');
+    }
+    // 复原：别把注入的假状态带回轮询（本窗口随后即关，但留一份干净收尾）
+    w35.eval(`POSLIMIT = {}; S.battle = null; S.chain = null;
+      S.zones['1'].field = []; S.zones['2'].field = []; S.zones['1'].hand = [];
+      renderTable();`);
+    await sleep(60);
+
     c35.dom.window.close();
   }
 

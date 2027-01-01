@@ -364,14 +364,15 @@ if (c0292 && c0292.ast) {
   ok('api.php 不得存在 case continuous 一次性 op', !/case\s+'continuous'\s*:/.test(srcApi),
     (srcApi.match(/case\s+'continuous'\s*:/g) || []));
   const contCalls = srcApi.match(/recomputeContinuous\s*\(\s*\$r\s*\)/g) || [];
-  // 读侧两处：battleStat 默认取数 + battleResolve 批量预计算一次后传 $contCache。
+  // 读侧三处：battleStat 默认取数 + battleResolve 批量预计算一次后传 $contCache
+  //          + sanitize 为公开场上正面角色派生只读 bs（T-065 Q1=A，同样读侧、不回写 $r）。
   // 其余任何位置（尤其 applyOps 的 case 分支）再调用就是写侧污染或重复扫场。
   const bsAt = srcApi.indexOf('function battleStat(');
   const bsEnd = bsAt < 0 ? -1 : srcApi.indexOf('\nfunction ', bsAt + 10);
   const battleStatBody = bsAt < 0 ? '' : srcApi.slice(bsAt, bsEnd < 0 ? undefined : bsEnd);
-  ok('recomputeContinuous 必须是独立派生函数，且只在读侧取数（battleStat 默认 + battleResolve 预计算一次）',
+  ok('recomputeContinuous 必须是独立派生函数，且只在读侧取数（battleStat 默认 + battleResolve 预计算 + sanitize 派生 bs）',
     /function\s+recomputeContinuous\s*\(/.test(srcApi)
-      && contCalls.length === 2
+      && contCalls.length === 3
       && /recomputeContinuous\s*\(\s*\$r\s*\)/.test(battleStatBody)
       && !/case\s+'[^']+'[\s\S]{0,300}recomputeContinuous\s*\(/.test(srcApi),
     srcApi.match(/recomputeContinuous\s*\([^)]*\)/g) || []);

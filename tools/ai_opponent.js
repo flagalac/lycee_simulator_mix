@@ -73,6 +73,21 @@ const exOf = (cid) => {
   return e > 0 ? e : 0;
 };
 
+/* エリア「１枚まで」限制（服务端 P1 的 AI 侧同一判据）：
+ * 卡面 eff 自带「このエリアは自分の場に１枚まで配置できる」的场地卡，自己场上只能有 1 枚。
+ * 判据只认这句**原文精确包含**（不猜别的写法）—— 实测卡池 23 张 AR 命中。
+ * ⚠️ AR-0160「天下一品武道会」/ AR-0085「介護」写的是「このエリアは場に１枚まで配置できる」
+ *    （限双方合计 1 枚，不是「自分の場」），**不在**本条判据内，留给服务端/人工，AI 不擅自扩大。 */
+const AREA_LIMIT_ONE_TEXT = 'このエリアは自分の場に１枚まで配置できる';
+function areaLimitOne(cid) {
+  const c = CARDS[cid];
+  if (!c) return false;
+  const eff = typeof c.eff === 'string' ? c.eff : '';
+  return eff.indexOf(AREA_LIMIT_ONE_TEXT) >= 0;
+}
+/** 场上的场地卡（layer 缺失时按卡号前缀兜底）。 */
+const areaLay = (c) => (c && (c.layer ? c.layer === 'area' : layerOf(c.c || '') === 'area'));
+
 const HOST = (process.env.LYCEE_HOST || 'http://127.0.0.1:8642').replace(/\/+$/, '');
 const MAX_ACTIONS = Math.max(10, parseInt(process.env.LYCEE_TOKEN_MAX || '400', 10) || 400);
 const POLL_MS = 700;
@@ -347,11 +362,20 @@ function planDeclare(hand, field, chain, ctx, isAuto) {
   }
 
   // ③ 场地卡：格子允许即可（场地也必须显式带 slot —— 不带就由服务端兜底，会绕过格位占用判断）
+  //    ＋「１枚まで」场地限制（服务端 P1 的 AI 侧）：自己场上已有同卡号（或同名）的 1 枚限制场地 → 跳过，
+  //    免得发出去被服务端「このエリアは自分の場に１枚まで配置できる」拦掉白吃一次被拒。
   const areas = visible.filter((c) => layerOf(c.c) === 'area');
   if (areas.length) {
     const slot = freeAreaSlot(field);
     if (slot) {
+      const areaOnField = field.filter((f) => areaLay(f));   // planDeclare 只拿到 field（AI 从不把卡放进横置区）
+      const dupAreaLimit = (c) => {
+        if (!areaLimitOne(c.c)) return false;
+        const nm = CARDS[c.c] && CARDS[c.c].n;
+        return areaOnField.some((f) => f.c === c.c || (nm && CARDS[f.c] && CARDS[f.c].n === nm));
+      };
       for (const c of areas) {
+        if (dupAreaLimit(c)) { console.log(`[${tag}] ${c.c} 跳过：自己场上已有「１枚まで」同名/同号场地`); continue; }
         const pc = costPlan(c);
         if (!pc.ok) continue;
         say(c, ` slot=${slot}`);
@@ -489,6 +513,11 @@ function decideChain(state, seat, ctx) {
 
   const ch = state.chain;
   const chOpen = !!(ch && Array.isArray(ch.items));
+  /* T-063：战斗进行中不开**新**链 —— 服务端 chainPrecheck 在 battle 非空时只放行
+     事件卡(EV)/角色能力宣言，角色登场/道具/场地一律拒（规则 1850）。
+     本 AI 的 planDeclare 优先挑角色/道具/场地，战斗里发出去只会白吃被拒。
+     已开的链照旧走完（下面 ①~⑦），战斗动作交 decideBattle()。 */
+  const inBattle = !!(state.battle && typeof state.battle === 'object');
 
   // 空链 = null：不挡旧路径，但 AI 自己可以「开链」（服务端 chainPrecheck 允许 chain===null 时 declare）
   if (!chOpen) {
@@ -497,6 +526,7 @@ function decideChain(state, seat, ctx) {
     ctx.itemDeclared = false;                  // 新链可以再挂一张道具
     ctx.resolveN = 0;                          // 结算被拒的连击数也跟着链走
     ctx.passFallback = false;                  // 「结算被拒 → 退一步 pass」每条链只来一次
+    if (inBattle) return undefined;            // 战斗中不主动开链 → 交 decideBattle
     return openChain(state, seat, ctx);
   }
 
@@ -523,9 +553,12 @@ function decideChain(state, seat, ctx) {
       ctx.payTry.set(key, tries + 1);
       return [{ op: 'payCost', ids: pc.pays.map((c) => c.i) }];
     }
-    if (!pc.ok && tries < 2) {
-      // 属性配不上（手牌里没有对应符号）：后端不校验颜色，按张数兜底付掉，
-      // 免得 resolve 因为「还有没付清」被拒、整条链卡在结算窗口。
+    /* 2027-01-01（D 域 · manual 死锁触发源 ②）：颜色配不上时的「按张数兜底强制付」只保留在 auto 路径
+       （auto 的 costIds 原子支付路径一个字没改）。**manual 模式绝不强制付**：
+       强制付必然被服务端 costMatchError 拒（「支付的属性不足」），而被拒的 payCost rev 不变、
+       payTry 只在发成功时才 +1 → 旧写法会对同一条目反复重发同一批卡、刷一屏被拒警告，
+       条目永远 paid=false → 链永久卡在 window='resolve'。保守取舍：manual 颜色配不上直接退让。 */
+    if (!pc.ok && isAuto && tries < 2) {
       const force = planCostForce(hand, chips);
       if (force.length) {
         ctx.payTry.set(key, tries + 1);
@@ -533,7 +566,10 @@ function decideChain(state, seat, ctx) {
         return [{ op: 'payCost', ids: force }];
       }
     }
-    if (!pc.ok) console.log(`[chain] 付费失败：${pc.detail}（退让，交给对应/结算流程）`);
+    if (!pc.ok && tries < 2) {
+      ctx.payTry.set(key, 2);                  // 该条目本回合不再尝试（也免得每拍刷同一行日志）
+      console.log(`[chain] 付费失败：${pc.detail}（${isAuto ? '退让' : 'manual 不强制付，退让'}，交给对应/结算流程）`);
+    }
     // 走到这里说明「没费用可付 / 付不动」→ 继续看窗口，别把链卡在付费上
   }
 
@@ -565,6 +601,7 @@ function decideChain(state, seat, ctx) {
 
   // ④ declare 窗口（契约里 window==='declare' 只在空链出现；这里留一份以防服务端前置空链态）
   if (win === 'declare') {
+    if (inBattle) return null;                 // 战斗中不新开宣言（规则 1850），等 decideBattle
     if (ctx.declareN >= 12) return undefined;  // 硬上限，剩下交给旧逻辑推进阶段
     const pick = planDeclare(hand, field, ch, ctx, isAuto);
     if (!pick) return undefined;                // 没牌 / 付不起 → 旧逻辑推进阶段
@@ -574,7 +611,8 @@ function decideChain(state, seat, ctx) {
   }
 
   // ⑤ 对应窗口、有优先权时：仅在 manual 模式挂道具；auto 模式响应窗口只允许事件/能力对应，道具留在主阶段开链
-  if (!isAuto && win === 'response' && !ctx.itemDeclared) {
+  //    ⚠️ 战斗中道具不是可宣告的卡（服务端：「战斗中只能宣言事件卡或角色能力」）→ inBattle 时跳过
+  if (!isAuto && !inBattle && win === 'response' && !ctx.itemDeclared) {
     const hostId = freeEquipHost(field);
     if (hostId > 0) {
       const pick = planItemDeclare(hand, hostId, ctx, isAuto);
@@ -591,7 +629,13 @@ function decideChain(state, seat, ctx) {
     if (foeLast && tries < 1) {                 // 上限 1 次：被拒也不再纠缠，直接落到下面的 pass
       const evs = hand.filter((c) => typeof c.c === 'string' && c.c && layerOf(c.c) === 'other');
       if (evs.length) {
-        const pick = evs.find((c) => planCost(hand, c).ok) || (isAuto ? null : evs[0]);
+        /* 2027-01-01（D 域 · manual 死锁触发源 ①）：旧写法是
+             evs.find((c) => planCost(hand, c).ok) || (isAuto ? null : evs[0])
+           manual 模式明知付不起仍拿 evs[0] 去 respond → 服务端收下这条宣言（manual 不预检颜色）
+           → 费用永远付不上 → resolve 被「还有宣言没付清」拒 → 链永久卡在 window='resolve'。
+           现在**两种模式同一口径**：只 respond 付得起的 EV（planCost 只算当前手牌，以它为准）；
+           一张都付不起就不 respond，直接退到下面的 pass。 */
+        const pick = evs.find((c) => planCost(hand, c).ok) || null;
         if (pick) {
           const pc = planCost(hand, pick);
           const body = { op: 'respond', ids: [pick.i] };
@@ -650,6 +694,151 @@ function decidePending(state, seat) {
   return null;
 }
 
+/* ────────────────────── T-063：战斗最小不卡死闭环（只读服务端 battle 结构） ────────────────────── *
+ * 服务端契约（server/api.php battleOf / case attack·defend·battlePass·battleResolve·battleDamage）：
+ *   battle = { a: 攻击者实例id, d: 防御者实例id|0, seat: 攻方座位,
+ *              ph: 'defend'|'battle'|'result'|'damage', pri: 该谁表态(宣言优先权),
+ *              passes?: {1,2}, pendingDmg?: int }
+ *   attack        → ph='defend', pri = 守方（chainSeat(seat)）
+ *   defend(ids=[i]) → ph='battle'；defend(ids=[]) = 不指定（直接打牌库）
+ *   battlePass    → 双方都 pass ⇒ ph='result'，pri = 最后 pass 的一方（否则 pri 交给对方）
+ *   battleResolve → 守方有盾且有未表态伤害 ⇒ ph='damage' + pendingDmg（守方用 battleDamage 逐点表态）
+ *   battlePass 在 chain 非空时**必被拒**（S4 闸门）→ 战斗里嵌套的链必须先走完。
+ * 本函数只做「轮到自己时把该按的按钮按掉」，不做任何战术判断（不猜）。
+ */
+const SAME_COL = { G: 'J', H: 'K', I: 'L', J: 'G', K: 'H', L: 'I' };
+
+/** 这张场上卡是否带 noBattle 禁止标记（只读客户端可见字段；与服务端 hasForbid 同形状：fb[].f）。
+ *  取不到的派生源（同列/全体光环类）不猜 —— 宁可被服务端拒一次，也不在这里自创规则。 */
+function hasNoBattleTag(card, field) {
+  if (!card) return false;
+  if (Array.isArray(card.fb)) {
+    for (const fb of card.fb) {
+      if (fb && typeof fb === 'object' && String(fb.f || '') === 'noBattle') return true;
+      if (typeof fb === 'string' && fb === 'noBattle') return true;
+    }
+  }
+  // 与服务端白名单同源的小集合：道具 IT-0231「植物状態」/ 同格エリア AR-0011「安眠」·AR-0061「氷結」
+  for (const it of itemsOf(field, Number(card.i) || 0)) if (it && it.c === 'IT-0231') return true;
+  for (const a of (field || [])) {
+    if (!a || !areaLay(a)) continue;
+    if (String(a.slot || '') !== String(card.slot || '')) continue;
+    if (a.c === 'AR-0011' || a.c === 'AR-0061') return true;
+  }
+  return false;
+}
+
+/** 卡面原始值（DP / AP）。缺数据 → NaN（调用方按「不知道」处理，不默认成 0）。 */
+function baseStatOf(cid, key) {
+  const c = CARDS[cid];
+  if (!c || c[key] === null || c[key] === undefined) return NaN;
+  const n = Number(c[key]);
+  return Number.isFinite(n) ? n : NaN;
+}
+
+/**
+ * 战斗状态机一拍。返回：
+ *   ops数组 → 发这些 op   ·  null → 战斗中但这一拍不该我动（等对方 / 等链走完）
+ *   undefined → 当前没有战斗（交 decideLegacy）
+ */
+function decideBattle(state, seat, ctx) {
+  const b = state && state.battle;
+  if (!b || typeof b !== 'object') return undefined;          // battle==null → 交后续
+  const tag = (ctx && ctx.tag) || 'AI';
+  const ph = String(b.ph || '');
+  const atkSeat = String(b.seat || '');
+  const defSeat = atkSeat === '1' ? '2' : '1';
+  const pri = String(b.pri || '');
+  const zones = state.zones || {};
+  const mine = zones[seat] || {};
+  const field = mine.field || [];
+
+  // 战斗中嵌套的 chain 必须先走完：服务端 battlePass 在 chain 非空时直接拒（S4 闸门）。
+  // 正常情况下链已经由 decideChain 处理掉了，这里只作兜底（等，不抢发）。
+  if (state.chain && Array.isArray(state.chain.items) && state.chain.items.length) return null;
+
+  if (ph === 'defend') {
+    // 只有守方（非攻方座位）且表态权（pri）在我时才动
+    if (pri !== String(seat) || String(seat) === atkSeat) return null;
+    const atkCard = ((zones[atkSeat] || {}).field || []).find((c) => Number(c.i) === Number(b.a)) || null;
+    const col = atkCard ? (SAME_COL[String(atkCard.slot || '')] || '') : '';
+    if (!col) return null;                                    // 攻击者不在场/格位异常：不猜，等
+    const allow = DF.includes(col) ? col : '';                // 同列映射到 DF 格（battleSameCol ↔ battleIsAF）
+    if (!allow) return null;
+    const legal = field.filter((c) => c
+      && layerOf(c.c || '') === 'char'
+      && String(c.slot || '') === allow                    // 同列 + 在自己 DF（battleDefendCheck）
+      && Number(c.r || 0) !== 1                            // 未行动
+      && !c.dn                                              // 没有ダウン标记
+      && !hasNoBattleTag(c, field));
+    const dpOf = (c) => baseStatOf(c.c, 'dp');
+    const apAtk = baseStatOf(String(atkCard.c || ''), 'ap');
+    const ranked = legal.slice().sort((x, y) => (dpOf(y) - dpOf(x)) || 0);   // DP 最高在前
+    const safe = Number.isFinite(apAtk) ? ranked.filter((c) => dpOf(c) >= apAtk) : [];
+    const pick = safe[0] || ranked[0] || null;
+    if (!pick) {
+      console.log(`[${tag}] defend 不指定（同列 ${allow} 无合法防御者）`);
+      return [{ op: 'defend', ids: [] }];
+    }
+    const lose = Number.isFinite(apAtk) && dpOf(pick) < apAtk;
+    console.log(`[${tag}] defend 指定 ${pick.c}#${pick.i}@${pick.slot}` +
+      `（DP${Number.isFinite(dpOf(pick)) ? dpOf(pick) : '?'} vs 攻方 AP${Number.isFinite(apAtk) ? apAtk : '?'}）` +
+      (lose ? ' · 挡不住（指定防御者后本次不掉牌库，故仍指定）' : ' · 不亏'));
+    return [{ op: 'defend', ids: [Number(pick.i)] }];
+  }
+
+  if (ph === 'battle') {
+    if (pri !== String(seat)) return null;
+    return [{ op: 'battlePass' }];                            // 结束自己在「バトル中宣言タイミング」的表态
+  }
+
+  if (ph === 'result') {
+    if (pri !== String(seat)) return null;
+    return [{ op: 'battleResolve' }];                         // 结算（服务端只验 ph==='result'）
+  }
+
+  if (ph === 'damage') {
+    if (String(seat) !== defSeat) return null;                // 承伤方 = 攻方的对面座位（battleDamageCheck）
+    const shields = Array.isArray(mine.shield) ? mine.shield.length : 0;
+    // 服务端 damageDiscard：有盾且 via!=='shield' 会返回 ask（不推进）→ 有盾必须先用盾
+    const via = shields > 0 ? 'shield' : 'deck';
+    return [{ op: 'battleDamage', via, times: 1 }];
+  }
+
+  return null;                                                // 未知相位：不猜，等
+}
+
+/** 主动攻击（只 auto 模式）：己方主阶段 + TP 是我 + 链空 + 战斗空 → 挑一个可攻击的己方 AF 角色。
+ *  条件逐条对齐服务端 battleAttackCheck()：layer=char、slot ∈ AF(G/H/I)、r!==1、无 noBattle、
+ *  未受登場回合限制（jt / et）；拿不准的字段（如アグレッシブ 解除登场限制）一律保守跳过。
+ *  每回合每座位**最多主动攻击 1 次**（ctx.atk 台账按 turn.no 分代）。 */
+function planAttack(state, seat, ctx) {
+  const turn = state.turn || {};
+  const turnNo = String(turn.no || 0);
+  if (!ctx.atk) ctx.atk = { turnNo: null, done: false, ban: new Set() };
+  if (ctx.atk.turnNo !== turnNo) { ctx.atk.turnNo = turnNo; ctx.atk.done = false; ctx.atk.ban = new Set(); }
+  if (ctx.atk.done) return null;
+  if (state.battle) return null;
+  if (state.chain && Array.isArray(state.chain.items) && state.chain.items.length) return null;
+  if (String(turn.tp || '') !== String(seat)) return null;
+  if (String(turn.phase || '') !== 'main') return null;
+  const field = (((state.zones || {})[seat]) || {}).field || [];
+  const cands = field.filter((c) => c
+    && layerOf(c.c || '') === 'char'
+    && AF.includes(String(c.slot || ''))                 // 只有前卫（AF）能攻击
+    && Number(c.r || 0) !== 1                            // 未行动
+    && !c.dn
+    && !c.jt && !c.et                                    // 登場回合限制（不猜アグレッシブ 的解除）
+    && !ctx.atk.ban.has(String(c.i))
+    && !hasNoBattleTag(c, field));
+  if (!cands.length) return null;
+  const pick = cands.slice().sort((x, y) => (baseStatOf(y.c, 'ap') - baseStatOf(x.c, 'ap')) || 0)[0];
+  ctx.atk.done = true;                                   // 每回合最多主动攻击 1 次（无论是否被服务端接受）
+  console.log(`[${ctx.tag || 'AI'}] 主动攻击 ${pick.c}#${pick.i}@${pick.slot}` +
+    `（AP${Number.isFinite(baseStatOf(pick.c, 'ap')) ? baseStatOf(pick.c, 'ap') : '?'}）`);
+  return [{ op: 'attack', ids: [Number(pick.i)] }];
+}
+
 /**
  * 根据局面给出「这一拍要发的 ops」。返回 null 表示「没我的事，等」。
  * 只做桌面动作，不判胜负。
@@ -676,12 +865,17 @@ function decide(state, seat, ctx) {
   const chainOps = decideChain(state, seat, ctx);
   if (chainOps !== undefined) return chainOps;
 
+  // ②b T-063 战斗（排在 chain 之后：战斗中嵌套的链必须先走完，服务端 battlePass 在 chain 非空时会拒）
+  const battleOps = decideBattle(state, seat, ctx);
+  if (battleOps !== undefined) return battleOps;
+
   // ③ 空链 → 阶段推进 / 结束手牌调整 / 旧手动路径
-  return decideLegacy(state, seat, ctx.tag);
+  return decideLegacy(state, seat, ctx);
 }
 
 /** 旧的「挑卡 → move 到 field」路径，以及 auto 模式下空链时的阶段推进与结束手牌调整。 */
-function decideLegacy(state, seat, tag) {
+function decideLegacy(state, seat, ctx) {
+  const tag = (ctx && ctx.tag) || 'AI';
   const turn = state.turn || {};
   const isAuto = state.mode === 'auto';
   const phase = String(turn.phase || 'start');
@@ -711,6 +905,13 @@ function decideLegacy(state, seat, tag) {
       if (ops.length) return ops;
     }
     if (isAuto && String(turn.mainPri || turn.tp) !== String(seat)) return null;
+    // T-063：出完牌（openChain 挑不出可宣言的卡）后，auto 模式主动发起一次攻击（每回合最多 1 次）
+    if (isAuto) {
+      const atkOps = planAttack(state, seat, ctx);
+      if (atkOps) return atkOps;
+      const why = ctx.atk && ctx.atk.done ? '（本回合已攻击过）' : '（无可攻击的己方 AF 角色）';
+      if (process.env.LYCEE_DEBUG_CHAIN) console.log(`[dbg ${tag}] 不攻击 ${why}`);
+    }
     return [{ op: 'phaseNext' }];                        // 出完了 / 都付不起 → end（或交 mainPri 给 NTP）
   }
 
@@ -788,7 +989,8 @@ function pickMove(hand, field, tag) {
   }
 
   // ③ 场地卡：空格或已有角色的格都可以（场地不归角色，平行一格）
-  const areas = visible.filter((c) => layerOf(c.c) === 'area');
+  const areas = visible.filter((c) => layerOf(c.c) === 'area')
+    .filter((c) => !(areaLimitOne(c.c) && (field || []).some((f) => areaLay(f) && f.c === c.c)));
   if (areas.length) {
     const slot = freeAreaSlot(field);
     if (slot) {
@@ -981,13 +1183,26 @@ function auditPosLimit(state, seat) {
   return bad;
 }
 
-/** 验收用：检查某座位场上是否同时存在同名 / コンバージョン同名的角色。 */
+/** 验收用：检查某座位场上是否同时存在同名 / コンバージョン同名的角色。
+ *  2027-01-01（服务端 P1 的 AI 侧）：同时审计场地卡的「１枚まで」限制 —— 卡面 eff 精确包含
+ *  「このエリアは自分の場に１枚まで配置できる」（卡池 23 张 AR）的场地，自己场上已有同卡号第 2 张即违规。 */
 function auditSameName(state, seat) {
-  const field = (((state || {}).zones || {})[seat] || {}).field || [];
+  const mine = (((state || {}).zones || {})[seat]) || {};
+  const field = mine.field || [];
+  // 与服务端 sameNameDeny / areaLimitDupDeny 同口径：field 与横置区(TAPPED='tapped')都算「场上」
+  const all = field.concat(Array.isArray(mine.tapped) ? mine.tapped : []);
   const seen = new Map();
+  const areaSeen = new Map();
   const bad = [];
-  for (const c of field) {
-    if (c.layer !== 'char' || !c.c) continue;
+  for (const c of all) {
+    if (!c || !c.c) continue;
+    if (areaLay(c)) {
+      if (!areaLimitOne(c.c)) continue;
+      if (areaSeen.has(c.c)) bad.push(`${c.c} 场地重复（「１枚まで」限制：已有 ${areaSeen.get(c.c)}）`);
+      else areaSeen.set(c.c, c.c);
+      continue;
+    }
+    if (c.layer !== 'char') continue;
     const k = VALIDATE.nameKey(c.c);
     if (!k) continue;
     if (seen.has(k)) bad.push(`${c.c} 与 ${seen.get(k)} 同名`);
@@ -1017,11 +1232,13 @@ async function runSeat(tag, room, token, seat, maxTurns, deck) {
   let rejected = 0;          // 被服务端 warn 拒掉的 op 条数（验收要 ≤ 3）
   let netFails = 0;          // 连续读局面失败次数（>12 优雅停机）
   let chainHits = { declare: 0, payCost: 0, pass: 0, respond: 0, resolve: 0 };
+  let battleHits = { attack: 0, defend: 0, battlePass: 0, battleResolve: 0, battleDamage: 0 };  // T-063 战斗动作计数
   let batchN = 0;              // 「一条 declare 带多张」成功了几次（验收要看这个 > 0）
   const costSeqs = new Set();  // 自己宣言里 needsCost=true 的 seq（付费次数不得多于它）
 
   /* 每座位的可变上下文：chain 台账 + pass/respond 重试台账 + 降级标记。
-   * chainOk: undefined=还没判过 / true=后端有 chain / false=已降级走旧路径 */
+   * chainOk: undefined=还没判过 / true=后端有 chain / false=已降级走旧路径
+   * atk: 主动攻击台账（按 turn.no 分代；done=本回合已尝试过 / ban=被服务端拒过的角色实例 id） */
   const ctx = {
     tag,
     seat,
@@ -1032,6 +1249,7 @@ async function runSeat(tag, room, token, seat, maxTurns, deck) {
     payTry: new Map(),
     passTry: new Map(),
     respondTry: new Map(),
+    atk: { turnNo: null, done: false, ban: new Set() },
   };
 
   const log = (...a) => console.log(`[${tag}]`, ...a);
@@ -1062,7 +1280,7 @@ async function runSeat(tag, room, token, seat, maxTurns, deck) {
         log(`读局面失败（第 ${netFails} 次）：${e.message}`);
         if (netFails > 12) {
           log('服务端持续无响应，本座位停机（不崩）');
-          return { ok: false, actions, rejected, chainHits, batchN, costN: costSeqs.size, netFail: true };
+          return { ok: false, actions, rejected, chainHits, battleHits, batchN, costN: costSeqs.size, netFail: true };
         }
         await sleep(POLL_MS);
         continue;
@@ -1076,7 +1294,8 @@ async function runSeat(tag, room, token, seat, maxTurns, deck) {
     if (turnNo > maxTurns) {
       log(`已达回合上限 ${maxTurns}，停机`);
       log(`chain 统计 declare=${chainHits.declare} payCost=${chainHits.payCost} pass=${chainHits.pass} respond=${chainHits.respond} resolve=${chainHits.resolve} · 被拒 op ${rejected} · 多张 declare ${batchN} 次 · needsCost 条目 ${costSeqs.size}`);
-      return { ok: true, actions, turnNo, rejected, chainHits, batchN, costN: costSeqs.size };
+      log(`battle 统计 attack=${battleHits.attack} defend=${battleHits.defend} battlePass=${battleHits.battlePass} battleResolve=${battleHits.battleResolve} battleDamage=${battleHits.battleDamage}`);
+      return { ok: true, actions, turnNo, rejected, chainHits, battleHits, batchN, costN: costSeqs.size };
     }
 
     const ops = decide(state, seat, ctx);
@@ -1085,6 +1304,7 @@ async function runSeat(tag, room, token, seat, maxTurns, deck) {
     if (isChainOps(ops)) {
       for (const o of ops) if (chainHits[o.op] !== undefined) chainHits[o.op]++;
     }
+    for (const o of ops) if (battleHits[o.op] !== undefined) battleHits[o.op]++;
 
     let resp;
     try {
@@ -1110,9 +1330,15 @@ async function runSeat(tag, room, token, seat, maxTurns, deck) {
     // ① resolve 被拒：唯一可能是「还有宣言没付清」（docs/31 §2.4）。付费已在 decideChain ①
     //    试过两轮，这里只累计次数，交给 decideChain 的 resolveN 兜底退让（先 pass 一次，再等）。
     // ② declare 被拒：本回合不再碰这张卡（站位/同名/费用竞态都可能在服务端才发现）。
+    // ③ T-063 attack 被拒：把该角色记入本回合 ban（下回合才重新考虑），避免同一角色反复被拒。
     if (warned && !changed) {
       for (const o of ops) {
         if (o.op === 'resolve') { ctx.resolveN = (ctx.resolveN || 0) + 1; continue; }
+        if (o.op === 'attack') {
+          for (const id of (Array.isArray(o.ids) ? o.ids : [])) ctx.atk.ban.add(String(id));
+          log('[battle] attack 被拒 → 本回合不再用这个角色攻击');
+          continue;
+        }
         if (o.op !== 'declare' || !Array.isArray(o.ids) || !o.ids.length) continue;
         for (const id of o.ids) {
           ctx.declared.delete(String(id));
@@ -1152,7 +1378,8 @@ async function runSeat(tag, room, token, seat, maxTurns, deck) {
 
   log(`达到动作上限 ${MAX_ACTIONS}，停机`);
   log(`chain 统计 declare=${chainHits.declare} payCost=${chainHits.payCost} pass=${chainHits.pass} respond=${chainHits.respond} resolve=${chainHits.resolve} · 被拒 op ${rejected} · 多张 declare ${batchN} 次 · needsCost 条目 ${costSeqs.size}`);
-  return { ok: false, actions, rejected, chainHits, batchN, costN: costSeqs.size };
+  log(`battle 统计 attack=${battleHits.attack} defend=${battleHits.defend} battlePass=${battleHits.battlePass} battleResolve=${battleHits.battleResolve} battleDamage=${battleHits.battleDamage}`);
+  return { ok: false, actions, rejected, chainHits, battleHits, batchN, costN: costSeqs.size };
 }
 
 /** 生成一副够用的测试卡组（卡号必须过 validCardId 白名单）。 */
@@ -1362,6 +1589,20 @@ async function selftest(maxTurns, deckArg, deckName, mode) {
   }
 
   const pass = no > 1 && p2Field > 0 && !bad1.length && !bad2.length && !same1.length && !same2.length;
+
+  // T-063 战斗统计：attack / defend / battlePass / battleResolve / battleDamage 各几次（0 次也要说明原因）
+  const bh = (k) => (((a.battleHits || {})[k] || 0) + ((b.battleHits || {})[k] || 0));
+  const hasBattle = fin.battle !== undefined && fin.battle !== null;
+  console.log(`battle 统计 attack=${bh('attack')} defend=${bh('defend')} battlePass=${bh('battlePass')} battleResolve=${bh('battleResolve')} battleDamage=${bh('battleDamage')}` +
+              ` · 终局 battle=${hasBattle ? JSON.stringify(fin.battle) : 'null'} · 终局链=${residue === null ? 'null' : JSON.stringify(residue)}`);
+  if (bh('attack') === 0) {
+    console.log('battle 判据 ⚠ 本局未发起任何攻击：auto 模式才会主动 attack；若为 auto 则本局双方始终没有「AF 未行动角色」（见日志 主动攻击/不攻击 提示）');
+  } else if (bh('battleResolve') > 0 && !hasBattle && residue === null) {
+    console.log(`battle 判据 ✅ 战斗闭环跑通（attack ${bh('attack')} → defend ${bh('defend')} → battlePass ${bh('battlePass')} → resolve ${bh('battleResolve')} · damage ${bh('battleDamage')}），终局无残留`);
+  } else {
+    console.log('battle 判据 ⚠ 战斗动作出现过但终局有残留（battle/chain 未清空），需人工看日志');
+  }
+
   console.log(pass ? '✅ 对局跑通（回合推进 + 双方出牌 + 站位/同名合法）' : '❌ 对局未跑通');
   try {
     const fs = require('fs');
