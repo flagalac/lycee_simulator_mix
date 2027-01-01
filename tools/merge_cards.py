@@ -7,6 +7,12 @@ import json, re, collections
 
 U = json.load(open('data/carddb.json', encoding='utf-8'))
 S = json.load(open('data/spider_cards.json', encoding='utf-8'))['cards']
+# ── 星费用补丁（data/cost_star_patch.json：cardId → 星数 N）──────────────────
+# 为什么需要：spider 的 parse_cost() 只译雪月花宙日（cr_icon_01..05），「無（星）」徽章
+# （cr_icon_06）被当占位跳过 → 1325 张 cost=[]，其中 915 张卡面实际有 N 颗星
+# （=[無] N 点，支付侧任意属性可满足；规则 0330/0710）。星数由卡面图自动识别
+# （黄色五角星连通域，样本人工目视复核）生成；真 0 费 403 张不入表。
+COST_STAR = json.load(open('data/cost_star_patch.json', encoding='utf-8'))
 
 ATTR = ['Star','Snow','Moon','Flower','Sky','Sun']
 CT   = {0:'CH',1:'EV',2:'AR',3:'IT'}
@@ -56,7 +62,8 @@ for uid, uv in U.items():
             't': CT[uv['cardType']],
             'a': attrs,
             'jp': [JPCN[a] for a in attrs],
-            'cost': [a for a in s['cost'] if a in ATTR],
+            'cost': ([a for a in s['cost'] if a in ATTR]
+                     or ['Star'] * COST_STAR.get(uid, 0)),
             'ex': s['ex'],
             'ap': val('ap'), 'dp': val('dp'), 'sp': val('sp'),
             # DMG（ダメージ）：规则 1874「攻撃キャラのＤＭＧの値がデッキへのダメージ」。

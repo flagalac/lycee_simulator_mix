@@ -5956,6 +5956,17 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $op['ids'] = $wkOk;
             }
         }
+        // auto 模式的抽牌守门：回合开始抽牌由服务端自动执行（op 批次尾部钩子 / turnPass）。
+        // 本回合自动抽牌尚未完成（drawn 为空）时手动 draw 会与自动抽牌重复（且 draw 本身不置 drawn），
+        // 在压快照之前分流拒绝；主阶段（drawn=true）仍保留 draw 作为「降级效果手动兑现」的通道。
+        // 判定条件与 op 批次尾部「开局启动」钩子同一口径：猜拳已结算（first 非 0）才算已开局；
+        // 未猜拳 / 测试造态阶段的 draw 不受此守门影响（ui_flow 的房间都不猜拳，靠 draw 铺垫手牌）。
+        if ($t === 'draw' && roomIsAuto($r) && empty($r['turn']['drawn'])
+            && sstr($r['first'] ?? '') !== '' && sstr($r['first'] ?? '') !== '0') {
+            $secret['warn'][] = ['op' => 'draw', 'ids' => [],
+                'msg' => '自动结算模式下：回合开始抽牌由服务端执行，当前尚未完成自动抽牌，不能手动抽牌'];
+            continue;
+        }
         /* ⚠️ **本条禁令已被 Master 2026-12-24 裁决推翻**（回合开始的抽牌直接执行）。
            原禁令（Master 2026-10-30）：「抽牌绝不自动」—— phaseNext / turnPass 不捎带任何抽牌。
            推翻理由 + 「旧禁令的技术理由如何被正面回应」见 docs/46 §3.4（3-A 推翻 / 3-B 交棒时由新 TP 完成）。

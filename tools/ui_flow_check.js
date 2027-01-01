@@ -1062,10 +1062,14 @@ function tapOps(w) {
     const pileButtons = () => Array.from((ownDeckZone() || u.w.document).querySelectorAll('.pile-actions .pile-btn'));
     const labels = pileButtons().map(b => b.textContent);
     const oppActions = u.w.document.querySelectorAll('#table .zone[data-zone="deck"][data-seat="2"] .pile-actions').length;
-    chk('L-U01', '卡组区渲染常驻快捷条', '自己座位恰有 抽1/抽5/洗/看顶，2P 对手区不渲染',
-      `1P=${JSON.stringify(labels)}；2P快捷条=${oppActions}`, JSON.stringify(labels) === JSON.stringify(['抽1', '抽5', '洗', '看顶']) && oppActions === 0);
+    // T35（Bug1 修复）：本房间此刻是 auto 模式（S-U05 的开关测试切过），手动「抽1/抽5」按裁决隐藏，
+    // 常驻快捷条只剩 洗/看顶；2P 对手区仍不渲染。
+    chk('L-U01', '卡组区渲染常驻快捷条（auto 模式：隐藏手动抽牌入口，只留 洗/看顶）', '自己座位恰有 洗/看顶（auto 下隐藏 抽1/抽5），2P 对手区不渲染',
+      `1P=${JSON.stringify(labels)}；2P快捷条=${oppActions}`, JSON.stringify(labels) === JSON.stringify(['洗', '看顶']) && oppActions === 0);
 
+    // 「抽1」快捷条在手动桌面（关掉自动结算开关）仍可用 → L-U02 先切手动再点，测完切回 auto。
     sent.length = 0;
+    click(u.w, '#btnAutoResolve'); await sleep(260);
     const beforeDraw = u.w.LyceeApp.getState().zones['1'];
     const beforeDrawCount = [beforeDraw.deck.length, beforeDraw.hand.length];
     const draw1 = pileButtons().find(b => b.textContent === '抽1');
@@ -1073,10 +1077,11 @@ function tapOps(w) {
     await sleep(220);
     const drawWire = sent.filter(o => o.op === 'draw').pop();
     const afterDraw = u.w.LyceeApp.getState().zones['1'];
-    chk('L-U02', '点卡组区「抽1」发送 draw n=1', 'wire 为 {op:"draw",n:1}，且 deck -1 / hand +1',
+    chk('L-U02', '点卡组区「抽1」发送 draw n=1（手动桌面）', 'wire 为 {op:"draw",n:1}，且 deck -1 / hand +1',
       `wire=${JSON.stringify(drawWire)}；deck/hand ${beforeDrawCount.join('/')}→${afterDraw.deck.length}/${afterDraw.hand.length}`,
       !!drawWire && drawWire.op === 'draw' && drawWire.n === 1
       && afterDraw.deck.length === beforeDrawCount[0] - 1 && afterDraw.hand.length === beforeDrawCount[1] + 1);
+    click(u.w, '#btnAutoResolve'); await sleep(260);   // 复原 auto：后续段落依赖默认开
 
     sent.length = 0;
     const shuffle = pileButtons().find(b => b.textContent === '洗');
@@ -3748,17 +3753,17 @@ function tapOps(w) {
     }
 
     /* ── B-U03 needsCost=false 不显示付费（免费卡当场即付清）──
-       CH-0001 的卡库 cost 为空 ⇒ 服务端 declare 时 needsCost=false、paid=true。
+       CH-4028 的卡库 cost 为空（真 0 费；CH-0001 星数补丁后是 1 星费用）⇒ 服务端 declare 时 needsCost=false、paid=true。
        这种条目不该出现「支付费用」按钮，也不该被当成「可付费的槽」把拖进来的手牌吃掉 ——
        拖到它的槽上必须是**新宣言**（后端 payCost 也会拒，前端先拦一道免得白点）。 */
     {
       const d3 = await mkDesk('UI三期免费');
       const w3b = d3.w, sent3b = d3.sent;
-      await w3b.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-0001', 'CH-0003'] });
+      await w3b.LyceeApp.op({ op: 'init', open: 0, cards: ['CH-4028', 'CH-0003'] });
       await w3b.LyceeApp.op({ op: 'draw', n: 2 });
       await sleep(240);
       const st3b = w3b.LyceeApp.getState().zones['1'];
-      const idFree3 = (st3b.hand.find(c => c.c === 'CH-0001') || {}).i;
+      const idFree3 = (st3b.hand.find(c => c.c === 'CH-4028') || {}).i;
       const idPaid3 = (st3b.hand.find(c => c.c === 'CH-0003') || {}).i;
       const [gx3, gy3] = slotCenter(w3b, '1', 'G');
       sent3b.length = 0;
@@ -3778,7 +3783,7 @@ function tapOps(w) {
       const pay3 = sent3b.filter(o => o.op === 'payCost');
       const dec3b = sent3b.filter(o => o.op === 'declare').pop();
       chk('B-U03', 'needsCost=false（卡库 cost 为空）的宣言：不显示「支付费用」，拖卡到它的槽 = 新宣言，绝不会发 payCost',
-        'CH-0001 宣言后 chain.items[0].needsCost===false 且 paid===true；提示条里**没有** #btnPayCost、文本不含「支付费用」；'
+        'CH-4028 宣言后 chain.items[0].needsCost===false 且 paid===true；提示条里**没有** #btnPayCost、文本不含「支付费用」；'
         + '再把 CH-0003 拖到第 1 条槽 → wire 出现 {op:"declare"}、0 条 payCost',
         `needsCost=${JSON.stringify(it3 ? it3.needsCost : null)} paid=${JSON.stringify(it3 ? it3.paid : null)}；`
         + `#btnPayCost=${payBtn3 ? '有（错）' : '无'} 提示条文本=${JSON.stringify(barTxt3.slice(0, 60))}；`

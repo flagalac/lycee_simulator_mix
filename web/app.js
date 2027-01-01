@@ -2435,6 +2435,8 @@ function renderPileActions(d, p, zn, cards) {
   const box = document.createElement('div');
   box.className = 'pile-actions';
   for (const [label, fn] of defs) {
+    // auto 模式：回合开始抽牌已由服务端自动执行 —— 隐藏重复的手动抽牌入口（T35 同款条件渲染）
+    if (zn === 'deck' && hideManualEntries() && /^抽/.test(label)) continue;
     // 墓地为空时三个按钮都没有意义；卡组即使为空也保留（玩家正需要看到「这里能装/能抽」）
     if (zn !== 'deck' && !cards.length) continue;
     const b = document.createElement('button');
@@ -3246,8 +3248,11 @@ function pileMenu(p, zn, cards) {
     modal(`<h3>卡组（${cards.length} 张）</h3>`, b => {
       const mk = (label, fn) => { const x=document.createElement('button'); x.className='mitem'; x.textContent=label; x.onclick=()=>{closeModal();fn();}; b.appendChild(x); };
       if (isMine(p)) {
-        mk('抽 1 张', ()=>op({op:'draw',n:1}));
-        mk('抽 5 张', ()=>op({op:'draw',n:5}));
+        // auto 模式：抽牌由服务端回合流程执行，隐藏重复的手动抽牌入口（T35 同款）
+        if (!hideManualEntries()) {
+          mk('抽 1 张', ()=>op({op:'draw',n:1}));
+          mk('抽 5 张', ()=>op({op:'draw',n:5}));
+        }
         mk('洗牌', ()=>op({op:'shuffle',zone:'deck'}));
         mk('查看卡组顶…', ()=>op({op:'see',n:5,from:'top'}).then(j=>j&&showPeek('卡组顶 5 张', j.secret.see, 'deck','top')));
         mk('查看卡组底…', ()=>op({op:'see',n:5,from:'bottom'}).then(j=>j&&showPeek('卡组底 5 张', j.secret.see, 'deck','bottom')));

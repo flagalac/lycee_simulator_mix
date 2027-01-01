@@ -3495,10 +3495,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
        但它们的整段效果文本都不可能精确命中 effects.php 的白名单 → ast 一律是 unknown，
        这正好是 v0 最常走的那条路：结算只写「需手动处理」，卡照 dst 送、效果不执行。
        —— 第三期（docs/31 §2.2-§2.5）改契约后，这张牌组按三条新语义重排（断言意图一条没动）：
-       · **respond 只收 EV/IT/AR**（§2.3）→ 对应改用零费用场地卡 AR-0056 / AR-0104 / AR-0077，
+       · **respond 只收 EV/IT/AR**（§2.3）→ 对应改用零费用场地卡 AR-0056 / AR-0104 / AR-0150，
          CH-5101 / CH-5102 退成 2P 的手牌存量（CH 仍要出现在手牌里，respond 拒绝另有 Y-01 专测）；
        · **resolve 要求全付清**（§2.4）→ 凡带费用的宣言在结算前补一条 payCost（费用卡是手牌里的真卡）；
-       · 需要「除送卡外一个区都没动」的用例（CH-07）改用**零费用**卡 CH-1126：付一次费必然多一张进墓地，
+       · 需要「除送卡外一个区都没动」的用例（CH-07）改用**零费用**卡 CH-2671（星数补丁修正后 CH-1126 是 4 星，不再是免费用卡）：付一次费必然多一张进墓地，
          那是判据污染，不是被测行为。CH-10 也从 EV-0656 换成零费用 EV-0639 —— EV-0656 在 ast 接入后
          真的会抽 1 张（`docs/31 §2.5` 白名单，专测见 Y-06），拿它测「dst=trash、别的区不动」会自相矛盾。
        EV-9101 / EV-9102 是不在 cards.json 里的占位卡号（cost 查不到 = 0 费），只当付费用的手牌。
@@ -3538,7 +3538,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
          ex=0 的卡，否则第一次提交凑不够点数 → payFlex 退到「把手牌全补上」→ 一次性烧光手牌，
          后面 CH-11/CH-12 再要付费就没牌了（症状：偶发红，看着像服务端坏了）。 */
       const DECK_CH = ['CH-0009', 'CH-0006', 'CH-5006', 'CH-5007', 'CH-5008', 'CH-5009',
-        'CH-1126', 'EV-0639', 'AR-0077', 'EV-9101', 'EV-9102',
+        'CH-2671', 'EV-0639', 'AR-0150', 'EV-9101', 'EV-9102',
         'CH-2859A', 'CH-1532', 'CH-5395', 'CH-5224',
         'CH-4020', 'CH-2041', 'CH-0736', 'CH-1600A', 'CH-2601'];
       const DECK_C2 = ['CH-5101', 'CH-5102', 'AR-0056', 'AR-0104'];
@@ -3619,7 +3619,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
            三处各需 2 点花 = 6 点，可用花源只有 5 张真卡 + CH-5007 这 1 点），
            把它保护起来就直接导致最后一处付不满。它本身不是任何断言的对象。 */
         const PROTECT = new Set(['CH-0009', 'CH-5002', 'CH-5003', 'CH-5005', 'CH-5006',
-          'CH-5008', 'CH-5009', 'CH-0006', 'CH-1126', 'EV-0639', 'AR-0077']);
+          'CH-5008', 'CH-5009', 'CH-0006', 'CH-2671', 'EV-0639', 'AR-0150']);
         const hand = handOf(st, '1').filter(h => !PROTECT.has(String(h.c)));
         if (!hand.length) return { secret: { warn: [{ msg: '手牌为空，无法支付费用' }] } };
 
@@ -3837,10 +3837,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         + '「按 dst 送卡」这一步是 Master 的原话 —— 只移除 item 不送卡，卡就永远留在宣言区，玩家得手工搬回场');
 
       /* CH-07 unknown ast：结算只写「需手动处理」，效果一分不执行（只有那张卡按 dst 落场）
-         用**零费用**的 CH-1126：这条的判据是「除送卡外别的区一张都没动」，只要补一次 payCost，
+         用**零费用**的 CH-2671：这条的判据是「除送卡外别的区一张都没动」，只要补一次 payCost，
          费用卡结算时必然 decl→墓地（多一张进 trash），那是对 paid 语义的污染而不是被测行为。 */
       const zc07a = zonesCount(dc);
-      dc = await O1([{ op: 'declare', ids: [CI['CH-1126']], slot: 'I' }]);
+      dc = await O1([{ op: 'declare', ids: [CI['CH-2671']], slot: 'I' }]);
       const dcPre07 = dc;                                // 宣言后（卡已在 decl）：判「除了送卡，别的区没动」
       const ch07d = chOf(dc);
       const ast07 = ((ch07d || { items: [{}] }).items[0] || {}).ast || {};
@@ -3850,7 +3850,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       const res07 = await O1([{ op: 'resolve' }]);
       dc = res07;
       const zc07c = zonesCount(res07);
-      const f07 = fieldOf(res07, '1').find(c => c.c === 'CH-1126') || null;
+      const f07 = fieldOf(res07, '1').find(c => c.c === 'CH-2671') || null;
       const log07 = (res07.log || []).map(l => l.m || '');
       chk('CH-07', 'unknown 型 ast：结算只写一条「需手动处理：<原文>」，效果一个都不执行',
         '该条 ast.type==="unknown" 且 raw 非空、needsCost===false（零费用卡，结算无需付费）；'
@@ -3892,9 +3892,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
       /* CH-09 嵌套对应：链主 → 对手 → 链主再对应，第三条**必须被接受**
          旧判据取 items[0].seat（永远是链主自己），于是链主对「对手的对应」永远对不上 —— 这条红即复现。
-         第三期：链主也只能用 EV/IT/AR 对应 → 换成零费用场地卡 AR-0077（dst 仍是 op.slot）。 */
+         第三期：链主也只能用 EV/IT/AR 对应 → 换成零费用场地卡 AR-0150（dst 仍是 op.slot）。 */
       const rev09 = dc.rev;
-      const rspOwn09 = await O1([{ op: 'respond', ids: [CI['AR-0077']], slot: 'K' }]);
+      const rspOwn09 = await O1([{ op: 'respond', ids: [CI['AR-0150']], slot: 'K' }]);
       const ch09 = chOf(rspOwn09);
       const w09 = warnsOf(rspOwn09);
       chk('CH-09', '嵌套对应：链主可以对「对手的对应」再对应（判据取 items 末尾，不是 items[0]）',
@@ -3903,7 +3903,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         `warn=${JSON.stringify(w09.map(x => x.msg))}；items=${JSON.stringify((ch09 || { items: [] }).items.map(i => ({ seq: i.seq, seat: i.seat, card: i.card })))}；`
         + `priority=${(ch09 || {}).priority}；rev ${rev09}→${rspOwn09.rev}`,
         w09.length === 0 && !!ch09 && ch09.items.length === 3
-        && ch09.items[2].seq === 3 && ch09.items[2].seat === '1' && ch09.items[2].card === 'AR-0077'
+        && ch09.items[2].seq === 3 && ch09.items[2].seat === '1' && ch09.items[2].card === 'AR-0150'
         && ch09.priority === '2' && ch09.passes['1'] === false && ch09.passes['2'] === false
         && rspOwn09.rev > rev09,
         '「不能对应自己的宣言」指的是**自己那条**宣言：对应逆序结算（1092-1099）本来就允许 A→B→A 嵌套，'
@@ -4020,15 +4020,15 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const O1 = ops => op(RY, rmY.token, '', ops);
     const O2 = ops => op(RY, TY2, '', ops);
     // 牌组为什么长这样（全部是**真实卡号**，validCardId 白名单要过）：
-    //   CH-1126 / CH-5335B / CH-5436B  零费用角色（cards.json 里 cost=[]）→ 「免费卡当场 paid=true」
+    //   CH-4028 / CH-2671 / CH-1600A  零费用角色（cards.json 里 cost=[]，星数补丁后仍是真 0 费）→ 「免费卡当场 paid=true」
     //   CH-0006                        有费用角色 → 「未付清时 resolve 被拒」
     //   IT-0001                        有费用道具 → 用来证明「角色 + 道具」不能同批宣言
     //   IT-0191                        零费用道具 → 角色落场后单独宣言、装到该角色
     //   EV-0656                        本期 ast 白名单：costed + requires=[cost-declare] + steps=[draw 1]
     //   CH-0004                        costed + requires 含 tap → 一步都不许执行（[T] 无法被验证）
-    //   EV-0136                        choice → 一步都不许执行
+    //   EV-0355                        choice → 一步都不许执行（零费用，星数补丁后 EV-0136 是 4 星）
     //   EV-9101~EV-9105                不在 cards.json 的占位号（cost 查不到 = 0 费），只当**付费用手牌**
-    const DECK_Y1 = ['CH-1126', 'CH-5335B', 'CH-5436B', 'CH-0006', 'IT-0001', 'IT-0191', 'EV-0656', 'CH-0004', 'EV-0136',
+    const DECK_Y1 = ['CH-4028', 'CH-2671', 'CH-1600A', 'CH-0006', 'IT-0001', 'IT-0191', 'EV-0656', 'CH-0004', 'EV-0355',
       'EV-9101', 'EV-9102', 'EV-9103', 'EV-9104', 'EV-9105'];
     const DECK_Y2 = ['CH-5101', 'AR-0056'];
     let dy = await O1([{ op: 'init', open: 0, cards: DECK_Y1 }]);
@@ -4054,7 +4054,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const newLogY = (st, n0) => ((st.log || []).slice(n0).map(l => l.m || ''));
 
     /* Y-01 respond 的类型限制（规则 1105 / docs/31 §2.3）：普通 CH 不能拿来对应 */
-    dy = await O1([{ op: 'declare', ids: [YI['CH-1126']], slot: 'I' }]);
+    dy = await O1([{ op: 'declare', ids: [YI['CH-4028']], slot: 'I' }]);
     const revY1 = dy.rev;
     const rspCH = await O2([{ op: 'respond', ids: [Y2['CH-5101']], slot: 'G' }]);
     const wY1 = warnY(rspCH);
@@ -4076,14 +4076,14 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     /* Y-02 免费卡：declare 当场 paid=true，不发 payCost 也能 resolve（docs/31 §2.4） */
     dy = await O2([{ op: 'pass' }]);                       // 先收掉 Y-01 留下的那条链
     dy = await O1([{ op: 'resolve' }]);
-    dy = await O1([{ op: 'declare', ids: [YI['CH-5335B']], slot: 'J' }]);
+    dy = await O1([{ op: 'declare', ids: [YI['CH-2671']], slot: 'J' }]);
     const itY2 = ((dy.chain || { items: [{}] }).items[0] || {});
     dy = await O2([{ op: 'pass' }]);
     dy = await O1([{ op: 'resolve' }]);                    // 全程没发过 payCost
-    const fY2 = fieldY(dy).find(c => c.i === YI['CH-5335B']) || null;
+    const fY2 = fieldY(dy).find(c => c.i === YI['CH-2671']) || null;
     chk('Y-02', '免费卡（cost 为空）：declare 当场 paid===true，不补 payCost 也能结算落场',
       'declare 后该条 needsCost===false、paid===true；不发 payCost，对手 pass 后 resolve 成功：'
-      + 'chain===null、CH-5335B 落在 1P 的 field 的 slot J（dst.slot）',
+      + 'chain===null、CH-2671 落在 1P 的 field 的 slot J（dst.slot）',
       `needsCost=${JSON.stringify(itY2.needsCost)} paid=${JSON.stringify(itY2.paid)}；`
       + `resolve 后 chain=${JSON.stringify(dy.chain)}；卡落点=${fY2 ? fY2.slot : '（不在 field）'}`,
       itY2.needsCost === false && itY2.paid === true
@@ -4127,26 +4127,26 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
     /* Y-04 一次 declare 带 [角色, 道具] → 拒绝（规则 0810 / 0814） */
     const revY4 = dy.rev;
-    dy = await O1([{ op: 'declare', ids: [YI['CH-5436B'], YI['IT-0001']], slot: 'K' }]);
+    dy = await O1([{ op: 'declare', ids: [YI['CH-1600A'], YI['IT-0001']], slot: 'K' }]);
     const wY4 = warnY(dy);
     const handY4 = handY(dy).map(c => c.i);
     chk('Y-04', '角色 + 道具同批宣言被拒：一次宣言只能指定一张卡（先落角色，再单独宣言道具）',
       'declare ids=[角色, 道具] → warn 含「一次宣言只能指定一张卡」；rev 不变、chain 仍为 null；'
       + '两张卡都还在自己手牌（拒绝必须无副作用）',
       `warn=${JSON.stringify(wY4.map(x => x.msg))}；rev ${revY4}→${dy.rev}；chain=${JSON.stringify(dy.chain)}；`
-      + `角色仍在手=${handY4.includes(YI['CH-5436B'])} 道具仍在手=${handY4.includes(YI['IT-0001'])}`,
+      + `角色仍在手=${handY4.includes(YI['CH-1600A'])} 道具仍在手=${handY4.includes(YI['IT-0001'])}`,
       dy.rev === revY4 && wY4.some(x => /一次宣言只能指定一张卡/.test(x.msg || ''))
       && dy.chain === null
-      && handY4.includes(YI['CH-5436B']) && handY4.includes(YI['IT-0001']),
+      && handY4.includes(YI['CH-1600A']) && handY4.includes(YI['IT-0001']),
       '规则 0810 只指定 1 张角色卡登场；0814 的道具使用目标必须是**已经登场**的角色。'
       + '全卡池核对过，没有任何一张卡给出「角色与道具同时登场」的异能 —— '
       + '放行等于凭空造出一条通用能力');
 
     /* Y-05 角色单独宣言落场 → 道具作为另一条 declare 装到它身上（host = 场上角色实例 id） */
-    dy = await O1([{ op: 'declare', ids: [YI['CH-5436B']], slot: 'K' }]);
+    dy = await O1([{ op: 'declare', ids: [YI['CH-1600A']], slot: 'K' }]);
     dy = await O2([{ op: 'pass' }]);
     dy = await O1([{ op: 'resolve' }]);
-    const fChar5 = fieldY(dy).find(c => c.i === YI['CH-5436B']) || null;
+    const fChar5 = fieldY(dy).find(c => c.i === YI['CH-1600A']) || null;
     const host5 = fChar5 ? fChar5.i : 0;
     dy = await O1([{ op: 'declare', ids: [YI['IT-0191']], host: host5 }]);
     const itY5 = ((dy.chain || { items: [{}] }).items[0] || {});
@@ -4213,7 +4213,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       + '宁可少结算一步（提示玩家自己横置、自己抽），也不替玩家白打一张：猜错一次就是把对局改错');
 
     /* Y-08 choice 型卡：一步都不执行，只写「需手动处理」（派生的选项目系统无法替玩家选） */
-    dy = await O1([{ op: 'declare', ids: [YI['EV-0136']] }]);
+    dy = await O1([{ op: 'declare', ids: [YI['EV-0355']] }]);
     const itY8 = ((dy.chain || { items: [{}] }).items[0] || {});
     const astY8 = itY8.ast || {};
     const hY8 = handY(dy).length, dY8 = deckY(dy).length;
@@ -4225,11 +4225,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       '该条 ast.type==="choice" 且 raw 非空；resolve 后手牌、牌堆张数都没变（不抽不弃）；'
       + '卡被送进 1P 的 trash（送卡与效果是否认得无关）；本次结算的日志里有「需手动处理」；chain 清空',
       `ast.type=${JSON.stringify(astY8.type)} raw 非空=${!!astY8.raw}；手牌 ${hY8}→${handY(dy).length}；`
-      + `牌堆 ${dY8}→${deckY(dy).length}；在 trash=${trashY(dy).some(c => c.i === YI['EV-0136'])}；`
+      + `牌堆 ${dY8}→${deckY(dy).length}；在 trash=${trashY(dy).some(c => c.i === YI['EV-0355'])}；`
       + `chain=${JSON.stringify(dy.chain)}；本次结算日志=${JSON.stringify(tailY8)}`,
       astY8.type === 'choice' && !!astY8.raw
       && handY(dy).length === hY8 && deckY(dy).length === dY8
-      && trashY(dy).some(c => c.i === YI['EV-0136'])
+      && trashY(dy).some(c => c.i === YI['EV-0355'])
       && tailY8.some(m => m.indexOf('需手动处理') === 0)
       && dy.chain === null,
       '「次のうち好きな効果を１つ選んで」这类效果需要一个**玩家还不知道的选择结果**：'
@@ -4579,8 +4579,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       /rotated/.test(rot.rot) && /rotate\(90deg\)/.test(rot.tf) && !!rot.badge && /已行动/.test(rot.badge),
       'v1.6（docs/13 §5）：已行动 = field 上 layer=char 且 r=1，角标用 .badge-done「已行动」；' +
       '横置区的卡才用 .badge-sideways「横置」——两者不能再混用同一个角标');
-    const fd = w.eval('(()=>{ const im=Array.from(document.querySelectorAll("#table .cardimg")).find(x=>x.classList.contains("facedown")); return {cls:im.className, src:im.getAttribute("src").slice(0,20)}; })()');
-    chk('D-03', '回归：翻面（盖伏显卡背 data-uri）', 'class 含 facedown，src 为卡背', `${JSON.stringify(fd)}`, /facedown/.test(fd.cls) && /data:image\/svg/.test(fd.src));
+    const fd = w.eval('(()=>{ const im=Array.from(document.querySelectorAll("#table .cardimg")).find(x=>x.classList.contains("facedown")); return {cls:im.className, src:im.getAttribute("src")}; })()');
+    chk('D-03', '回归：翻面（盖伏显卡背）', 'class 含 facedown，src 为卡背（cardback.webp）', `${JSON.stringify(fd)}`, /facedown/.test(fd.cls) && /cardback\.webp|data:image\/svg/.test(fd.src || ''));
     chk('D-04', '回归：看顶/底 see 私密入口存在', 'pileMenu 含「查看卡组顶/底」分支',
       `${/查看卡组顶/.test(SRC['app.js'])} / ${/查看卡组底/.test(SRC['app.js'])}`, /查看卡组顶/.test(SRC['app.js']));
     chk('D-05', '回归：猜拳面板 + 按钮', '存在 #jankenPanel 与三个出拳按钮',
@@ -10858,7 +10858,7 @@ echo json_encode([
         'EV-0036 走 eventResolveSpec(target=oppChar)');
     }
 
-    // T62-06：EV-0322「ガンド」（0 费选列，只标该列对手正面角色，不标己方同列角色）
+    // T62-06：EV-0322「ガンド」（4 星费选列，只标该列对手正面角色，不标己方同列角色；原子支付用 CH-0062+CH-4630）
     {
       const D1 = ['EV-0322', 'CH-0009', 'CH-0062', 'CH-4630', 'CH-1424', 'CH-0260', 'CH-0009', 'CH-0062', 'CH-4630', 'CH-0260'];
       const D2 = ['CH-0009', 'CH-0062', 'CH-4630', 'CH-1424', 'CH-0260', 'CH-4804', 'CH-0009', 'CH-0062', 'CH-4630', 'CH-0260'];
@@ -10869,6 +10869,9 @@ echo json_encode([
       const myG = (s1.zones['1'].hand || []).find(x => x.c === 'CH-0009').i;
       const oppI = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0009').i; // P1:G 同列正对面 P2:I
       const oppH = (s2.zones['2'].hand || []).find(x => x.c === 'CH-0062').i; // 中列对手
+      // EV-0322「ガンド」费用 4 星（任意属性点，EX 口径：CH-0062 ex2 + CH-4630 ex2 = 4 点）
+      const pay62 = [(s1.zones['1'].hand || []).find(x => x.c === 'CH-0062').i,
+        (s1.zones['1'].hand || []).find(x => x.c === 'CH-4630').i];
       await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'manual' }]);
       await op(c.room, c.t1, '', [{ op: 'move', ids: [myG], zone: 'field', slot: 'G' }]);
       await op(c.room, c.t2, '', [
@@ -10877,7 +10880,7 @@ echo json_encode([
       ]);
       await op(c.room, c.t1, '', [{ op: 'setMode', mode: 'auto' }]);
 
-      await op(c.room, c.t1, '', [{ op: 'declare', ids: [ev322], costIds: [] }]);
+      await op(c.room, c.t1, '', [{ op: 'declare', ids: [ev322], costIds: pay62 }]);
       await op(c.room, c.t2, '', [{ op: 'pass' }]);
       await op(c.room, c.t1, '', [{ op: 'pass' }]);
       const res = await op(c.room, c.t1, '', [{ op: 'resolve' }]);
