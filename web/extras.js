@@ -24,13 +24,11 @@
     : String(s == null ? '' : s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
   const $ = s => document.querySelector(s);
 
-  // 卡背（与 app.js/detail.js 同款；用于盖伏卡与未知的对手暗牌）
-  const BACK = 'data:image/svg+xml,' + encodeURIComponent(
-    '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="280">' +
-    '<rect width="200" height="280" rx="10" fill="#26303d"/>' +
-    '<circle cx="100" cy="140" r="54" fill="none" stroke="#4a5a70" stroke-width="4"/>' +
-    '<text x="100" y="152" font-size="34" text-anchor="middle" fill="#4a5a70">L</text></svg>');
-  const isBackSrc = src => !!src && String(src).indexOf('data:image/svg+xml') === 0;
+  // 卡背（与 app.js 同款 cardback.webp；用于盖伏卡与未知的对手暗牌）
+  const BACK = 'cardback.webp';
+  // 兼容两代卡背标记：旧版 SVG data URI 与新版 cardback.* 文件
+  const isBackSrc = src => !!src && (String(src).indexOf('data:image/svg+xml') === 0
+    || /(^|\/)cardback\.(webp|png|jpg)$/.test(String(src)));
 
   /* ── 样式注入：不动 style.css，仅补本层新增的两个浮层 ── */
   function ensureStyle() {

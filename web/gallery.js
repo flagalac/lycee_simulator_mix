@@ -9,11 +9,7 @@
   const CID_RE = /[A-Z]+-\d+[A-Z]*/;
   const HOVER_MS = 220;                    // hover 出详情前的延迟（扫过整墙时不闪烁）
   const CLOSE_MS = 340;                    // 鼠标离开卡图后关闭详情的宽限（够移动到面板上）
-  const BACK = 'data:image/svg+xml,' + encodeURIComponent(
-    '<svg xmlns="http://www.w3.org/2000/svg" width="126" height="176">' +
-    '<rect width="126" height="176" rx="8" fill="#26303d"/>' +
-    '<circle cx="63" cy="88" r="32" fill="none" stroke="#4a5a70" stroke-width="3"/>' +
-    '<text x="63" y="97" font-size="26" text-anchor="middle" fill="#4a5a70">L</text></svg>');
+  const BACK = 'cardback.webp';   // 与 app.js 同款默认卡背
 
   let mode = readMode();
   let hoverTimer = null, closeTimer = null, ourCid = null, overPanel = false;

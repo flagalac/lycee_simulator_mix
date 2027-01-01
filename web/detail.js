@@ -35,12 +35,8 @@
     return esc(eff).replace(/\[([雪月花宙日無星]+)\]/g,
       (m, group) => group.split('').map(ch => `<img class="ai" src="icons/${ICON_ZH[ch]}" title="${ch}" alt="${ch}">`).join(''));
   }
-  // 卡背（信息隐藏铁律：盖伏卡只显示它）
-  const back = 'data:image/svg+xml,' + encodeURIComponent(
-    '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="280">' +
-    '<rect width="200" height="280" rx="10" fill="#26303d"/>' +
-    '<circle cx="100" cy="140" r="54" fill="none" stroke="#4a5a70" stroke-width="4"/>' +
-    '<text x="100" y="152" font-size="34" text-anchor="middle" fill="#4a5a70">L</text></svg>');
+  // 卡背（信息隐藏铁律：盖伏卡只显示它）；与 app.js 同款 cardback.webp
+  const back = 'cardback.webp';
 
   function getCards() {
     return (window.LyceeApp && typeof window.LyceeApp.getCards === 'function') ? window.LyceeApp.getCards() : {};

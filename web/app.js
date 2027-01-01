@@ -523,8 +523,8 @@ const ICON = {
   Star:'cr_icon_06.gif',
 };
 const attrIcon = a => `icons/${ICON[a] || ICON.None}`;
-const back = 'data:image/svg+xml,' + encodeURIComponent(
-  `<svg xmlns="http://www.w3.org/2000/svg" width="84" height="118"><rect width="84" height="118" rx="6" fill="#26303d"/><circle cx="42" cy="59" r="26" fill="none" stroke="#4a5a70" stroke-width="3"/><text x="42" y="66" font-size="20" text-anchor="middle" fill="#4a5a70">L</text></svg>`);
+// 默认卡背：web/cardback.webp（Master 2027-01-02 指定的深蓝金徽记版，400x560 cover 裁切）
+const back = 'cardback.webp';
 
 async function api(params, body) {
   const r = await fetch(API + (params?'?'+new URLSearchParams(params):''),
