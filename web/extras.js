@@ -494,7 +494,7 @@
   function parseCid(src) {
     if (!src) return null;
     let m = /([A-Z]+)-(\d+)([A-Z]*)/.exec(src); if (m) return m[0];
-    m = /([a-z]+)_(\d+)([A-Z]?)_l\.jpg/.exec(src); if (m) return m[1].toUpperCase() + '-' + m[2] + m[3];
+    m = /([a-z]+)_(\d+)([A-Z]?)_l\.(?:webp|jpg)/.exec(src); if (m) return m[1].toUpperCase() + '-' + m[2] + m[3];
     return null;
   }
   const tileCid = t => {

@@ -19,8 +19,8 @@
   function lyceeImg(cid) {
     if (window.LyceeApp && typeof window.LyceeApp.img === 'function') return window.LyceeApp.img(cid);
     const m = /^([A-Z]+)-(\d+)([A-Z]*)$/.exec(cid || '');
-    const CDN = 'https://moetcg-card.hkg.bcebos.com/lycee-img';
-    return m ? `${CDN}/${m[1].toLowerCase()}_${m[2]}${m[3]}_l.jpg`
+    const CDN = 'https://www.moetcg.club/Public/lycee-img';
+    return m ? `${CDN}/${m[1].toLowerCase()}_${m[2]}${m[3]}_l.webp`
              : 'cards/' + encodeURIComponent(cid) + '.jpg';
   }
   // 属性图标：优先复用 app 的 attrIcon()
@@ -234,7 +234,7 @@
   function parseCid(src) {
     if (!src) return null;
     let m = /([A-Z]+)-(\d+)([A-Z]*)/.exec(src); if (m) return m[0];
-    m = /([a-z]+)_(\d+)([A-Z]?)_l\.jpg/.exec(src); if (m) return m[1].toUpperCase() + '-' + m[2] + m[3];
+    m = /([a-z]+)_(\d+)([A-Z]?)_l\.(?:webp|jpg)/.exec(src); if (m) return m[1].toUpperCase() + '-' + m[2] + m[3];
     return null;
   }
   function cidFromEl(el) {

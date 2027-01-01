@@ -42,7 +42,7 @@
   function parseCid(src) {
     if (!src) return null;
     let m = /([A-Z]+-\d+[A-Z]*)/.exec(src); if (m) return m[1];
-    m = /([a-z]+)_(\d+)([A-Z]?)_l\.jpg/i.exec(src); if (m) return m[1].toUpperCase() + '-' + m[2] + m[3];
+    m = /([a-z]+)_(\d+)([A-Z]?)_l\.(?:webp|jpg)/i.exec(src); if (m) return m[1].toUpperCase() + '-' + m[2] + m[3];
     return null;
   }
   // P2-4.3：toast 走 app.js 已导出的统一通道（LyceeApp.toast，app.js:3328），

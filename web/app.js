@@ -508,11 +508,12 @@ let drag = null;                      // {ids, ox, oy, ghost}
 let selected = new Set();
 
 // ── 卡图: CDN 优先(官方原图), 本地导出兜底 ───────────────────
-// 命名规则 (实测): CH-5629B -> ch_5629B_l.jpg / EV-0639 -> ev_0639_l.jpg
-const CDN = 'https://moetcg-card.hkg.bcebos.com/lycee-img';
+// 命名规则 (实测): CH-5629B -> ch_5629B_l.webp / EV-0639 -> ev_0639_l.webp
+// 2027-01-01 换源: bcebos jpg → moetcg.club webp；本地 cards/*.jpg 兜底链不变
+const CDN = 'https://www.moetcg.club/Public/lycee-img';
 function cdnUrl(cid) {
   const m = /^([A-Z]+)-(\d+)([A-Z]*)$/.exec(cid);
-  return m ? `${CDN}/${m[1].toLowerCase()}_${m[2]}${m[3]}_l.jpg` : null;
+  return m ? `${CDN}/${m[1].toLowerCase()}_${m[2]}${m[3]}_l.webp` : null;
 }
 const img = cid => cdnUrl(cid) || `cards/${encodeURIComponent(cid)}.jpg`;
 // 官方属性图标 (cr_icon_01..06 = 雪月花宙日無, 08=0, 09=T)
