@@ -21,7 +21,7 @@
   };
   const esc = s => (window.LyceeApp && typeof window.LyceeApp.esc === 'function')
     ? window.LyceeApp.esc(s)
-    : String(s == null ? '' : s).replace(/[&<>"]/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[m]));
+    : String(s == null ? '' : s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
   const $ = s => document.querySelector(s);
 
   // 卡背（与 app.js/detail.js 同款；用于盖伏卡与未知的对手暗牌）

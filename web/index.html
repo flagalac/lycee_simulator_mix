@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- 页面 CSP：现有内联主题初始化与 onerror 回退需要 'unsafe-inline'（过渡态），
+     其余源严格收敛到同源 + 卡图 CDN；线上另有 HTTP 头（含 frame-ancestors） -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https://www.moetcg.club data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src 'none'">
 <title>Lycee Simulator Mix</title>
 <script>
   try {

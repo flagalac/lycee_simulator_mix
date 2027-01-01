@@ -31,7 +31,7 @@
   function esc(s) {
     const a = A();
     if (a && typeof a.esc === 'function') return a.esc(s);
-    return String(s == null ? '' : s).replace(/[&<>"]/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[m]));
+    return String(s == null ? '' : s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
   }
   function imgUrl(cid) {
     const a = A();

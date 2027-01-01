@@ -12,8 +12,8 @@
   const ATTR_ZH = { Star: '星', Snow: '雪', Moon: '月', Flower: '花', Sky: '宙', Sun: '日' };
 
   function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"]/g, m =>
-      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[m]));
+    return String(s == null ? '' : s).replace(/[&<>"']/g, m =>
+      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
   }
   // 卡图 URL：优先复用 app 的 img()，否则本地兜底
   function lyceeImg(cid) {

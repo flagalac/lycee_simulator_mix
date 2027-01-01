@@ -3901,7 +3901,7 @@ function addStatBar(d, relx, rely, c, w, h) {
 // addRevealBadge 随 isRevealed 一并移除：无 revealedIds 数据源时无法判定，避免显示错误状态
 
 /* ══════════ boot ══════════ */
-const esc = s => String(s).replace(/[&<>"]/g, m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));
+const esc = s => String(s).replace(/[&<>"']/g, m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 
 function initBuilder(prefix) {
   const q = $(prefix==='2'?'#q2':'#q'), ft = $(prefix==='2'?'#fType2':'#fType'),

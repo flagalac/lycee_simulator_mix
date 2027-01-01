@@ -129,8 +129,8 @@
     return 'icons/' + (map[a] || 'cr_icon_06.gif');
   }
   function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"]/g, m =>
-      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[m]));
+    return String(s == null ? '' : s).replace(/[&<>"']/g, m =>
+      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
   }
   const $ = s => document.querySelector(s);
 
