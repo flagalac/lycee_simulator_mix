@@ -108,6 +108,9 @@ async function boot(o) {
     },
   });
   const w = dom.window;
+  // 方案 A 登录态门控：既有断言测的是「联机 / 构筑」工作区功能，统一注入已登录态；
+  // 门控本身由 G 段以 boot({guest:true}) 在未登录的独立实例上专门验证。
+  if (!o.guest) w.document.body.dataset.auth = 'in';
   const inject = src => { const s = w.document.createElement('script'); s.textContent = src; w.document.body.appendChild(s); };
   inject(SRC['zh.js']); inject(SRC['detail.js']);
   // docs/19 §4-1：引擎四脚本在真实 index.html 里排在 rules.js **之前**，生产路径就是「引擎在场」。
@@ -291,10 +294,10 @@ function tapOps(w) {
   chk('A-02', '卡库加载', '>9000 张', Object.keys(a.w.LyceeApp.getCards()).length + ' 张', Object.keys(a.w.LyceeApp.getCards()).length > 9000);
   chk('A-03', '大厅默认渲染出卡列表', '#cardList 有行', nOf(a.w, '#cardList .crow') + ' 行', nOf(a.w, '#cardList .crow') > 0);
   chk('A-04', '卡组下拉初始状态', '（无卡组）占位', txt(a.w, '#deckSel').trim(), /无卡组/.test(txt(a.w, '#deckSel')));
-  chk('A-04b', '大厅默认视图 = 联机（构筑器收起）', 'tabOnline 激活 + paneBuilder 隐藏',
-    `aria-online=${a.w.document.querySelector('#tabOnline').getAttribute('aria-selected')} ｜ paneBuilder.hidden=${a.w.document.querySelector('#paneBuilder').hidden}`,
-    a.w.document.querySelector('#tabOnline').getAttribute('aria-selected') === 'true'
-    && a.w.document.querySelector('#paneBuilder').hidden === true);
+  chk('A-04b', '默认视图 = 极简门户首页（联机/构筑工作区由视图门控收起）', 'data-view=home + 三视图容器齐备',
+    `view=${a.w.document.body.dataset.view} ｜ view-home=${!!a.w.document.querySelector('#view-home')} ｜ view-play=${!!a.w.document.querySelector('#view-play')} ｜ view-deck=${!!a.w.document.querySelector('#view-deck')}`,
+    a.w.document.body.dataset.view === 'home'
+    && !!a.w.document.querySelector('#view-home') && !!a.w.document.querySelector('#view-play') && !!a.w.document.querySelector('#view-deck'));
   {
     // 切到构筑器 → 面板互换；再切回 → 复原（验证 Tab 双向可用，而非单向死锁）
     click(a.w, '#tabBuilder'); await sleep(150);
@@ -4870,6 +4873,74 @@ function tapOps(w) {
     await sleep(60);
 
     c35.dom.window.close();
+  }
+
+  /* ─────── G. 门户门控与路由（方案 A）─────── */
+  section('G · 门户门控与路由（方案 A）');
+  {
+    const g = await boot({ guest: true });   // 不注入登录态 → body[data-auth="out"]
+    const w = g.w, doc = w.document;
+    const guestBtn = !!doc.querySelector('#btn-home-login');
+    const authOnlyCount = doc.querySelectorAll('[data-auth-only]').length;
+    chk('G-01', '未登录初始态：门户首页 + 工作区由 data-auth-only 标记',
+      'data-auth=out、data-view=home、#btn-home-login 存在且 [data-auth-only] 锚点齐备',
+      `auth=${doc.body.dataset.auth} view=${doc.body.dataset.view} btn=${guestBtn} authOnly=${authOnlyCount}`,
+      doc.body.dataset.auth === 'out' && doc.body.dataset.view === 'home' && guestBtn && authOnlyCount >= 5);
+
+    // 未登录直访受保护视图 → 拦截回首页 + 弹登录框
+    w.location.hash = '#play'; await sleep(120);
+    const afterPlay = { view: doc.body.dataset.view, hash: w.location.hash, authOv: doc.getElementById('authOverlay').hidden === false };
+    chk('G-02', '未登录直访 #play 被拦截回首页并弹登录框',
+      'view=home、hash=#home、#authOverlay 可见', JSON.stringify(afterPlay),
+      afterPlay.view === 'home' && afterPlay.hash === '#home' && afterPlay.authOv);
+    doc.getElementById('authOverlay').hidden = true;
+
+    w.location.hash = '#deck'; await sleep(120);
+    const afterDeck = { view: doc.body.dataset.view, hash: w.location.hash, authOv: doc.getElementById('authOverlay').hidden === false };
+    chk('G-03', '未登录直访 #deck 被拦截回首页并弹登录框',
+      'view=home、hash=#home、#authOverlay 可见', JSON.stringify(afterDeck),
+      afterDeck.view === 'home' && afterDeck.hash === '#home' && afterDeck.authOv);
+    doc.getElementById('authOverlay').hidden = true;
+
+    // 首页主按钮唤起登录框 + 登录后自动回跳 #play
+    click(w, '#btn-home-login'); await sleep(60);
+    const ovByBtn = doc.getElementById('authOverlay').hidden === false;
+    doc.body.dataset.auth = 'in';
+    w.dispatchEvent(new w.CustomEvent('lycee:auth-change', { detail: { isLoggedIn: true, user: { username: 'QA' } } }));
+    await sleep(120);
+    chk('G-04', '未登录点「登录开始对战」→ 登录后自动回跳 #play',
+      '弹登录框；广播登录后 view=play 且 hash=#play',
+      `弹窗=${ovByBtn}；view=${doc.body.dataset.view} hash=${w.location.hash}`,
+      ovByBtn && doc.body.dataset.view === 'play' && w.location.hash === '#play');
+
+    const navDeck = doc.querySelector('.topbar-nav [data-nav="deck"]');
+    navDeck.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true, view: w }));
+    await sleep(120);
+    chk('G-05', '已登录点顶栏「卡组构筑」→ 全宽独立工作区',
+      'view=deck、hash=#deck、#paneBuilder.hidden=false',
+      `view=${doc.body.dataset.view} hash=${w.location.hash} paneBuilder.hidden=${doc.getElementById('paneBuilder').hidden}`,
+      doc.body.dataset.view === 'deck' && w.location.hash === '#deck' && doc.getElementById('paneBuilder').hidden === false);
+
+    // 登出退回首页
+    doc.body.dataset.auth = 'out';
+    w.dispatchEvent(new w.CustomEvent('lycee:auth-change', { detail: { isLoggedIn: false, user: null } }));
+    await sleep(120);
+    chk('G-06', '在受保护视图登出 → 自动退回 #home',
+      'view=home、hash=#home', `view=${doc.body.dataset.view} hash=${w.location.hash}`,
+      doc.body.dataset.view === 'home' && w.location.hash === '#home');
+
+    // 首页统计与 CDN 卡图
+    const sc = txt(w, '#statCards'), sw = txt(w, '#statWorks');
+    const imgs = [...doc.querySelectorAll('.card-fan img')];
+    const cdnOk = imgs.length === 5 && imgs.every(im =>
+      /^https:\/\/www\.moetcg\.club\/Public\/lycee-img\/[^"]+_l\.webp$/.test(im.getAttribute('src') || '')
+      && im.getAttribute('width') === '200' && im.getAttribute('height') === '280');
+    chk('G-07', '首页统计来自卡池实测', '#statCards / #statWorks 非占位且为数字',
+      `${sc} 张 / ${sw} 部`, /^[\d,]+$/.test(sc) && /^\d+$/.test(sw) && Number(sc.replace(/,/g, '')) > 9000);
+    chk('G-08', '5 张卡扇直连 moetcg.club CDN 且带尺寸防抖动',
+      '5 张 https://www.moetcg.club/Public/lycee-img/*_l.webp + width/height',
+      `${imgs.length} 张，全 CDN=${cdnOk}`, cdnOk);
+    w.close();
   }
 
   /* ─────── L. 汇总 ─────── */

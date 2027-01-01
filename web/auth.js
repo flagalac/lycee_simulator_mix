@@ -100,6 +100,13 @@
     const lb = $('#btnAuthLogin'), lo = $('#btnAuthLogout');
     if (lb) lb.hidden = isLoggedIn();     // 已登录时「登录/注册」按钮让位给「登出」
     if (lo) lo.hidden = !isLoggedIn();
+
+    // 门户门控：同步 body.dataset.auth 并广播给路由层（app.js 负责受保护视图拦截与回跳）
+    const logged = isLoggedIn();
+    document.body.dataset.auth = logged ? 'in' : 'out';
+    window.dispatchEvent(new CustomEvent('lycee:auth-change', {
+      detail: { isLoggedIn: logged, user: logged ? user() : null }
+    }));
   }
 
   /* ══════════ 网络 ══════════ */

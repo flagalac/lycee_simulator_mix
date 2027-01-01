@@ -578,25 +578,86 @@ function toast(msg, ms) {
   TOAST_TIMER = setTimeout(() => { t.style.opacity = '0'; }, ms || 1900);
 }
 
-/* ══════════ lobby ══════════ */
-// 大厅视图 Tab：默认「联机」，构筑器收进第二个 Tab（对局优先）。
-// 选择存 localStorage，刷新后保持上次视图。
+/* ══════════ 门户路由与登录态门控（方案 A）══════════ */
+// 三视图由 body.dataset.view 驱动；play / deck 仅登录后可见，未登录直访拦截回首页并弹登录框。
+// 保留 applyLobbyTab 兼容入口：旧调用代理到 hash 路由，不再直接拨面板 .hidden。
 const LOBBY_TAB_KEY = 'lycee_lobby_tab';
-function applyLobbyTab(name) {
-  const tab = name === 'builder' ? 'builder' : 'online';
+const PROTECTED_VIEWS = new Set(['play', 'deck']);
+let pendingHash = null;
+
+function isLoggedIn() {
+  const A = window.LyceeAuth;
+  if (A && typeof A.isLoggedIn === 'function') return !!A.isLoggedIn();
+  return document.body.dataset.auth === 'in';
+}
+function openLoginModal() {
+  const A = window.LyceeAuth;
+  if (A && typeof A.open === 'function') { A.open(); return; }
+  const ov = document.getElementById('authOverlay');
+  if (ov) ov.hidden = false;     // auth.js 缺席时的兜底（集成测试也靠它观察拦截弹窗）
+}
+function parseViewFromHash(rawHash = location.hash) {
+  const clean = String(rawHash || '').replace(/^#\/?/, '').split('?')[0].toLowerCase();
+  return (clean === 'play' || clean === 'deck' || clean === 'home') ? clean : 'home';
+}
+function syncViewFromHash() {
+  const target = parseViewFromHash(location.hash);
+  if (PROTECTED_VIEWS.has(target) && !isLoggedIn()) {
+    pendingHash = location.hash || `#${target}`;
+    document.body.dataset.view = 'home';
+    if (location.hash !== '#home') history.replaceState(null, '', '#home');
+    openLoginModal();
+    return;
+  }
+  document.body.dataset.view = target;
+  const tab = target === 'deck' ? 'builder' : 'online';
+  const lobby = document.getElementById('lobby');
+  if (lobby) lobby.dataset.tab = tab;      // 兼容旧选择器
   for (const b of document.querySelectorAll('#lobby .lg-tab')) {
     const on = b.dataset.pane === tab;
     b.classList.toggle('active', on);
     b.setAttribute('aria-selected', on ? 'true' : 'false');
   }
   for (const p of document.querySelectorAll('#lobby .lg-pane')) p.hidden = p.dataset.pane !== tab;
-  const lobby = document.getElementById('lobby');
-  if (lobby) lobby.dataset.tab = tab;   // 构筑器 Tab 收起首页主视觉，把空间还给卡组构筑
   try { localStorage.setItem(LOBBY_TAB_KEY, tab); } catch (e) { /* 隐私模式不可写，忽略 */ }
+  if (target === 'play') refreshRooms(true).catch(() => {});
 }
-function currentLobbyTab() {
-  try { return localStorage.getItem(LOBBY_TAB_KEY) === 'builder' ? 'builder' : 'online'; }
-  catch (e) { return 'online'; }
+function applyLobbyTab(name) {
+  const next = (name === 'builder' || name === 'deck') ? 'deck' : 'play';
+  if (location.hash !== `#${next}`) location.hash = `#${next}`;
+  else syncViewFromHash();
+}
+function initPortalRouter() {
+  window.addEventListener('hashchange', syncViewFromHash);
+  document.addEventListener('click', e => {
+    const nav = e.target && e.target.closest ? e.target.closest('[data-nav]') : null;
+    if (!nav) return;
+    e.preventDefault();
+    const target = nav.dataset.nav;
+    if (location.hash !== `#${target}`) location.hash = `#${target}`;
+    else syncViewFromHash();
+  });
+  const loginBtn = document.getElementById('btn-home-login');
+  if (loginBtn) loginBtn.addEventListener('click', () => {
+    pendingHash = '#play';
+    openLoginModal();
+  });
+  window.addEventListener('lycee:auth-change', ev => {
+    const loggedIn = !!(ev && ev.detail && ev.detail.isLoggedIn);
+    if (loggedIn) {
+      if (pendingHash) {
+        const target = pendingHash;
+        pendingHash = null;
+        if (location.hash !== target) { location.hash = target; return; }
+      }
+      syncViewFromHash();
+    } else if (PROTECTED_VIEWS.has(document.body.dataset.view)) {
+      pendingHash = null;
+      if (location.hash !== '#home') location.hash = '#home';
+      else syncViewFromHash();
+    }
+  });
+  syncViewFromHash();
 }
 async function refreshRooms(quiet) {
   hookAuthNick();                     // 大厅每次刷新顺手补一刀：auth.js 后加载也能补上订阅
@@ -3880,8 +3941,8 @@ function init() {
   setTimeout(hookAuthNick, 0);
   loadCards().then(()=>{
     initBuilder('1'); initBuilder('2'); refreshDeckSel(); deckChanged(); refreshRooms(true).catch(e=>console.warn('房间列表刷新失败', e));   // 首屏静默刷新，不弹 toast
-    // 大厅视图 Tab：恢复上次选择（默认「联机」），点击切换
-    applyLobbyTab(currentLobbyTab());
+    // 门户路由：hash 驱动三视图 + 登录态门控（applyLobbyTab 保留为兼容入口）
+    initPortalRouter();
     for (const b of document.querySelectorAll('#lobby .lg-tab')) {
       b.onclick = () => applyLobbyTab(b.dataset.pane);
     }

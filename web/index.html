@@ -17,119 +17,157 @@
 <link rel="stylesheet" href="rules.css">
 <link rel="stylesheet" href="themes.css">
 </head>
-<body>
+<body data-auth="out" data-view="home">
 
-<!-- ═══════════ 大厅 ═══════════ -->
-<div id="lobby" class="screen" data-tab="online">
-  <!-- 首页装饰层：纯视觉（光晕 + 细网点），pointer-events:none，不吃任何点击 -->
-  <div class="home-bg" aria-hidden="true"></div>
-  <header class="home-nav">
-    <h1 class="home-brand"><span class="brand-mark" aria-hidden="true"></span>Lycee Simulator <span class="mix">Mix</span></h1>
-    <!-- 账号状态条（docs/14 Phase 1）：auth.js 负责填充/绑定，这里只给固定锚点。
-         未登录也能正常对局 —— 账号只影响「卡组存哪」，不是入场门票。 -->
-    <div id="authBar" class="authbar">
-      <span id="authState">未登录 · 卡组存本机</span>
-      <button id="btnAuthLogin" type="button">登录 / 注册</button>
-      <button id="btnAuthLogout" type="button" hidden>登出</button>
+<!-- ═══════════ 大厅外壳（保留 #lobby ID 与 .screen：进对局时 #lobby.hidden 一并收起顶栏）═══════════ -->
+<main id="lobby" class="screen" data-tab="online">
+  <!-- 常驻顶部导航栏（首页 / 联机 / 构筑三视图共用） -->
+  <header class="site-topbar">
+    <div class="topbar-left">
+      <a href="#home" class="brand-logo" data-nav="home">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-title">Lycee Simulator <span class="mix">Mix</span></span>
+      </a>
+      <!-- 仅登录后显示的主导航：未登录由 body[data-auth="out"] [data-auth-only] 隐藏 -->
+      <nav class="topbar-nav" data-auth-only aria-label="主导航">
+        <a href="#home" class="nav-link" data-nav="home">首页</a>
+        <a href="#play" class="nav-link" data-nav="play">联机对战</a>
+        <a href="#deck" class="nav-link" data-nav="deck">卡组构筑</a>
+      </nav>
+    </div>
+    <div class="topbar-right">
+      <!-- #authBar 锚点不可改名：theme.js 往其首部插 #themeSel，auth.js 填充 #authState / #btnAuthLogin / #btnAuthLogout -->
+      <div id="authBar" class="authbar" data-auth-controls>
+        <span id="authState">未登录 · 卡组存本机</span>
+        <button id="btnAuthLogin" type="button">登录 / 注册</button>
+        <button id="btnAuthLogout" type="button" hidden>登出</button>
+      </div>
     </div>
   </header>
+  <!-- 首页装饰层：纯视觉（光晕 + 细网点），pointer-events:none，不吃任何点击 -->
+  <div class="home-bg" aria-hidden="true"></div>
 
-  <div class="home-main">
-  <div class="home-copy">
-  <!-- 首页主视觉文案：构筑器 Tab 下整块收起（#lobby[data-tab=builder]），把空间还给构筑器 -->
-  <section class="home-hero">
-    <p class="home-eyebrow">Old Lycee · Online Tabletop</p>
-    <p class="home-title">那张牌，<br>再打<em>一次</em>。</p>
-    <p class="home-lead">按 2014 年末最终版旧规则还原的 Lycee 对战桌。宣言、支付、对应、结算由规则引擎逐步推进，随时可切回纯手动桌面。开个房间就能打，一个人也能摆卡演练。</p>
-    <dl class="home-stats" id="homeStats">
-      <div><dt>卡牌收录</dt><dd id="statCards">—</dd></div>
-      <div><dt>参战作品</dt><dd id="statWorks">—</dd></div>
-      <div><dt>属性</dt><dd>6</dd></div>
-    </dl>
-  </section>
-  <!-- 对局优先：默认只显示「联机」，构筑器收进第二个 Tab（状态存 localStorage） -->
-  <div class="lobby-tabs" role="tablist" aria-label="大厅视图">
-    <button class="lg-tab" id="tabOnline" role="tab" aria-selected="true" aria-controls="paneOnline" data-pane="online">联机</button>
-    <button class="lg-tab" id="tabBuilder" role="tab" aria-selected="false" aria-controls="paneBuilder" data-pane="builder">构筑器</button>
-    <span class="hint tab-hint">没有空位？自己建房也能单人演练（摆卡 / 掷骰都正常）</span>
-  </div>
-  <div class="lobby-grid">
-    <section class="panel lg-pane" id="paneOnline" data-pane="online" role="tabpanel" aria-labelledby="tabOnline">
-      <h2>联机</h2>
-      <label id="myNameRow">昵称 <input id="myName" maxlength="12" placeholder="P1"></label>
-      <div class="row online-actions">
-        <button id="btnCreate" class="primary">创建房间</button>
-        <button id="btnRefresh">刷新房间</button>
-      </div>
-      <div class="row" id="createBox" hidden>
-        <input id="roomName" placeholder="房间名" maxlength="24">
-        <input id="roomPass" placeholder="密码(可空)" maxlength="16">
-        <button id="btnDoCreate" class="primary">建</button>
-      </div>
-      <label class="join-row">加入 <input id="joinRoom" placeholder="房间号" maxlength="4" style="width:80px;text-transform:uppercase">
-        <input id="joinPass" placeholder="密码" maxlength="16" style="width:90px">
-        <button id="btnJoin">加入</button></label>
-      <div class="roomlist-head" aria-hidden="true">房间列表</div>
-      <div id="roomList" class="roomlist"></div>
-    </section>
-
-    <section class="panel lg-pane" id="paneBuilder" data-pane="builder" role="tabpanel" aria-labelledby="tabBuilder" hidden>
-      <h2>构筑器 <span class="hint">卡组存于浏览器 localStorage</span></h2>
-      <div class="decktools">
-        <select id="deckSel"></select>
-        <button id="btnDeckNew">新建</button>
-        <button id="btnDeckDel">删除</button>
-        <input id="deckName" placeholder="卡组名（留空=覆盖当前选中）" title="留空则保存到当前选中的卡组；未选中任何卡组时新建「我的卡组」" maxlength="24">
-        <button id="btnDeckSave" class="primary">保存</button>
-        <button id="btnExport">导出</button>
-        <button id="btnImport">导入</button>
-        <!-- 账号版卡组库（docs/14）：本地 localStorage 仍是离线兜底，登录后多一份云端库 -->
-        <button id="btnDeckLib" type="button" title="打开服务端卡组库（我的卡组 / 公开库，需登录）">☁ 卡组库</button>
-      </div>
-      <div class="creator">
-        <div class="col">
-          <div class="searchbar">
-            <input id="q" placeholder="搜索卡名 / 卡号">
-            <select id="fType"><option value="">全部类型</option><option>CH</option><option>EV</option><option>IT</option><option>AR</option></select>
-            <select id="fAttr"><option value="">全部属性</option><option>Star</option><option>Snow</option><option>Moon</option><option>Flower</option><option>Sky</option><option>Sun</option></select>
-            <select id="fEx"><option value="">EX全</option><option>0</option><option>1</option><option>2</option><option>3</option></select>
-            <label class="foldtoggle"><input type="checkbox" id="foldChk"> 显示变体</label>
-            <button type="button" id="btnView1" class="viewbtn" aria-pressed="false" title="切换为瀑布流卡图视图">🖼 卡图</button>
-          </div>
-          <div id="cardList" class="cardlist"></div>
-          <div class="pagebar"><button id="pgPrev">◀</button><span id="pgInfo"></span><button id="pgNext">▶</button></div>
+  <!-- 视图 A：极简门户首页 -->
+  <section id="view-home" class="view-section view-home" data-view="home">
+    <div class="home-hero">
+      <div class="home-copy">
+        <p class="home-eyebrow">Old Lycee · Online Tabletop</p>
+        <h1 class="home-title">那张牌，<br>再打<em>一次</em>。</h1>
+        <p class="home-subtitle">经典旧版 Lycee 在线对战与卡组构筑模拟器</p>
+        <p class="home-lead">按 2014 年末最终版旧规则还原的 Lycee 对战桌。宣言、支付、对应、结算由规则引擎逐步推进，随时可切回纯手动桌面。</p>
+        <dl class="home-stats" id="homeStats">
+          <div><dt>卡牌收录</dt><dd id="statCards">—</dd></div>
+          <div><dt>参战作品</dt><dd id="statWorks">—</dd></div>
+          <div><dt>属性</dt><dd>6</dd></div>
+        </dl>
+        <!-- 未登录态：唯一主行动点 -->
+        <div class="home-actions" data-guest-only>
+          <button type="button" id="btn-home-login" class="primary btn-lg">登录开始对战</button>
         </div>
-        <div class="col">
-          <div id="stats" class="stats"></div>
-          <div id="deckList" class="cardlist"></div>
+        <!-- 已登录态：直达工作区 -->
+        <div class="home-actions" data-auth-only>
+          <a href="#play" class="primary btn-lg" data-nav="play">进入联机大厅</a>
+          <a href="#deck" class="btn-lg" data-nav="deck">卡组构筑</a>
         </div>
       </div>
-    </section>
-  </div>
-  </div><!-- /.home-copy -->
 
-  <!-- 主视觉卡扇：纯装饰（aria-hidden + pointer-events 只用于 hover 抬起，无任何 JS 行为）。
-       卡图本地化在 web/home/，首屏不等外部 CDN；加载失败就整张隐去，不出现破图图标。 -->
-  <aside class="home-art" aria-hidden="true">
-    <div class="fan">
-      <figure class="fan-card" style="--i:-2"><img src="home/ch_0079C.webp" alt="" decoding="async" onerror="this.parentNode.style.visibility='hidden'"></figure>
-      <figure class="fan-card" style="--i:-1"><img src="home/ch_4641.webp" alt="" decoding="async" onerror="this.parentNode.style.visibility='hidden'"></figure>
-      <figure class="fan-card" style="--i:1"><img src="home/ch_0593.webp" alt="" decoding="async" onerror="this.parentNode.style.visibility='hidden'"></figure>
-      <figure class="fan-card" style="--i:2"><img src="home/ch_1481.webp" alt="" decoding="async" onerror="this.parentNode.style.visibility='hidden'"></figure>
-      <figure class="fan-card is-front" style="--i:0"><img src="home/ch_0609A.webp" alt="" decoding="async" onerror="this.parentNode.style.visibility='hidden'"></figure>
+      <!-- 主视觉卡扇：纯装饰，卡图直连 https://www.moetcg.club/Public/lycee-img/，加载失败静默隐去 -->
+      <aside class="home-visual" aria-hidden="true">
+        <div class="card-fan">
+          <figure class="fan-card" style="--i:-2"><img src="https://www.moetcg.club/Public/lycee-img/ch_0079C_l.webp" alt="" width="200" height="280" decoding="async" onerror="this.parentNode.style.visibility='hidden'"></figure>
+          <figure class="fan-card" style="--i:-1"><img src="https://www.moetcg.club/Public/lycee-img/ch_4641_l.webp" alt="" width="200" height="280" decoding="async" onerror="this.parentNode.style.visibility='hidden'"></figure>
+          <figure class="fan-card" style="--i:1"><img src="https://www.moetcg.club/Public/lycee-img/ch_0593_l.webp" alt="" width="200" height="280" decoding="async" onerror="this.parentNode.style.visibility='hidden'"></figure>
+          <figure class="fan-card" style="--i:2"><img src="https://www.moetcg.club/Public/lycee-img/ch_1481_l.webp" alt="" width="200" height="280" decoding="async" onerror="this.parentNode.style.visibility='hidden'"></figure>
+          <figure class="fan-card is-front" style="--i:0"><img src="https://www.moetcg.club/Public/lycee-img/ch_0609A_l.webp" alt="" width="200" height="280" fetchpriority="high" onerror="this.parentNode.style.visibility='hidden'"></figure>
+        </div>
+        <ul class="home-attrs">
+          <li><img src="icons/cr_icon_01.gif" alt="">雪</li>
+          <li><img src="icons/cr_icon_02.gif" alt="">月</li>
+          <li><img src="icons/cr_icon_03.gif" alt="">花</li>
+          <li><img src="icons/cr_icon_04.gif" alt="">宙</li>
+          <li><img src="icons/cr_icon_05.gif" alt="">日</li>
+          <li><img src="icons/cr_icon_08.gif" alt="">星</li>
+        </ul>
+      </aside>
     </div>
-    <ul class="home-attrs">
-      <li><img src="icons/cr_icon_01.gif" alt="">雪</li>
-      <li><img src="icons/cr_icon_02.gif" alt="">月</li>
-      <li><img src="icons/cr_icon_03.gif" alt="">花</li>
-      <li><img src="icons/cr_icon_04.gif" alt="">宙</li>
-      <li><img src="icons/cr_icon_05.gif" alt="">日</li>
-      <li><img src="icons/cr_icon_08.gif" alt="">星</li>
-    </ul>
-    <p class="home-credit">Kanon · Fate/stay night · 月姫 · リトルバスターズ！<br>卡图版权归各作品及 Lycee 官方所有，仅作对战模拟展示</p>
-  </aside>
-  </div><!-- /.home-main -->
-</div>
+    <footer class="home-footer">Kanon · Fate/stay night · 月姫 · リトルバスターズ！<br>卡图版权归各作品及 Lycee 官方所有，仅作对战模拟展示</footer>
+  </section>
+
+  <!-- 视图 B：独立联机大厅（仅登录后可见） -->
+  <section id="view-play" class="view-section view-play" data-view="play" data-auth-only>
+    <div class="play-workspace">
+      <div class="play-left-panel">
+        <section class="panel lg-pane" id="paneOnline" data-pane="online" role="tabpanel">
+          <h2>联机</h2>
+          <label id="myNameRow">昵称 <input id="myName" maxlength="12" placeholder="P1"></label>
+          <div class="row online-actions">
+            <button id="btnCreate" class="primary">创建房间</button>
+            <button id="btnRefresh">刷新房间</button>
+          </div>
+          <div class="row" id="createBox" hidden>
+            <input id="roomName" placeholder="房间名" maxlength="24">
+            <input id="roomPass" placeholder="密码(可空)" maxlength="16">
+            <button id="btnDoCreate" class="primary">建</button>
+          </div>
+          <label class="join-row">加入 <input id="joinRoom" placeholder="房间号" maxlength="4" style="width:80px;text-transform:uppercase">
+            <input id="joinPass" placeholder="密码" maxlength="16" style="width:90px">
+            <button id="btnJoin">加入</button></label>
+        </section>
+      </div>
+      <div class="play-right-panel">
+        <section class="panel play-list-panel">
+          <div class="roomlist-head" aria-hidden="true">公开房间列表</div>
+          <div id="roomList" class="roomlist"></div>
+          <p class="hint play-tip">没有空位？自己建房也能单人演练（摆卡 / 掷骰都正常）</p>
+        </section>
+      </div>
+    </div>
+  </section>
+
+  <!-- 视图 C：独立全宽卡组构筑器（仅登录后可见） -->
+  <section id="view-deck" class="view-section view-deck" data-view="deck" data-auth-only>
+    <div class="deck-workspace">
+      <section class="panel lg-pane" id="paneBuilder" data-pane="builder" role="tabpanel">
+        <h2>构筑器 <span class="hint">卡组存于浏览器 localStorage</span></h2>
+        <div class="decktools">
+          <select id="deckSel"></select>
+          <button id="btnDeckNew">新建</button>
+          <button id="btnDeckDel">删除</button>
+          <input id="deckName" placeholder="卡组名（留空=覆盖当前选中）" title="留空则保存到当前选中的卡组；未选中任何卡组时新建「我的卡组」" maxlength="24">
+          <button id="btnDeckSave" class="primary">保存</button>
+          <button id="btnExport">导出</button>
+          <button id="btnImport">导入</button>
+          <!-- 账号版卡组库（docs/14）：本地 localStorage 仍是离线兜底，登录后多一份云端库 -->
+          <button id="btnDeckLib" type="button" title="打开服务端卡组库（我的卡组 / 公开库，需登录）">☁ 卡组库</button>
+        </div>
+        <div class="creator">
+          <div class="col">
+            <div class="searchbar">
+              <input id="q" placeholder="搜索卡名 / 卡号">
+              <select id="fType"><option value="">全部类型</option><option>CH</option><option>EV</option><option>IT</option><option>AR</option></select>
+              <select id="fAttr"><option value="">全部属性</option><option>Star</option><option>Snow</option><option>Moon</option><option>Flower</option><option>Sky</option><option>Sun</option></select>
+              <select id="fEx"><option value="">EX全</option><option>0</option><option>1</option><option>2</option><option>3</option></select>
+              <label class="foldtoggle"><input type="checkbox" id="foldChk"> 显示变体</label>
+              <button type="button" id="btnView1" class="viewbtn" aria-pressed="false" title="切换为瀑布流卡图视图">🖼 卡图</button>
+            </div>
+            <div id="cardList" class="cardlist"></div>
+            <div class="pagebar"><button id="pgPrev">◀</button><span id="pgInfo"></span><button id="pgNext">▶</button></div>
+          </div>
+          <div class="col">
+            <div id="stats" class="stats"></div>
+            <div id="deckList" class="cardlist"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </section>
+
+  <!-- 兼容旧 Tab 锚点：不再参与可见交互，仅保留 ID 供 applyLobbyTab 代理与旧脚本查询 -->
+  <div class="lobby-tabs" data-auth-only hidden>
+    <button class="lg-tab" id="tabOnline" role="tab" aria-selected="true" data-pane="online">联机</button>
+    <button class="lg-tab" id="tabBuilder" role="tab" aria-selected="false" data-pane="builder">构筑器</button>
+  </div>
+</main>
 
 <!-- ═══════════ 对局桌面 ═══════════ -->
 <div id="tableScreen" class="screen" hidden>
