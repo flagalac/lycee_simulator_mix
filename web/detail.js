@@ -7,7 +7,7 @@
   // 中文占位符 → 官方图标（web/icons/）
   const ICON_ZH = {
     '雪': 'cr_icon_01.gif', '月': 'cr_icon_02.gif', '花': 'cr_icon_03.gif',
-    '宙': 'cr_icon_04.gif', '日': 'cr_icon_05.gif', '無': 'cr_icon_06.gif', '星': 'cr_icon_08.gif'
+    '宙': 'cr_icon_04.gif', '日': 'cr_icon_05.gif', '無': 'cr_icon_08.gif', '星': 'cr_icon_06.gif'
   };
   const ATTR_ZH = { Star: '星', Snow: '雪', Moon: '月', Flower: '花', Sky: '宙', Sun: '日' };
 
@@ -26,8 +26,8 @@
   // 属性图标：优先复用 app 的 attrIcon()
   function aIcon(a) {
     if (window.LyceeApp && typeof window.LyceeApp.attrIcon === 'function') return window.LyceeApp.attrIcon(a);
-    const map = { Star: 'cr_icon_08.gif', Snow: 'cr_icon_01.gif', Moon: 'cr_icon_02.gif', Flower: 'cr_icon_03.gif', Sky: 'cr_icon_04.gif', Sun: 'cr_icon_05.gif' };
-    return 'icons/' + (map[a] || 'cr_icon_06.gif');
+    const map = { Star: 'cr_icon_06.gif', Snow: 'cr_icon_01.gif', Moon: 'cr_icon_02.gif', Flower: 'cr_icon_03.gif', Sky: 'cr_icon_04.gif', Sun: 'cr_icon_05.gif' };
+    return 'icons/' + (map[a] || 'cr_icon_08.gif');
   }
   // 效果占位符替换（括号内可为一个或多个属性字符，如 [雪] 或 [宙宙]；仅替换已知中文属性，其余原样保留）
   function effIcons(eff) {

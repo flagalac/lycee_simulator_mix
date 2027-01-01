@@ -125,8 +125,8 @@
 
   function aIcon(a) {
     if (window.LyceeApp && typeof window.LyceeApp.attrIcon === 'function') return window.LyceeApp.attrIcon(a);
-    const map = { Star: 'cr_icon_08.gif', Snow: 'cr_icon_01.gif', Moon: 'cr_icon_02.gif', Flower: 'cr_icon_03.gif', Sky: 'cr_icon_04.gif', Sun: 'cr_icon_05.gif' };
-    return 'icons/' + (map[a] || 'cr_icon_06.gif');
+    const map = { Star: 'cr_icon_06.gif', Snow: 'cr_icon_01.gif', Moon: 'cr_icon_02.gif', Flower: 'cr_icon_03.gif', Sky: 'cr_icon_04.gif', Sun: 'cr_icon_05.gif' };
+    return 'icons/' + (map[a] || 'cr_icon_08.gif');
   }
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, m =>

@@ -516,11 +516,11 @@ function cdnUrl(cid) {
   return m ? `${CDN}/${m[1].toLowerCase()}_${m[2]}${m[3]}_l.webp` : null;
 }
 const img = cid => cdnUrl(cid) || `cards/${encodeURIComponent(cid)}.jpg`;
-// 官方属性图标 (cr_icon_01..06 = 雪月花宙日無, 08=0, 09=T)
+// 官方属性图标 (cr_icon_01..05 = 雪月花宙日, 06 = 星, 08 = 無/0, 09 = T)
 const ICON = {
   Snow:'cr_icon_01.gif', Moon:'cr_icon_02.gif', Flower:'cr_icon_03.gif',
-  Sky:'cr_icon_04.gif', Sun:'cr_icon_05.gif', None:'cr_icon_06.gif',
-  Star:'cr_icon_08.gif',
+  Sky:'cr_icon_04.gif', Sun:'cr_icon_05.gif', None:'cr_icon_08.gif',
+  Star:'cr_icon_06.gif',
 };
 const attrIcon = a => `icons/${ICON[a] || ICON.None}`;
 const back = 'data:image/svg+xml,' + encodeURIComponent(
