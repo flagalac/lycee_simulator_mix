@@ -536,6 +536,11 @@ async function api(params, body) {
 async function loadCards() {
   const j = await (await fetch('cards.json')).json();
   CARDS = j.cards;
+  // 首页卡池概览：数字直接来自当前卡池，不写死（卡池变动自动跟着变）
+  const statCards = document.getElementById('statCards');
+  if (statCards) statCards.textContent = Object.keys(CARDS).length.toLocaleString('en-US');
+  const statWorks = document.getElementById('statWorks');
+  if (statWorks) statWorks.textContent = String(new Set(Object.values(CARDS).map(c => c.orig).filter(Boolean)).size);
   // 规则引擎的同名/换装判定与主界面共用同一份卡池，避免两处各读一次产生漂移
   if (window.LyceeEngine && window.LyceeEngine.validate && window.LyceeEngine.validate.setCards) {
     window.LyceeEngine.validate.setCards(CARDS);
@@ -585,6 +590,8 @@ function applyLobbyTab(name) {
     b.setAttribute('aria-selected', on ? 'true' : 'false');
   }
   for (const p of document.querySelectorAll('#lobby .lg-pane')) p.hidden = p.dataset.pane !== tab;
+  const lobby = document.getElementById('lobby');
+  if (lobby) lobby.dataset.tab = tab;   // 构筑器 Tab 收起首页主视觉，把空间还给卡组构筑
   try { localStorage.setItem(LOBBY_TAB_KEY, tab); } catch (e) { /* 隐私模式不可写，忽略 */ }
 }
 function currentLobbyTab() {

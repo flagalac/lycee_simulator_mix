@@ -29,21 +29,89 @@ h1 .mix{color:var(--acc)}
 h2{font-size:15px;margin:0 0 10px;color:var(--tx)}
 .hint{font-size:12px;color:var(--tx2);font-weight:400}
 
-/* lobby */
-#lobby{padding:0 22px;overflow:auto}
+/* ══════════ 首页 / 大厅 ══════════ */
+#lobby{position:relative;padding:0 clamp(16px,3vw,40px) 28px;overflow:auto;isolation:isolate}
+/* 纯视觉装饰层：柔光 + 细网点；fixed 覆盖但随 #lobby 一起 hidden，pointer-events:none 不吃任何点击 */
+.home-bg{position:fixed;inset:0;z-index:0;pointer-events:none;
+  background:
+    radial-gradient(ellipse 52% 48% at 84% 16%, rgba(229,83,75,.14) 0%, transparent 72%),
+    radial-gradient(ellipse 46% 54% at 10% 90%, rgba(103,200,229,.10) 0%, transparent 70%),
+    radial-gradient(circle, rgba(255,255,255,.045) .6px, transparent .8px) 0 0/22px 22px}
+.home-nav{position:relative;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;
+  min-height:64px;padding:14px 0;border-bottom:1px solid var(--line-soft)}
+.home-nav h1{margin:0;font-size:18px;font-weight:650;letter-spacing:.02em;display:flex;align-items:center;gap:10px}
+.home-brand .mix{font-weight:500;letter-spacing:.12em;font-size:11px;padding:2px 7px;border:1px solid var(--acc);border-radius:4px;color:var(--acc2)}
+.brand-mark{width:11px;height:11px;flex:none;transform:rotate(45deg);border-radius:2px;
+  background:linear-gradient(135deg,var(--acc),var(--gold));box-shadow:0 0 12px rgba(229,83,75,.55)}
+.home-nav .authbar{margin:0}
+.home-main{position:relative;z-index:1;flex:1;width:100%;max-width:1260px;margin:0 auto;
+  display:flex;align-items:center;justify-content:space-between;gap:clamp(24px,4vw,64px);
+  padding:clamp(20px,3vh,44px) 0 24px}
+.home-copy{flex:1 1 520px;max-width:580px;min-width:0}
+.home-hero{margin-bottom:22px}
+.home-eyebrow{margin:0 0 14px;font-size:11px;letter-spacing:.28em;text-transform:uppercase;color:var(--gold);font-weight:600}
+.home-title{margin:0 0 14px;font-size:clamp(34px,4.4vw,52px);line-height:1.18;font-weight:700;letter-spacing:-.02em;color:var(--tx)}
+.home-title em{font-style:normal;color:var(--acc2)}
+.home-lead{margin:0;max-width:470px;font-size:13px;line-height:1.85;color:var(--tx2)}
+.home-stats{display:flex;gap:28px;margin:22px 0 0;padding-top:18px;border-top:1px solid var(--line-soft)}
+.home-stats div{display:flex;flex-direction:column;gap:2px}
+.home-stats dt{font-size:11px;letter-spacing:.12em;color:var(--tx2)}
+.home-stats dd{margin:0;font-size:22px;font-weight:650;font-variant-numeric:tabular-nums;color:var(--tx)}
+/* 主视觉卡扇：纯装饰，不接收任何指针事件（绝不吃联机面板的点击/拖拽） */
+.home-art{flex:0 0 430px;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  pointer-events:none;user-select:none}
+.fan{position:relative;width:420px;height:360px}
+.fan-card{position:absolute;left:50%;top:50%;width:168px;height:234px;margin:-117px 0 0 -84px;
+  border-radius:10px;overflow:hidden;background:var(--panel2);
+  border:1px solid rgba(255,255,255,.18);
+  box-shadow:0 18px 40px rgba(0,0,0,.55),0 0 0 1px rgba(223,192,124,.14);
+  transform:translateX(calc(var(--i) * 62px)) translateY(calc(var(--i) * var(--i) * 14px)) rotate(calc(var(--i) * 9deg));
+  z-index:calc(10 - var(--i) * var(--i));transition:transform .35s ease,box-shadow .35s ease}
+.fan-card.is-front{z-index:20;box-shadow:0 24px 54px rgba(0,0,0,.68),0 0 0 1px rgba(223,192,124,.45)}
+.fan-card img{width:100%;height:100%;object-fit:cover;display:block}
+.home-attrs{display:flex;gap:14px;list-style:none;margin:18px 0 0;padding:0}
+.home-attrs li{display:flex;align-items:center;gap:4px;font-size:11px;color:var(--tx2);letter-spacing:.06em}
+.home-attrs img{width:16px;height:16px;object-fit:contain}
+.home-credit{margin:12px 0 0;text-align:center;font-size:10px;line-height:1.7;color:var(--tx2);opacity:.65}
+/* 构筑器 Tab：整块收起首页主视觉，把空间还给卡组构筑 */
+#lobby[data-tab="builder"] .home-hero,
+#lobby[data-tab="builder"] .home-art{display:none}
+#lobby[data-tab="builder"] .home-main{padding-top:16px;align-items:flex-start}
+#lobby[data-tab="builder"] .home-copy{max-width:none;flex:1 1 auto}
 /* 大厅 Tab：默认「联机」，构筑器收进第二页签（对局优先） */
-.lobby-tabs{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0 0 10px}
+.lobby-tabs{position:relative;z-index:1;display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0 0 10px}
 .lg-tab{background:transparent;border:1px solid var(--line);border-bottom-color:transparent;border-radius:8px 8px 0 0;padding:6px 18px;font-size:13px;color:var(--tx2);opacity:.85}
 .lg-tab:hover{color:var(--tx);border-color:var(--acc2)}
 .lg-tab.active{background:var(--panel);border-color:var(--acc);color:var(--tx);font-weight:700;opacity:1}
 .tab-hint{margin-left:auto}
 .lobby-grid{display:flex;gap:16px;align-items:flex-start}
 .lg-pane{flex:1;min-width:0}
-/* 联机面板不随着窗口拉满整屏（原来被构筑器挤成一条，现在反过来也不能铺得过宽） */
-#paneOnline{flex:0 1 560px;max-width:620px}
+/* 联机面板在左栏铺满但不过宽，与右侧卡扇形成平衡 */
+#paneOnline{flex:1 1 auto;max-width:560px}
 #paneBuilder{flex:1 1 100%}
 .lg-pane[hidden]{display:none}
-.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;box-shadow:var(--panel-highlight,none)}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;box-shadow:var(--panel-highlight,none)}
+.online-actions{gap:10px;padding:10px 0 4px}
+.online-actions .primary{padding:8px 18px}
+.join-row{margin-top:10px}
+.roomlist-head{margin-top:14px;padding-bottom:6px;font-size:11px;letter-spacing:.16em;color:var(--tx2);border-bottom:1px solid var(--line-soft)}
+@media (max-width:1080px){
+  .home-art{flex-basis:340px}
+  .fan{transform:scale(.8)}
+}
+@media (max-width:860px){
+  .home-main{flex-direction:column;align-items:stretch;gap:18px;padding-top:20px}
+  .home-copy{max-width:none}
+  .home-art,.fan,.home-attrs,.home-credit{display:none}
+  #paneOnline{max-width:none}
+}
+@media (max-width:560px){
+  #lobby{padding-left:14px;padding-right:14px}
+  .home-nav h1{font-size:16px}
+  .home-title{font-size:32px}
+  .home-stats{gap:18px}
+  .home-stats dd{font-size:18px}
+}
 /* 空房引导：给一个可直接点的入口 + 一人演练说明 */
 .roomempty{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:18px 14px;border:1px dashed var(--line);border-radius:10px;background:var(--panel2);box-shadow:var(--panel-highlight,none)}
 .roomempty .re-title{font-weight:700;color:var(--tx)}
