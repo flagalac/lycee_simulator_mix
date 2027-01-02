@@ -1,5 +1,6 @@
 # 49 · 下一期开发计划（v4.0 第七期：闭环补齐 + 扩卡 + `nextWakeup` 草案）
 
+> 状态：**已交付**（T-056~T-062 全部落地；T-062 `nextWakeup` 后续扩卡见 `docs/50` T-069；后续期见 `docs/50`）
 > 编制时间：2026-12-31（基于 `main` `88e0f78`，前序计划 [48-next-phase-plan.md](48-next-phase-plan.md) 已全量交付并合入 `main`）。
 > 唯一真源约束：验收基线见 [../AGENTS.md](../AGENTS.md) §3，op 全集见 [03-architecture.md](03-architecture.md)。
 

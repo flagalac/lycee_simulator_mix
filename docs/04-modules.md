@@ -24,11 +24,11 @@
 | 模块 | 内容 | 依赖 | 优先级 | 状态 | 已交付 | 剩余项 |
 |---|---|---|---|---|---|---|
 | M1 | 构筑器增强 | cards.json | P0 | ✅ v0.3 完成 | 搜索/分页/过滤/高级语法/统计/cost 曲线/导入导出/变体折叠/近似搜索/**右键「删此卡全部」(extras.js)** | 无 |
-| M2 | 对战桌面完善 | api.php ops | P0 | ✅ v0.4 完成（v0.5 补点击回执, v0.6 补公开徽标, v0.8 补观战门禁+离开房间） | **全部 op**（清单见 `docs/03-architecture.md`，现 55 个）curl 实测 + 前端 UI 全接入（右键菜单 stack/marker/reveal/undo、顶栏 roll/coin、marker/stack 渲染、横置 ⟳ 徽标、手牌扇形-重叠切换）+ v0.5 toast 操作回执 + **v0.6 公开徽标 👁(服务端 revealedIds 回传 + extras.js 渲染)** + **v0.8 `act=leave` 座位释放（HTTP 接口，非 op）+ `applySeatGating()` 观战门禁进桌即禁用 8 个玩家专属按钮 + 顶栏「观战中」徽章** + v1.2 判定 + v1.3 回合流程 + v1.6 `[T]` 原地横置 + v2.3 列式布局 + v2.4 宣言区 + v2.5 顶栏 IA + v3.0 规则引擎 | 无 |
-| M3 | 卡牌详情视图 | cards.json | P1 | ✅ v0.4 完成（v0.8 交互重构） | detail.js 点击常驻大图面板（四类卡排版、`[雪]` 占位替换官方图标、盖伏卡只显卡背）+ hover tip（列表行/卡组 tile）+ **v0.8 非模态浮层（零尺寸容器 + pointer-events 分层，不再遮挡下方按钮）/ 按锚点定位 / mouseleave 自动关闭 / Q&A 折叠（默认收起, hover tip 移除 Q&A）** | 桌面卡 hover 接入（当前桌面卡为点击弹面板） |
-| M4 | 中文卡名/界面 | 外部翻译数据 | P1 | ✅ v0.4 完成 | 属性名中文化、界面文案全中文、zh.js 覆盖机制（列表行/hover/详情三处中文化, 文件缺失静默） | 无 —— 中文卡名内容 Master 2026-11-11 取消，机制保留不启用；卡背素材见 `.collab/outbox/cb/20261111-from-wb-cardback-asset-handoff.md` |
-| M5 | 规则辅助层 | M1+M2 | P2 | ✅ v0.4 完成（v3.0 规则引擎） | 费用角标/battle 浮窗/回合指示/牌堆预警/一键整理/总开关, 全部非阻断可关 + **v3.0 规则引擎（`web/engine/{geom,effects,snapshot,validate}.js` 四模块纯函数 + `rules.js` 按卡解释；只读解释器，不自动结算）** + v3.2 位置记法结构化解析 | 无（费用判定已按 EX 最大流落地，见 `docs/46 §1.5`；下一期候选见 `docs/48-next-phase-plan.md`） |
-| M6 | 部署上线 | — | P1 | ⬜ 未开工 | 本地 PHP 跑通, 公网未部署 | CentOS + Apache/Nginx + PHP-FPM 上线（**Master 明确暂缓**） |
+| M2 | 对战桌面完善 | api.php ops | P0 | ✅ v0.4 完成（v0.5 补点击回执, v0.6 补公开徽标, v0.8 补观战门禁+离开房间） | **全部 op**（清单见 `docs/03-architecture.md`，现 56 个）curl 实测 + 前端 UI 全接入（右键菜单 stack/marker/reveal/undo、顶栏 roll/coin、marker/stack 渲染、横置 ⟳ 徽标、手牌扇形-重叠切换）+ v0.5 toast 操作回执 + **v0.6 公开徽标 👁(服务端 revealedIds 回传 + extras.js 渲染)** + **v0.8 `act=leave` 座位释放（HTTP 接口，非 op）+ `applySeatGating()` 观战门禁进桌即禁用 8 个玩家专属按钮 + 顶栏「观战中」徽章** + v1.2 判定 + v1.3 回合流程 + v1.6 `[T]` 原地横置 + v2.3 列式布局 + v2.4 宣言区 + v2.5 顶栏 IA + v3.0 规则引擎 | 无 |
+| M3 | 卡牌详情视图 | cards.json | P1 | ✅ v0.4 完成（v0.8 交互重构） | detail.js 点击常驻大图面板（四类卡排版、`[雪]` 占位替换官方图标、盖伏卡只显卡背）+ hover tip（列表行/卡组 tile）+ **v0.8 非模态浮层（零尺寸容器 + pointer-events 分层，不再遮挡下方按钮）/ 按锚点定位 / mouseleave 自动关闭 / Q&A 折叠（默认收起, hover tip 移除 Q&A）** + 桌面卡 hover 接入（v0.6 extras.js）+ 默认卡背 `web/cardback.webp`（四模块统一） | 无 |
+| M4 | 中文卡名/界面 | 外部翻译数据 | P1 | ✅ v0.4 完成 | 属性名中文化、界面文案全中文、zh.js 覆盖机制（列表行/hover/详情三处中文化, 文件缺失静默） | 无 —— 中文卡名内容 Master 2026-11-11 取消，机制保留不启用；卡背素材已接入（`web/cardback.webp`，旧素材 `web/sleeves/lycee-overture-official-back.jpg` 保留） |
+| M5 | 规则辅助层 | M1+M2 | P2 | ✅ v0.4 完成（v3.0 规则引擎） | 费用角标/battle 浮窗/回合指示/牌堆预警/一键整理/总开关, 全部非阻断可关 + **v3.0 规则引擎（`web/engine/{geom,effects,snapshot,validate}.js` 四模块纯函数 + `rules.js` 按卡解释；只读解释器，不自动结算）** + v3.2 位置记法结构化解析 | 无（费用判定已按 EX 最大流落地，见 `docs/46 §1.5`；剩余候选见 `docs/50 §2`（T-068/T-069/T-070）） |
+| M6 | 部署上线 | — | P1 | ✅ 已上线（2027-01-02） | 生产环境：AWS EC2 + 宝塔 Docker（lnmp / PHP 7.4）+ nginx 白名单 + Let's Encrypt HTTPS；公网入口 https://lycee.moetcg.club/ | 运维维护（证书续期 / 容器内更新 / 线上数据备份） |
 | M7 | 房间持久化/断线重连 | api.php | P2 | ✅ 完成 | **6h 无活动直接删除**（v1.5 起，不再归档；api.php 节流 GC + `tools/clean_rooms.php`）+ **会话持久化/断线重连 + 观战只读链接 + 连接中断可见化 + rev=0 全量一致性** | 无 |
 
 ---
@@ -68,7 +68,7 @@ ap>=4 dp:3 sp:2 ex:2 cost:月      数值/cost 过滤
 - [x] 顶栏 roll/coin/undo 按钮 + 手牌排列切换（扇形/重叠, 存 localStorage）
 - [x] marker 卡角计数徽标（多标记纵向排列, 归零移除）、stack 叠放偏移 3px/张
 - [x] 横置 ⟳ 徽标
-- [x] `cards.zh.json` 之外全部与服务端 op 对齐（v0.4 当时 18 op；当前共 **29 op**）
+- [x] `cards.zh.json` 之外全部与服务端 op 对齐（v0.4 当时 18 op；当前 op 全集见 `docs/03-architecture.md`，56 个）
 
 **已完成（v0.5 集成测试轮修复，均由 `tools/ui_flow_check.js` 发现）**：
 - [x] **操作回执 toast**（`toast()` 统一实现）：保存/新建/删除卡组、导入、复制导出、刷新房间、
@@ -138,7 +138,8 @@ ap>=4 dp:3 sp:2 ex:2 cost:月      数值/cost 过滤
 `cards.zh.json` 覆盖机制（文件不存在时静默跳过无报错；存在时列表行 / hover tip / 详情面板三处均显示「中文主显 + 日文小字」）。
 格式示例见 `web/cards.zh.json.example`。
 **待办**：无 —— 中文卡名内容已由 Master 2026-11-11 取消，覆盖机制保持「已交付但不启用」。
-**卡背**：官方原图已落盘 `web/sleeves/lycee-overture-official-back.jpg`（T-004，200×279）；接入待 CB，见 `.collab/outbox/cb/20261111-from-wb-cardback-asset-handoff.md`。
+**卡背**：官方原图已落盘 `web/sleeves/lycee-overture-official-back.jpg`（T-004，200×279）；
+**2027-01-02 起默认卡背为 `web/cardback.webp`（Lycee TCG 深蓝金徽记，400×560，四模块统一）**，旧素材保留未删。
 
 **验收**：zh.json 存在时卡名显示中文、原日文以小字保留。
 
@@ -153,17 +154,30 @@ M5 为可选软辅助层（只读提示 + 非阻断角标）；自动结算由�
 - [x] 一键整理（按属性分列, **需 confirm 后才发 op**）
 - [x] 总开关（顶栏复选框, 存 localStorage；关闭即清零 DOM + 后续 update 早退）
 
-**⚠️ 已知局限（勿当作权威规则）**：费用判定是**启发式**——Lycee 真实费用支付依赖已横置的费用区卡, 而当前服务端未记录费用区, 故用「我方场上正面未横置卡提供的属性池」近似。角标已标注「仅供参考」且可忽略。
+**⚠️ 已知局限（v0.4 软辅助阶段，勿当作权威规则）**：当时的费用判定是**启发式**——Lycee 真实费用支付依赖已横置的费用区卡, 而当时服务端未记录费用区, 故用「我方场上正面未横置卡提供的属性池」近似。
+> 📌 **演进注记（2026-12-24 / v4.0 后）**：费用判据已升级为 **EX 点数最大流模型**（`server/api.php` `costMatchError()`，`docs/46 §1.5`），
+> 付费宣言走 `chain` 原子支付，不再依赖该启发式。本段保留为 v0.4 历史记录。
 **验收**：所有辅助可一键全关，关闭后行为与纯手动模式一致。
 **实测状态（v0.4）**：开关关闭 → 零角标 / 零计算 / 指示器隐藏；重开 → 正确恢复；所有提示非阻断（0 弹窗）。
 
-## M6 · 部署（CentOS + Apache/Nginx + PHP）
+## M6 · 部署（生产已上线 · 2027-01-02）
 
-- 房间状态无数据库，`server/rooms/` 需写权限
-  （账号与卡组库可切 MySQL，见 `docs/14`；**房间状态本身仍是 JSON 文件 + `flock`**）
+> 状态历史：2026-11 曾由 Master 裁决「M6 暂时不需要」而暂缓；**该暂缓已解除，生产环境已部署上线**（原计划 CentOS + PHP-FPM 的做法作废，实际采用下述形态）。
+
+**生产环境（实际形态）**：
+
+- 入口：**https://lycee.moetcg.club/**（root = 项目 `web/`，不带 `/web/` 前缀；旧 `/web/xxx` 301 去前缀）
+- 主机：AWS EC2（`ssh aws-ec2`），宝塔面板跑在 Docker 容器 `bt`（lnmp / PHP 7.4，`php-cgi-74.sock`）；宿主机无 git/php，操作走 `docker exec bt`
+- 代码：`/www/wwwroot/lycee.moetcg.club` = `git clone --depth 1`（gitee `origin/main`）；更新方式 = 容器内 `git pull`；站点目录属主 `www`
+- nginx 白名单：站点 conf 的 extension 里 `whitelist.conf` —— `web/` 静态区 `try_files $uri $uri/ =404`（目录内无敏感物、无 `.php`，等效白名单）；唯一 fastcgi = `/server/api.php`（location 内 root 重设为项目根）
+  ⚠️ 宝塔面板「网站设置-PHP版本」必须保持关闭，开了会把 `/tools/*.php` 暴露给执行面
+- HTTPS：Let's Encrypt（ECC），容器内 `acme.sh`，证书挂到 panel vhost/cert，`nginx -s reload` 生效；续期靠容器内 `crond`
+- 写目录：`server/rooms/`、`server/store_data/`（`api.php`/`store.php` 自动 `mkdir`，被删会自愈）；`web/cards/` 本地兜底图未上传，卡图降级链 CDN → 本地 jpg(缺) → SVG 卡背
+- 线上数据（2027-01-02）：账号已迁移为 `flagalac`；19 个 public 卡组已迁入线上公共卡组库
+- 房间状态无数据库，`server/rooms/` 需写权限（账号与卡组库可切 MySQL，见 `docs/14`；**房间状态本身仍是 JSON 文件 + `flock`**）
 - 卡图走 CDN，静态站只需 web/ + server/ 两目录（<10MB 不含本地兜底图）
-- 建议：PHP-FPM + `php -l` 上线前检查；HTTPS 必须（否则 clipboard/pointer API 受限）
-**验收**：公网两台设备联机全流程跑通。
+- 线上验收（2027-01-02）：`/`、`/app.js`、`/cards.json` 均 200；`act=list` 返回 `{"ok":true,"rooms":[]}`；`/server/rooms/`、`/server/store.php`、`/.git/config` 均 404；`/web/app.js` 301；`create/join/state/leave` 冒烟通过（测试房已删）
+- 验收入口仍适用：公网两台设备联机全流程可跑通
 
 ## M7 · 房间持久化与断线重连
 
