@@ -884,12 +884,15 @@ function reserveCount(array $r, string $owner, string $kind = ''): int {
    返回 ['kind'=>类型, ...]，调用方据此执行；返回 null = 不自动执行（走提示原文）。 */
 function basicAbilityAction(string $name): ?array {
     static $MAP = [
-        // 支付主要素自己的行动状态后，移动/换位/自爆 —— 具体落点由玩家给，这里只声明「能做什么」
-        'ステップ'       => ['kind' => 'move'],        // 同列前后移动
-        'サイドステップ' => ['kind' => 'move'],        // 左右相邻移动
-        'オーダーステップ' => ['kind' => 'move'],       // 同オーダー移动
-        'ジャンプ'       => ['kind' => 'move'],        // 任意空位
-        'タッチ'         => ['kind' => 'swap'],        // 与同列未行动味方交换
+        // T-066：位移系（宣言型）—— `rel` 是合法落点的几何口径（docs/50 §2 T-066，Q2=A 选格契约）：
+        //   adj = 自身前后左右 1 格（隣接）· lr = 左右相邻 · fb = 同列前后（同列另一排）· any = 任意己方空格
+        //   规则书原文（2057-2103 / docs/37 p18-19）：対象＝未行動状態の主要素＋空き味方フィールド１つ
+        'ステップ'       => ['kind' => 'move', 'rel' => 'adj'],   // 隣接（前後左右 1 格）
+        'サイドステップ' => ['kind' => 'move', 'rel' => 'lr'],    // 左右相邻
+        'オーダーステップ' => ['kind' => 'move', 'rel' => 'fb'],   // 前後相邻（同列前后）
+        'ジャンプ'       => ['kind' => 'move', 'rel' => 'any'],   // 任意空き味方フィールド
+        'オーダーチェンジ' => ['kind' => 'swap', 'rel' => 'fb'],   // 与前后相邻味方角色交换
+        'タッチ'         => ['kind' => 'swap', 'rel' => 'fb', 'needUnacted' => true],  // 与同列未行动味方交换
         'エスケープ'     => ['kind' => 'trash-self'],  // 自爆进墓地
         'サポーター'     => ['kind' => 'support'],     // 能力值修正（supportApply）
         'チャージ'       => ['kind' => 'charge'],      // 墓地 → 角色下方（规则 2406）
@@ -2963,6 +2966,7 @@ function sanitize(array $r, string $seat): array {
         $sel = $r['selection'];
         $isAnswerer = ($seat === sstr($sel['seat'] ?? ''));
         $selKind = sstr($sel['kind'] ?? 'card');
+        $selModeOut = sstr($sel['mode'] ?? '');
         // ctx.ast / ctx.trig / ctx.forbidSpec 是服务端内部执行上下文，任何视角都不下发。
         // 回答者本人例外：只放行 ability.name/n 两个**显示用**字段（前端能力名；玩家本就
         // 知道自己在宣言哪条能力，不构成新情报），对手/观战一律整块剥掉。
@@ -2977,6 +2981,11 @@ function sanitize(array $r, string $seat): array {
         foreach (($sel['candidates'] ?? []) as $c) {
             if (!is_array($c)) continue;
             if ($selKind === 'slot') {
+                // T-066（Q2=A）：mode='cell' 只给公开格位元数据 {slot,label}；col 维持 {col,label,count,anchor?}
+                if ($selModeOut === 'cell') {
+                    $cands[] = ['slot' => sstr($c['slot'] ?? ''), 'label' => sstr($c['label'] ?? '')];
+                    continue;
+                }
                 $row = ['col' => (int)($c['col'] ?? 0), 'label' => sstr($c['label'] ?? ''), 'count' => (int)($c['count'] ?? 0)];
                 if ($isAnswerer && isset($c['anchor']) && is_array($c['anchor'])) {
                     $row['anchor'] = ['seat' => sstr($c['anchor']['seat'] ?? ''), 'slot' => sstr($c['anchor']['slot'] ?? '')];
@@ -4461,8 +4470,32 @@ function selectionPrecheck(array $r, string $seat, array $op): string {
     $count = max(1, (int)($sel['count'] ?? 1));
 
     // T-049：selection.kind='slot'（mode='col'）严格校验 cols，且与 ids 互斥（绝不静默择一）。
+    // T-066（Q2=A）：mode='cell' 严格校验 cells（格位字母），与 ids/cols 互斥。
     if ($kind === 'slot') {
+        $mode = sstr($sel['mode'] ?? 'col');
+        if ($mode === 'cell') {
+            if (array_key_exists('ids', $op) || array_key_exists('cols', $op))
+                return '选格时不能同时传 ids / cols 参数';
+            $cells = $op['cells'] ?? null;
+            if (!is_array($cells)) return '请选择要移动到的格位';
+            $cells = array_values($cells);
+            if (count($cells) !== $count) return '请选择恰好 ' . $count . ' 个格位';
+            $allowedCells = [];
+            foreach (($sel['candidates'] ?? []) as $c) {
+                if (is_array($c) && isset($c['slot'])) $allowedCells[sstr($c['slot'])] = true;
+            }
+            $seenCell = [];
+            foreach ($cells as $one) {
+                if (!is_string($one)) return '所选格位无效';
+                $sl = strtoupper($one);
+                if (!isset($allowedCells[$sl])) return '所选格位不在候选内';
+                if (isset($seenCell[$sl])) return '同一格位不能重复选择';
+                $seenCell[$sl] = true;
+            }
+            return '';
+        }
         if (array_key_exists('ids', $op)) return '选列时不能同时传 ids 参数';
+        if (array_key_exists('cells', $op)) return '选列时不能同时传 cells 参数';
         $cols = $op['cols'] ?? null;
         if (!is_array($cols)) return '请选择要作用的一列';
         $cols = array_values($cols);
@@ -4652,6 +4685,178 @@ function colSelectionBuild(array $r, string $seat, array $item, array $ab, strin
         ],
         'expiresRev' => (int)($r['rev'] ?? 0) + 1,
     ];
+}
+
+/* ── T-066（Q2=A）：位移系基本能力的合法落点 + 选格 selection（mode='cell'）───
+   rel 口径（与 basicAbilityAction 的映射同源）：
+     adj = 前后左右 1 格（隣接）· lr = 左右相邻 · fb = 同列前后（同列另一排）· any = 任意己方空格
+   候选由服务端全量列出（只列合法空位 / 可交换对象），玩家通过 selectTarget {cells:[slot]} 自己选；
+   服务端不替玩家挑落点（AGENTS §0）。几何一律复用 fieldNeighbors / SLOTS 与同一坐标表，不另造格位表。 */
+function moveAbilityCells(string $seat, string $slot, string $rel): array
+{
+    static $pos = ['G' => [0, 0], 'H' => [1, 0], 'I' => [2, 0], 'J' => [0, 1], 'K' => [1, 1], 'L' => [2, 1]];
+    if (!isset($pos[$slot])) return [];
+    [$c, $r] = $pos[$slot];
+    $out = [];
+    if ($rel === 'any') {
+        foreach (array_keys($pos) as $s) if ($s !== $slot) $out[] = $s;
+        return $out;
+    }
+    if ($rel === 'lr') {
+        foreach ($pos as $s => [$pc, $pr]) if ($pr === $r && abs($pc - $c) === 1) $out[] = $s;
+        return $out;
+    }
+    if ($rel === 'fb') {
+        foreach ($pos as $s => [$pc, $pr]) if ($pc === $c && $pr !== $r) $out[] = $s;
+        return $out;
+    }
+    // adj：直接复用 fieldNeighbors（物理邻接，只保留同座位＝味方フィールド）
+    foreach (fieldNeighbors($seat, $slot) as $p) {
+        $ps = sstr($p['seat'] ?? ''); $psl = sstr($p['slot'] ?? '');
+        if ($ps === $seat && isset($pos[$psl])) $out[] = $psl;
+    }
+    return array_values(array_unique($out));
+}
+
+/**
+ * 位移系基本能力（move/swap）的合法性校验 + 候选列表（只读，不改状态）。
+ * 返回 ['err'=>'', 'cands'=>[['slot'=>'H','label'=>'H'],...], 'text'=>能力原文, 'n'=>能力序号(用于回合次数)]；
+ * err 非空 = 拒绝（写入 secret.warn，rev 不变不压快照由调用方保证——本函数只读）。
+ */
+function moveAbilityPrepare(array $r, string $seat, int $mainI, string $name, array $act): array
+{
+    $fail = function (string $msg): array { return ['err' => $msg, 'cands' => [], 'text' => '', 'n' => -1]; };
+    $card = null;
+    foreach (($r['zones'][$seat]['field'] ?? []) as $c) {
+        if ((int)($c['i'] ?? 0) === $mainI) { $card = $c; break; }
+    }
+    if ($card === null) return $fail('这个角色不在自己场上');
+    $lay = sstr($card['layer'] ?? '');
+    if ($lay === '') $lay = cardLayer(sstr($card['c'] ?? ''));
+    if ($lay !== 'char') return $fail('只有角色可以使用这个能力');
+    // 卡面必须真的有这条基本能力（防伪造 name 绕过）
+    $list = lycee_card_abilities(sstr($card['c'] ?? ''));
+    $sameIdx = [];
+    $text = '';
+    foreach ($list as $idx => $ab) {
+        if (sstr($ab['name'] ?? '') !== $name) continue;
+        $sameIdx[] = $idx;
+        if ($text === '') $text = sstr($ab['text'] ?? '');
+    }
+    if (!$sameIdx) return $fail('这个角色没有「' . $name . '」这条能力');
+    if (!empty($card['dn'])) return $fail('处于ダウン状态的角色不能使用能力');
+    if ((int)($card['r'] ?? 0) === 1) return $fail('这个角色已经行动过了，无法使用能力');
+    if (battleOf($r) !== null) return $fail('战斗中不能使用这个能力');
+    if (sstr($r['turn']['tp'] ?? '') !== $seat) return $fail('「' . $name . '」只能在自己的回合使用');
+    if (sstr($r['turn']['phase'] ?? '') !== 'main') return $fail('「' . $name . '」只能在自己的主阶段使用');
+    if (charHasForbid($r, $seat, $card, 'noMove')) return $fail('这个角色不能被移动');
+    // 重複の制限 / 1 ターンに 1 回：同名能力每份本回合各 1 次（有两份同名 → 2 次，与规则 NOTES 一致）
+    $sameIdx = array_values(array_unique(array_map('intval', $sameIdx)));
+    $used = 0;
+    foreach ($sameIdx as $idx) $used += abilityUsedCount($r, $seat, $mainI, $idx);
+    if ($used >= count($sameIdx)) return $fail('这个能力本回合已经使用过了');
+    $cur = sstr($card['slot'] ?? '');
+    if (!in_array($cur, SLOTS, true)) return $fail('这个角色不在格位上');
+    $kind = sstr($act['kind'] ?? '');
+    $cells = moveAbilityCells($seat, $cur, sstr($act['rel'] ?? ''));
+    $needUnacted = !empty($act['needUnacted']);
+    $want = [];
+    if ($kind === 'swap') {
+        foreach (($r['zones'][$seat]['field'] ?? []) as $c2) {
+            $i2 = (int)($c2['i'] ?? 0);
+            if ($i2 <= 0 || $i2 === $mainI) continue;
+            $l2 = sstr($c2['layer'] ?? '');
+            if ($l2 === '') $l2 = cardLayer(sstr($c2['c'] ?? ''));
+            if ($l2 !== 'char') continue;
+            $s2 = sstr($c2['slot'] ?? '');
+            if (!in_array($s2, $cells, true)) continue;
+            if (!empty($c2['dn'])) continue;
+            if ($needUnacted && (int)($c2['r'] ?? 0) !== 0) continue;
+            if (charHasForbid($r, $seat, $c2, 'noMove')) continue;
+            $want[$s2] = true;
+        }
+    } else {
+        foreach ($cells as $s) {
+            if (slotCharAnywhere($r['zones'][$seat] ?? [], $s) !== null) continue;
+            $want[$s] = true;
+        }
+    }
+    $cands = [];
+    foreach (SLOTS as $s) if (isset($want[$s])) $cands[] = ['slot' => $s, 'label' => $s];
+    if (!$cands) return ['err' => ($kind === 'swap' ? '没有可以交换的对象' : '没有可以移动到的空位'),
+        'cands' => [], 'text' => $text, 'n' => -1];
+    return ['err' => '', 'cands' => $cands, 'text' => $text, 'n' => (int)$sameIdx[0]];
+}
+
+function cellSelectionBuild(array $r, string $seat, int $mainI, string $name, string $text, array $cands, array $act, int $abIdx): array
+{
+    $kind = sstr($act['kind'] ?? '');
+    $rows = [];
+    foreach ($cands as $cd) {
+        $sl = sstr($cd['slot'] ?? '');
+        if ($sl === '') continue;
+        $rows[] = ['slot' => $sl, 'label' => sstr($cd['label'] ?? $sl)];
+    }
+    return [
+        'id' => 'sel|' . ((int)($r['rev'] ?? 0) + 1) . '|' . $mainI,
+        'seat' => $seat,
+        'source' => 'ability',
+        'kind' => 'slot',
+        'mode' => 'cell',
+        'candidates' => $rows,
+        'count' => 1,
+        'prompt' => '能力「' . $name . '」：' . ($kind === 'swap' ? '请选择要交换的角色所在格位' : '请选择要移动到的格位'),
+        'raw' => $text,
+        'ctx' => [
+            'ability' => ['i' => $mainI, 'name' => $name, 'n' => $abIdx],
+            'move' => ['i' => $mainI, 'name' => $name, 'kind' => $kind, 'n' => $abIdx],
+        ],
+        'expiresRev' => (int)($r['rev'] ?? 0) + 1,
+    ];
+}
+
+/**
+ * 选格结算：把主要素移到 pickedSlot（move）或与 pickedSlot 上的己方角色交换（swap）。
+ * 此时才付使用代偿（主要素 → 已行动 r=1）并记次数（与规则「目标选定后支付代偿」同序）。
+ * 返回 '' = 成功；非空 = 无法执行（调用方回退「需手动处理」）。
+ */
+function moveAbilityResolve(array &$r, string $seat, int $mainI, string $pickedSlot, string $kind, string $name, int $abIdx): string
+{
+    if (!in_array($pickedSlot, SLOTS, true)) return '目标格位无效';
+    $mk = null;
+    foreach (($r['zones'][$seat]['field'] ?? []) as $k => $c) {
+        if ((int)($c['i'] ?? 0) === $mainI) { $mk = $k; break; }
+    }
+    if ($mk === null) return '主要素不在自己场上';
+    $from = sstr($r['zones'][$seat]['field'][$mk]['slot'] ?? '');
+    if ($kind === 'swap') {
+        $tk = null; $tI = 0;
+        foreach (($r['zones'][$seat]['field'] ?? []) as $k => $c) {
+            if ($k === $mk) continue;
+            if (sstr($c['slot'] ?? '') !== $pickedSlot) continue;
+            $l2 = sstr($c['layer'] ?? '');
+            if ($l2 === '') $l2 = cardLayer(sstr($c['c'] ?? ''));
+            if ($l2 !== 'char') continue;
+            $tk = $k; $tI = (int)($c['i'] ?? 0); break;
+        }
+        if ($tk === null || $tI <= 0) return '目标格位上没有可交换的角色';
+        if (charHasForbid($r, $seat, $r['zones'][$seat]['field'][$tk], 'noMove')) return '对方角色不能被移动';
+        $r['zones'][$seat]['field'][$mk]['slot'] = $pickedSlot;
+        $r['zones'][$seat]['field'][$tk]['slot'] = $from;
+        $r['zones'][$seat]['field'][$mk]['r'] = 1;       // 使用代偿：主要素转已行动
+        relayItems($r, $seat, $seat, $mainI, 'field', $pickedSlot);
+        relayItems($r, $seat, $seat, $tI, 'field', $from);
+        addLog($r, $seat, '能力「' . $name . '」：角色 ' . $mainI . ' 与 ' . $tI
+            . ' 交换位置（' . $from . ' ↔ ' . $pickedSlot . '）', 'activation');
+    } else {
+        if (slotCharAnywhere($r['zones'][$seat] ?? [], $pickedSlot) !== null) return '目标格位已被占用';
+        $r['zones'][$seat]['field'][$mk]['slot'] = $pickedSlot;
+        $r['zones'][$seat]['field'][$mk]['r'] = 1;       // 使用代偿：主要素转已行动
+        relayItems($r, $seat, $seat, $mainI, 'field', $pickedSlot);
+        addLog($r, $seat, '能力「' . $name . '」：角色 ' . $mainI . ' 从 ' . $from . ' 移动到 ' . $pickedSlot, 'activation');
+    }
+    if ($abIdx >= 0) abilityMarkUsed($r, $seat, $mainI, $abIdx);
+    return '';
 }
 
 /* ── S2b-4 / S2b-5 / T-049：宣言型能力的「禁止标记自动结算」白名单 ──────────
@@ -6242,6 +6447,32 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 continue;
             }
         }
+        // T-066：位移系基本能力（move/swap）的合法性校验放在压快照之前 —— 被拒不压快照、rev 不变
+        // （与 chainPrecheck / movePosDeny 同构）。非位移系能力维持原路径，一字不动。
+        if ($t === 'ability') {
+            $idsA = $op['ids'] ?? [];
+            if (is_array($idsA) && $idsA && is_scalar($idsA[0])) {
+                $mainIA = (int)$idsA[0];
+                $nameA = sstr($op['name'] ?? '');
+                if ($nameA === '') {
+                    foreach (($r['zones'][$seat]['field'] ?? []) as $cA) {
+                        if ((int)($cA['i'] ?? 0) !== $mainIA) continue;
+                        $listA = lycee_card_abilities(sstr($cA['c'] ?? ''));
+                        $nA = (int)($op['n'] ?? -1);
+                        if ($nA >= 0 && $nA < count($listA)) $nameA = sstr($listA[$nA]['name'] ?? '');
+                        break;
+                    }
+                }
+                $actA = ($nameA !== '') ? basicAbilityAction($nameA) : null;
+                if (is_array($actA) && in_array(sstr($actA['kind'] ?? ''), ['move', 'swap'], true)) {
+                    $prepA = moveAbilityPrepare($r, $seat, $mainIA, $nameA, $actA);
+                    if ($prepA['err'] !== '') {
+                        $secret['warn'][] = ['op' => 'ability', 'ids' => [$mainIA], 'msg' => $prepA['err']];
+                        continue;
+                    }
+                }
+            }
+        }
         // S2a：grantAbility / forbidEffect 字段白名单与目标校验（压快照之前分流，非法输入不改 state/rev）。
         if ($t === 'grantAbility' || $t === 'forbidEffect') {
             $gfChk = grantForbidPrecheck($r, $seat, $op);
@@ -7014,10 +7245,23 @@ function applyOps(array &$r, string $seat, array $ops): array {
                         break;
                     case 'move':
                     case 'swap':
+                        // T-066（Q2=A）：位移系基本能力真执行 —— 服务端只算候选并挂 selection（mode='cell'），
+                        // 由玩家选格（selectTarget {cells:[slot]}）后结算；绝不替玩家挑落点（AGENTS §0）。
+                        if (($r['selection'] ?? null) !== null) {
+                            $msg = '当前已经有一个等待选择的目标，请先完成它';
+                            break;
+                        }
+                        $prep = moveAbilityPrepare($r, $seat, $mainI, $name, $act);
+                        if ($prep['err'] !== '') { $msg = $prep['err']; break; }
+                        $r['selection'] = cellSelectionBuild($r, $seat, $mainI, $name,
+                            sstr($prep['text'] ?? ''), $prep['cands'], $act, (int)($prep['n'] ?? -1));
+                        addLog($r, $seat, '能力「' . $name . '」：请选择'
+                            . ($act['kind'] === 'swap' ? '要交换的角色所在格位' : '移动到的格位'));
+                        break;
                     case 'charge':
                     case 'battle-flag':
-                        // 这些要么需要玩家指定具体落点（move/swap/charge），要么只是给战斗加标记。
-                        // 统一走「提示原文 + 一个明确的下一步」——不猜落点，也不假装已经做完。
+                        // 这些要么需要玩家指定具体落脚（charge），要么只是给战斗加标记。
+                        // 统一走「提示原文 + 一个明确的下一步」——不猜，也不假装已经做完。
                         addLog($r, $seat, '能力「' . $name . '」：请按此能力的效果手动处理'
                             . ($act['kind'] === 'battle-flag' ? '（系统已在战斗判定中考虑该能力的标记）' : ''));
                         break;
@@ -7475,6 +7719,27 @@ function applyOps(array &$r, string $seat, array $ops): array {
                         $rawTxt = sstr($sel['raw'] ?? '');
                         if ($rawTxt !== '') addLog($r, $seat, '需手动处理：' . $rawTxt, 'activation');
                     }
+                    break;
+                }
+
+                // T-066（Q2=A）：selection.kind='slot'（mode='cell'）选格结算（位移系基本能力）
+                // 合法性（cells 数量/在候选内/类型）已由 selectionPrecheck 在压快照前校验。
+                if ($selKind === 'slot' && $selMode === 'cell') {
+                    $cells = is_array($op['cells'] ?? null) ? array_values($op['cells']) : [];
+                    $pickedSlot = (isset($cells[0]) && is_string($cells[0])) ? strtoupper($cells[0]) : '';
+                    $mv = (isset($ctx['move']) && is_array($ctx['move'])) ? $ctx['move'] : [];
+                    $mvI = (int)($mv['i'] ?? 0);
+                    $mvName = sstr($mv['name'] ?? '');
+                    $mvKind = sstr($mv['kind'] ?? '');
+                    $mvN = (int)($mv['n'] ?? -1);
+                    $mvErr = ($mvI > 0 && $pickedSlot !== '')
+                        ? moveAbilityResolve($r, $seat, $mvI, $pickedSlot, $mvKind, $mvName, $mvN)
+                        : '无法执行该选择';
+                    if ($mvErr !== '') {
+                        $rawTxt = sstr($sel['raw'] ?? '');
+                        addLog($r, $seat, '需手动处理：' . ($rawTxt !== '' ? $rawTxt : $mvErr), 'activation');
+                    }
+                    triggerResolveAll($r, $seat, 'immediate');
                     break;
                 }
 

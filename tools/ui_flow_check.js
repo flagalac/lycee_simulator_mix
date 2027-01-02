@@ -4493,6 +4493,35 @@ function tapOps(w) {
       && JSON.stringify(wireSL[0].cols) === '[2]' && !('ids' in wireSL[0]),
       'kind=slot 复用 modal 与 shownSelIds 去重，且 wire 互斥传 cols 不传 ids');
 
+    /* ── T66-U01（T-066）：selection.kind='slot'（mode='cell'）选格弹窗与 wire ── */
+    sent35.length = 0;
+    w35.eval(`S.selection = {
+      id: 'sel|t66|1', seat: mySeat(), kind: 'slot', mode: 'cell', count: 1,
+      prompt: '能力「ステップ」：请选择要移动到的格位',
+      raw: '',
+      candidates: [
+        { slot: 'I', label: 'I' },
+        { slot: 'K', label: 'K' }
+      ],
+      ctx: { ability: { name: 'ステップ', n: 0 } }
+    }; renderTable();`);
+    await sleep(120);
+    const cellBtns = Array.from(w35.document.querySelectorAll('.sel-cell-btn'));
+    const cellTexts = cellBtns.map(b => b.textContent.trim());
+    if (cellBtns[1]) cellBtns[1].dispatchEvent(new w35.MouseEvent('click', { bubbles: true }));
+    await sleep(250);
+    const wireT66U = sent35.filter(o => o && o.op === 'selectTarget');
+    w35.eval('S.selection = null; startPolling();');
+    chk('T66-U01', 'T-066 选格弹窗：渲染 2 枚 .sel-cell-btn（含格位与方位标签），点击发 {op:"selectTarget",cells:["K"]} 且无 ids/cols',
+      '2 枚按钮文本含 I/K 与 前·右/后·中；点击第二枚发出 {"op":"selectTarget","cells":["K"]}',
+      `btns=${JSON.stringify(cellTexts)} wire=${JSON.stringify(wireT66U)}`,
+      cellBtns.length === 2
+      && cellTexts[0].includes('I') && cellTexts[0].includes('前·右')
+      && cellTexts[1].includes('K') && cellTexts[1].includes('后·中')
+      && wireT66U.length === 1 && wireT66U[0].op === 'selectTarget'
+      && JSON.stringify(wireT66U[0].cells) === '["K"]' && !('ids' in wireT66U[0]) && !('cols' in wireT66U[0]),
+      'mode=cell 与 mode=col 共用 modal / shownSelIds 去重；wire 只传 cells，与 ids/cols 互斥');
+
     /* ── T57-01 ~ T57-04（T-057）：主动能力开链 + 手牌费用 costIds + G1 道具能力 + 基本能力 + fb/gr 状态角标 ── */
     w35.eval('clearInterval(polling);');
     // 先把 rm35 房间本身切到 auto（避免 T57-01 的真实服务端回包把 S.mode 冲回 manual，引发 T57-02 竞态）

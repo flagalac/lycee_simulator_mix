@@ -78,3 +78,22 @@
 2. T-066 位移系真执行（Q2=A 选格契约草案先行）、T-068 战斗关键词 + `サイドアタック` 格位映射核对（Q4）、T-069 `nextWakeup` 扩卡与手牌宣言能力草案、T-070 构筑器统计与日志筛选。
 3. AI 战斗中的 EV 宣言（规则 1850 允许）保守未做，只走完已开链；要 AI 战斗中打事件另立任务。
 4. 前端细节：拖拽中 `.slot-legal` 可能被 `renderTable` 重绘冲掉（仅视觉）；支援高亮为「战斗期间常亮」，如需「进入支援流程才亮」可切换；真机主题观感待浏览器肉眼验收。
+
+---
+
+## 6. T-066 交付记录（2027-01-02）
+
+> 口径：**Q2=A**（`docs/50 §3`）—— 扩展 `selection.kind='slot'` 支持 `mode='cell'`，与 `mode='col'` 共用 `selectTarget`。任务卡见 `.collab/tasks/T-066.md`。
+
+| 层 | 落点 |
+|---|---|
+| **A 域** `server/api.php` | ① `basicAbilityAction()` 给 ステップ(adj)/サイドステップ(lr)/オーダーステップ(fb)/ジャンプ(any)/オーダーチェンジ(swap fb)/タッチ(swap fb+needUnacted) 补 `rel`；② 新增 `moveAbilityCells()` / `moveAbilityPrepare()` / `cellSelectionBuild()` / `moveAbilityResolve()`；③ `selectionPrecheck()` 增加 mode=cell 分支（`cells` 与 `ids`/`cols` 严格互斥）；④ `sanitize()` 对 mode=cell 只输出公开 `{slot,label}`，`ctx` 仅回答者见 `{name,n}`；⑤ 压快照前对 move/swap 能力预检（被拒 `secret.warn`、`rev` 不变不压快照）；⑥ `case 'ability'` move/swap 分支挂 selection（服务端不挑落点）；⑦ `case 'selectTarget'` cell 分支结算：移位/换位 + 使用代偿 `r=1` + `abilityMarkUsed` + `relayItems` 道具随行 + 日志（无规则行号）。守门：己方场上 char / 未ダウン / 未行动 / 自己回合 main 阶段 / 非バトル中 / `noMove` / 卡面确有该能力 / 同名份数回合上限。 |
+| **B 域** `web/app.js` | `maybeSelectionPrompt()` 新增 `sel.kind==='slot' && sel.mode==='cell'` 弹窗：渲染 `.sel-cell-btn`（`data-slot`，文本 `格位 · SLOT_LABEL` 方位，如 `K · 后·中`），点击发 `{op:'selectTarget', cells:[slot]}`；复用 `modal()` 与 `shownSelIds` 去重。 |
+| **D 域** `tools/e2e_check.js` | 新增 `T66-01~T66-10`（10 条）：选格 selection 脱敏/对手剥离 `ctx`、选格校验（非候选/混传/缺 cells/空/非回答者）、ステップ/サイドステップ/ジャンプ/オーダーステップ/タッチ 正向、已行动/非主阶段/非自己回合/战斗/`noMove` 拒绝、undo 两级回滚、`オーダーチェンジ` 卡池 0 张守门。`GI-08`：`charHasForbid` 读口 10→13（`wrapped 11→14`，源码级计数同步）。 |
+| **D 域** `tools/ui_flow_check.js` | 新增 `T66-U01`：mode=cell 选格弹窗 `.sel-cell-btn` ×2 与 wire `{"op":"selectTarget","cells":["K"]}`（无 `ids`/`cols`）。 |
+| **E 域** | `AGENTS.md §3` 基线：`ui_flow 203→204` · `e2e 489→499`；`.collab/tasks/T-066.md` 契约全文；本记录。 |
+
+**实测与边界**：
+- 卡池实测（`web/cards.json`）：`オーダーチェンジ` **0 张**（与 `§5 T-067` 同源）—— 映射与 swap 路径按通用逻辑保留，e2e 只做「卡面没有该能力 → 拒绝」守门负例，不伪造卡测；`タッチ` 与 `オーダーチェンジ` 共用 swap+fb 路径（T66-08 已覆盖 交换 + 目标未行动条件）。
+- 规则时机：OVERTURE `1100` 明写四条位移基本能力「自分がＴＰのメインフェイズ / バトル中に使用できない / １ターンに１回まで使用可能」；`タッチ`/`ジャンプ` 仅存于旧版 `docs/37 p18-19`（卡池仍有卡），按旧版原文实现（タッチ＝同列其他味方且双方未行动；ジャンプ＝任意空き味方）。
+- 移动诱发：引擎当前未注册「移動したとき」时机，本闭环结算后调用 `triggerResolveAll`，不另造时点（不猜）。

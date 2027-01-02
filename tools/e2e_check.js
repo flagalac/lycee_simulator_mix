@@ -8692,14 +8692,15 @@ echo json_encode([
     {
       const src = phpStripComments(fs.readFileSync(path.join(ROOT, 'server', 'api.php'), 'utf8'));
       const bare = (src.match(/(?<![A-Za-z_])hasForbid\(/g) || []).length;   // 函数定义 + charHasForbid 内那一次
-      // 函数定义 + 10 个读口（原 GI/S2b-2 的 6 个 + T-046 noMove + T-053 EV-0583 + T-055 abilityForbidCardSelection + T-060 CH-5329 triggerResolveOne）
+      // 函数定义 + 13 个读口（原 GI/S2b-2 的 6 个 + T-046 noMove + T-053 EV-0583 + T-055 abilityForbidCardSelection
+      //   + T-060 CH-5329 triggerResolveOne + T-066 位移系 3 处：prepare 主要素 / prepare 交换对象 / resolve 再校验）
       const wrapped = (src.match(/charHasForbid\(/g) || []).length;
       const itemFn = (src.match(/function itemForbidTags\(/g) || []).length;
       const slotUse = /function itemForbidTags[\s\S]*?slotItems\(/.test(src); // 派生必须复用既有 slotItems
-      chk('GI-08', '读口逐个守门（源码级）：10 个读口全走 charHasForbid，hasForbid 本体未改',
-        '去注释后：裸 hasForbid( 恰 2 处（定义 + charHasForbid 内那一次）、charHasForbid( 恰 11 处（定义 + 10 读口）、itemForbidTags 存在且复用 slotItems()',
+      chk('GI-08', '读口逐个守门（源码级）：13 个读口全走 charHasForbid，hasForbid 本体未改',
+        '去注释后：裸 hasForbid( 恰 2 处（定义 + charHasForbid 内那一次）、charHasForbid( 恰 14 处（定义 + 13 读口）、itemForbidTags 存在且复用 slotItems()',
         `bare=${bare}；charHasForbid=${wrapped}；itemForbidTags=${itemFn}；usesSlotItems=${slotUse}`,
-        bare === 2 && wrapped === 11 && itemFn === 1 && slotUse,
+        bare === 2 && wrapped === 14 && itemFn === 1 && slotUse,
         '任何一处读口退回 hasForbid( → 裸计数 > 2 → 本断言翻红');
     }
   }
@@ -11338,6 +11339,247 @@ echo json_encode([
         && JSON.stringify(f1b.md) === JSON.stringify({ ap: 2, dp: -1 })
         && !roomTxt.includes('"bs"'),
         'sanitize 只改 $out（响应副本），绝不写回 $r：落盘房间里没有 bs，下一次 sanitize 仍由 battleStat 现算');
+    }
+  }
+
+  /* ---------- T66 · T-066 位移系基本能力真执行（Q2=A：selection.kind='slot' mode='cell'） ----------
+     覆盖：ステップ（adj）/ サイドステップ（lr）/ オーダーステップ（fb）/ ジャンプ（any）/ タッチ（swap+未行动）
+     的正向移动与交换 · 选格契约（脱敏 / 互斥 / 越界）· 已行动 / 非主阶段 / 非自己回合 / 战斗 / noMove 反例 ·
+     undo 回滚 · オーダーチェンジ（卡池实测 0 张，仅守门负例；swap+fb 路径与 タッチ 同源）。
+     卡池实测（AGENTS §3 基线文化）：オーダーチェンジ 0 张，其余 5 类用真实卡。 */
+  section('T66 · T-066 位移系基本能力真执行（选格 selection + 代偿 + noMove + undo）');
+  {
+    const DECK_T66 = ['CH-2308D', 'CH-2308D', 'CH-1548F', 'CH-1548F', 'CH-4630', 'CH-4630',
+      'CH-1960C', 'CH-0399B', 'CH-4593', 'CH-0062', 'CH-0062', 'CH-0009', 'CH-0009', 'CH-0009',
+      'CH-1548F', 'CH-2308D'];
+    const mkT66 = async (name, toMain = true) => {
+      const rm = await mkRoom(name, '');
+      const j2 = await srvPost('join', { player: 'P2t66', room: rm.room, pass: '' });
+      const t1 = rm.token, t2 = j2.json.token;
+      await op(rm.room, t1, '', [{ op: 'init', open: 0, cards: DECK_T66, noshuffle: 1 }, { op: 'draw', n: 14 }]);
+      await op(rm.room, t2, '', [{ op: 'init', open: 0, cards: DECK_T66, noshuffle: 1 }, { op: 'draw', n: 14 }]);
+      await op(rm.room, t1, '', [{ op: 'janken', choice: 1 }]);
+      await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]); // P1 胜 = TP
+      if (toMain) {
+        const s0 = await state(rm.room, t1, '', 0);
+        if (s0.turn && s0.turn.phase === 'start') await op(rm.room, t1, '', [{ op: 'phaseNext' }]);
+      }
+      return { room: rm.room, t1, t2 };
+    };
+    const tokT66 = (c, seat) => (seat === '1' ? c.t1 : c.t2);
+    const placeT66 = async (c, seat, cid, slot) => {
+      const s0 = await state(c.room, tokT66(c, seat), '', 0);
+      const h = (s0.zones[seat].hand || []).find(x => x.c === cid);
+      if (!h) return null;
+      await op(c.room, tokT66(c, seat), '', [{ op: 'move', ids: [h.i], zone: 'field', slot, testNoTurnLimit: 1 }]);
+      return h.i;
+    };
+    const findT66 = (st, seat, id) => ((st.zones[seat] || {}).field || []).find(x => x.i === id) || null;
+    const warnsT66 = (res) => ((res && res.secret && res.secret.warn) || []).map(x => x.msg || '');
+    const logTailT66 = (st, n) => ((st && st.log) || []).slice(-(n || 6)).map(l => l.m);
+    const slotsT66 = (sel) => ((sel && sel.candidates) || []).map(x => x && x.slot);
+    const actT66 = (c, seat, id, name) => op(c.room, tokT66(c, seat), '', [{ op: 'ability', ids: [id], name }]);
+    const pickT66 = (c, seat, cell) => op(c.room, tokT66(c, seat), '', [{ op: 'selectTarget', cells: [cell] }]);
+    const NO_RULE_T66 = (arr) => arr.every(m => !/规则\s*[0-9０-９]/.test(String(m)));
+
+    // T66-01 / T66-02：ステップ（adj）+ 选格契约脱敏/校验 + 正向移动 + 已行动拒 + undo 回滚
+    {
+      const c = await mkT66('t66-01');
+      const mainId = await placeT66(c, '1', 'CH-2308D', 'H');
+      await placeT66(c, '1', 'CH-0009', 'G');    // 占 G：候选应只剩 I、K
+      const rAb = await actT66(c, '1', mainId, 'ステップ');
+      const sel = rAb.selection;
+      const selOpp = (await state(c.room, c.t2, '', 0)).selection;
+      const selOk = !!sel && sel.kind === 'slot' && sel.mode === 'cell' && sel.seat === '1'
+        && JSON.stringify(slotsT66(sel)) === JSON.stringify(['I', 'K'])
+        && !!sel.ctx && !!sel.ctx.ability && sel.ctx.ability.name === 'ステップ'
+        && !('source' in sel) && !('move' in (sel.ctx || {}));
+      const oppClean = !!selOpp && !('ctx' in selOpp) && !('source' in selOpp)
+        && JSON.stringify(slotsT66(selOpp)) === JSON.stringify(['I', 'K'])
+        && (selOpp.candidates || []).every(x => Object.keys(x).sort().join(',') === 'label,slot');
+      chk('T66-01', 'ステップ 挂起 selection.mode=cell：回答者见候选 [I,K]（G 被占）+ ctx.ability；对手剥 ctx/source 与内部 move',
+        'sel.kind=slot/mode=cell/count=1，candidates=[I,K]；对手视角无 ctx/source，候选仅 {slot,label}',
+        `sel=${JSON.stringify(sel && { kind: sel.kind, mode: sel.mode, slots: slotsT66(sel), ctx: sel.ctx && Object.keys(sel.ctx) })}；`
+        + `opp=${JSON.stringify(selOpp && { keys: Object.keys(selOpp), cands: selOpp.candidates })}`,
+        selOk && oppClean,
+        'Q2=A：选格复用 kind=slot（mode=cell），上下文 ctx.move 仅服务端持有；对手只看得到公开格位元数据');
+
+      // 选格校验：不在候选 / 缺 cells / 混传 ids / 空 cells 全部被拒且 selection 保留
+      const rBadCell = await pickT66(c, '1', 'G');
+      const rMixIds = await op(c.room, c.t1, '', [{ op: 'selectTarget', cells: ['K'], ids: [mainId] }]);
+      const rNoCells = await op(c.room, c.t1, '', [{ op: 'selectTarget' }]);
+      const rEmpty = await op(c.room, c.t1, '', [{ op: 'selectTarget', cells: [] }]);
+      const rWrongSeat = await pickT66(c, '2', 'K');
+      chk('T66-02', 'selectTarget 选格校验：非候选格 G / cells+ids 混传 / 缺 cells / 空 cells / 非回答者 全部被拒，selection 保留',
+        '五条请求均返回 warn 且 selection 未被清掉',
+        `warn=${JSON.stringify([warnsT66(rBadCell).length, warnsT66(rMixIds).length, warnsT66(rNoCells).length, warnsT66(rEmpty).length, warnsT66(rWrongSeat).length])} keep=${!!rBadCell.selection}`,
+        warnsT66(rBadCell).length > 0 && warnsT66(rMixIds).length > 0 && warnsT66(rNoCells).length > 0
+        && warnsT66(rEmpty).length > 0 && warnsT66(rWrongSeat).length > 0 && !!rBadCell.selection,
+        'kind=slot（mode=cell）与 cols/ids 严格互斥，只认候选格位（AGENTS §0 不替玩家挑落点）');
+
+      // 正向：选 K → 移位 H→K、r=1（使用代偿）、selection 清空、日志写明日语能力名与格位
+      const stK = await pickT66(c, '1', 'K');
+      const cardK = findT66(stK, '1', mainId);
+      const logsK = logTailT66(stK, 4);
+      chk('T66-03', 'ステップ 正向结算：选 K → 卡从 H 移到 K、r=1（已行动代偿）、selection=null、日志含能力名/格位且无规则行号',
+        'slot=K, r=1, selection=null；日志含「ステップ」与「H」「K」',
+        `slot=${cardK && cardK.slot} r=${cardK && cardK.r} sel=${stK.selection} logs=${JSON.stringify(logsK)}`,
+        !!cardK && cardK.slot === 'K' && Number(cardK.r) === 1 && stK.selection === null
+        && logsK.some(m => m.includes('ステップ') && m.includes('K')) && NO_RULE_T66(logsK),
+        '选格经 selectTarget 的 mode=cell 分支落账；使用代偿把主要素原地转已行动（不搬家）');
+
+      // 已行动拒（压快照前分流）：再宣言 → warn「已经行动过」，且不产生空快照
+      const revBefore = stK.rev;
+      const rAgain = await actT66(c, '1', mainId, 'ステップ');
+      // 若被拒也压了快照，下面第一次 undo 会回到「已被拒、卡仍在 K」而不是「待选格、卡在 H」
+      const stU1 = await op(c.room, c.t1, '', [{ op: 'undo' }]);
+      const cardU1 = findT66(stU1, '1', mainId);
+      const stU2 = await op(c.room, c.t1, '', [{ op: 'undo' }]);
+      const cardU2 = findT66(stU2, '1', mainId);
+      chk('T66-04', '已行动角色再宣言被拒（rev 不变不压快照）+ undo 两级回滚：一次撤销回到「待选格、卡在 H、r=0」，两次撤销回到能力前（selection=null）',
+        'warn 含「已经行动过」；undo#1 → slot=H r=0 selection 恢复；undo#2 → selection=null 且仍 slot=H r=0',
+        `warns=${JSON.stringify(warnsT66(rAgain))} rev=${revBefore}→${rAgain.rev}；`
+        + `undo1=${JSON.stringify(cardU1 && { slot: cardU1.slot, r: cardU1.r, sel: !!stU1.selection })}；`
+        + `undo2=${JSON.stringify(cardU2 && { slot: cardU2.slot, r: cardU2.r, sel: !!stU2.selection })}`,
+        warnsT66(rAgain).some(m => m.includes('已经行动过')) && rAgain.rev === revBefore
+        && !!cardU1 && cardU1.slot === 'H' && Number(cardU1.r) === 0 && !!stU1.selection
+        && !!cardU2 && cardU2.slot === 'H' && Number(cardU2.r) === 0 && stU2.selection === null,
+        '拒绝必须在压快照前 continue（与 chainPrecheck 同构），否则 undo 栈多一帧空快照；zones/au/sl 都在快照里');
+    }
+
+    // T66-05：サイドステップ（lr）+ ジャンプ（any）
+    {
+      const c = await mkT66('t66-05');
+      const side = await placeT66(c, '1', 'CH-1548F', 'H');
+      const jump = await placeT66(c, '1', 'CH-1960C', 'J');
+      await placeT66(c, '1', 'CH-0009', 'K');    // 占 K：ジャンプ 候选应排除 K
+      const rSide = await actT66(c, '1', side, 'サイドステップ');
+      const slotsSide = slotsT66(rSide.selection);
+      const stSide = await pickT66(c, '1', 'I');
+      const cardSide = findT66(stSide, '1', side);
+      // 此时占据：I=side(r=1)、J=jump、K=0009；ジャンプ 从 J 出厂：候选应为 G/H/L（排除自身 J 与占用的 I/K）
+      const rJump = await actT66(c, '1', jump, 'ジャンプ');
+      const slotsJump = slotsT66(rJump.selection);
+      const stJump = await pickT66(c, '1', 'L');
+      const cardJump = findT66(stJump, '1', jump);
+      chk('T66-05', 'サイドステップ（左右）与 ジャンプ（任意己方空位）几何口径正确：H 的 lr 候选=[G,I]；J 的 any 候选排除占用格 → [G,H,L]',
+        'サイドステップ 候选 [G,I] → 选 I 后 slot=I r=1；ジャンプ 候选 [G,H,L] → 选 L 后 slot=L r=1',
+        `sideCands=${JSON.stringify(slotsSide)} sideAfter=${cardSide && cardSide.slot}/${cardSide && cardSide.r}；`
+        + `jumpCands=${JSON.stringify(slotsJump)} jumpAfter=${cardJump && cardJump.slot}/${cardJump && cardJump.r}`,
+        JSON.stringify(slotsSide) === JSON.stringify(['G', 'I'])
+        && !!cardSide && cardSide.slot === 'I' && Number(cardSide.r) === 1
+        && JSON.stringify(slotsJump) === JSON.stringify(['G', 'H', 'L'])
+        && !!cardJump && cardJump.slot === 'L' && Number(cardJump.r) === 1,
+        'rel=lr 只取同排左右各 1 格；rel=any 排除自身与已有角色的格（含刚移动完的 I）');
+    }
+
+    // T66-06：オーダーステップ（fb）被占阻塞反例 + 正向移动
+    {
+      const c = await mkT66('t66-06');
+      const a = await placeT66(c, '1', 'CH-4630', 'G');
+      const blocker = await placeT66(c, '1', 'CH-0009', 'J');   // 堵住 G 的同列后格 J
+      // G 的 fb 目标 J 已被占 → 无候选 → 拒绝（压快照前），不创建 selection
+      const revB = (await state(c.room, c.t1, '', 0)).rev;
+      const rB = await actT66(c, '1', a, 'オーダーステップ');
+      // 移开阻塞角色（手动桌面搬运），J 变空 → 候选 [J] → 选 J 正向移动 G→J
+      await op(c.room, c.t1, '', [{ op: 'move', ids: [blocker], zone: 'field', slot: 'L', testNoTurnLimit: 1 }]);
+      const rA = await actT66(c, '1', a, 'オーダーステップ');
+      const slotsA = slotsT66(rA.selection);
+      const stA = await pickT66(c, '1', 'J');
+      const cardA = findT66(stA, '1', a);
+      chk('T66-06', 'オーダーステップ（fb 同列前后）：同列后格 J 被占时无候选 → warn「没有可以移动到的空位」且不建 selection、rev 不变；腾空后候选 [J] → 选 J 后 G→J、r=1',
+        '被堵时 warn 含「没有可以移动到的空位」、selection=null、rev 不变；腾空后候选 [J] → slot=J r=1',
+        `blockedWarn=${JSON.stringify(warnsT66(rB))} sel=${!!rB.selection} rev=${revB}→${rB.rev}；`
+        + `cands=${JSON.stringify(slotsA)} after=${cardA && cardA.slot}/${cardA && cardA.r}`,
+        warnsT66(rB).some(m => m.includes('没有可以移动到的空位')) && !rB.selection && rB.rev === revB
+        && JSON.stringify(slotsA) === JSON.stringify(['J']) && !!cardA && cardA.slot === 'J' && Number(cardA.r) === 1,
+        'rel=fb 只取同列另一排（G↔J / H↔K / I↔L）；候选为空是拒绝而非空弹窗');
+
+      // 伪造能力名（オーダーチェンジ 卡池 0 张）：卡上没有该能力 → 拒绝，不创建 selection
+      const rFake = await actT66(c, '1', blocker, 'オーダーチェンジ');
+      chk('T66-07', 'オーダーチェンジ 守门（卡池实测 0 张）：卡面没有该能力 → 拒绝「没有『オーダーチェンジ』这条能力」，不创建 selection',
+        'warn 含「没有「オーダーチェンジ」这条能力」，selection=null',
+        `warns=${JSON.stringify(warnsT66(rFake))} sel=${!!rFake.selection}`,
+        warnsT66(rFake).some(m => m.includes('没有「オーダーチェンジ」这条能力')) && !rFake.selection,
+        '卡池 0 张（docs/50 §5 T-067 实测同源）；不伪造卡测、不放松 name 校验；swap+fb 路径与 タッチ 同源已在 T66-08 实测');
+    }
+
+    // T66-08：タッチ（swap + 对方必须未行动）反例(目标已行动) → wakeup → 正向交换
+    {
+      const c = await mkT66('t66-08');
+      const touch = await placeT66(c, '1', 'CH-0399B', 'H');
+      const target = await placeT66(c, '1', 'CH-0062', 'K');
+      await placeT66(c, '1', 'CH-0009', 'G');    // 异列角色，不应成为候选
+      await op(c.room, c.t1, '', [{ op: 'rotate', ids: [target] }]);   // 目标转已行动
+      const rBlocked = await actT66(c, '1', touch, 'タッチ');
+      const wBlocked = warnsT66(rBlocked);
+      await op(c.room, c.t1, '', [{ op: 'wakeup', ids: [target] }]);   // 恢复未行动
+      const rOk = await actT66(c, '1', touch, 'タッチ');
+      const slotsOk = slotsT66(rOk.selection);
+      const stOk = await pickT66(c, '1', 'K');
+      const cTouch = findT66(stOk, '1', touch);
+      const cTarget = findT66(stOk, '1', target);
+      const logsOk = logTailT66(stOk, 4);
+      chk('T66-08', 'タッチ（同列未行动味方と交换）：目标已行动时无候选被拒；wakeup 后候选=[K]，选 K 后双方交换格位、主要素 r=1 而对方保持 r=0',
+        '已行动时 warn 含「没有可以交换的对象」；wakeup 后 候选 [K]；交换后 touch→K(r=1)、target→H(r=0)、日志含「交换位置」',
+        `blocked=${JSON.stringify(wBlocked)} cands=${JSON.stringify(slotsOk)} `
+        + `touch=${cTouch && cTouch.slot}/${cTouch && cTouch.r} target=${cTarget && cTarget.slot}/${cTarget && cTarget.r} logs=${JSON.stringify(logsOk)}`,
+        wBlocked.some(m => m.includes('没有可以交换的对象'))
+        && JSON.stringify(slotsOk) === JSON.stringify(['K'])
+        && !!cTouch && cTouch.slot === 'K' && Number(cTouch.r) === 1
+        && !!cTarget && cTarget.slot === 'H' && Number(cTarget.r) === 0
+        && logsOk.some(m => m.includes('タッチ') && m.includes('交换位置')),
+        'タッチ 对象限同列（味方一侧＝同列另一排）且未行动；只有主要素支付代偿转已行动，被交换的味方不转已行动');
+    }
+
+    // T66-09：时机反例（非主阶段 / 非自己回合）与 noMove 拦截
+    {
+      const c = await mkT66('t66-09', false);    // 停在 start 阶段
+      const m1 = await placeT66(c, '1', 'CH-2308D', 'H');
+      const rStart = await actT66(c, '1', m1, 'ステップ');
+      await op(c.room, c.t1, '', [{ op: 'phaseNext' }]);   // 进 main
+      // 同一角色此时在 main 可正常挂起 selection（证明上一条拒绝只因阶段）
+      const rMain = await actT66(c, '1', m1, 'ステップ');
+      const selInMain = !!rMain.selection;
+      // 清掉挂起 selection 以免干扰（再选一次合法格 I）
+      await pickT66(c, '1', 'I');
+
+      // 非自己回合：P2 在自己的 main（TP 仍是 P1）尝试使用 CH-1548F 的 サイドステップ
+      const p2Card = await placeT66(c, '2', 'CH-1548F', 'H');
+      const rNotMyTurn = await actT66(c, '2', p2Card, 'サイドステップ');
+
+      // noMove：己方另一角色（CH-1548F / サイドステップ）标 noMove 后被拒
+      const m2 = await placeT66(c, '1', 'CH-1548F', 'G');
+      await op(c.room, c.t1, '', [{ op: 'forbidEffect', seat: '1', ids: [m2], flag: 'noMove', dur: 'turn' }]);
+      const revNm = (await state(c.room, c.t1, '', 0)).rev;
+      const rNoMove = await actT66(c, '1', m2, 'サイドステップ');
+      chk('T66-09', '时机与 noMove 反例：start 阶段拒 / 进 main 后可挂起；非自己回合拒；标 noMove 的角色 ステップ 被拒且 rev 不变不建 selection',
+        'start 时 warn 含「主阶段」；main 后 selection 存在；P2 回合外 warn 含「只能在自己的回合」；noMove warn 含「不能被移动」且 selection=null/rev 不变',
+        `start=${JSON.stringify(warnsT66(rStart))} mainSel=${selInMain} `
+        + `notMyTurn=${JSON.stringify(warnsT66(rNotMyTurn))} noMove=${JSON.stringify(warnsT66(rNoMove))} rev=${revNm}→${rNoMove.rev} sel=${!!rNoMove.selection}`,
+        warnsT66(rStart).some(m => m.includes('主阶段')) && selInMain
+        && warnsT66(rNotMyTurn).some(m => m.includes('只能在自己的回合'))
+        && warnsT66(rNoMove).some(m => m.includes('不能被移动')) && rNoMove.rev === revNm && !rNoMove.selection,
+        '使用时机＝自分がTPのメインフェイズ；noMove 读口 charHasForbid 在能力移位路径同样生效（非仅 move op）');
+    }
+
+    // T66-10：战斗中拒绝（规则：バトル中には使用できない）
+    {
+      const c = await mkT66('t66-10');
+      const atk = await placeT66(c, '1', 'CH-0062', 'G');   // 攻方 AF
+      const mover = await placeT66(c, '1', 'CH-1548F', 'I'); // 另一个未行动角色（サイドステップ 候选含 H）
+      await placeT66(c, '2', 'CH-0009', 'H');               // 守方场上角色
+      const rAtk = await op(c.room, c.t1, '', [{ op: 'attack', ids: [atk] }]);
+      const stBat = await state(c.room, c.t1, '', 0);
+      const revBat = (await state(c.room, c.t1, '', 0)).rev;
+      const rInBat = await actT66(c, '1', mover, 'サイドステップ');
+      chk('T66-10', '战斗中拒绝：攻击宣言后（battle 非空）位移系基本能力被拒「战斗中不能使用这个能力」，不创建 selection',
+        'battle 存在且 ph=defend/battle；ability warn 含「战斗中不能使用」；selection=null 且 rev 不变',
+        `battle=${JSON.stringify(stBat.battle && { ph: stBat.battle.ph, a: stBat.battle.a })} `
+        + `warns=${JSON.stringify(warnsT66(rInBat))} sel=${!!rInBat.selection} rev=${revBat}→${rInBat.rev}`,
+        !!stBat.battle && warnsT66(rInBat).some(m => m.includes('战斗中不能使用这个能力'))
+        && !rInBat.selection && rInBat.rev === revBat,
+        '四条位移基本能力正文都写着「バトル中に使用できない」；直连 ability op 也必须拦（不只是 declare 链路径 AR-07）');
     }
   }
 

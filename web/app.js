@@ -2323,6 +2323,39 @@ function maybeSelectionPrompt() {
     return;
   }
 
+  // T-066（Q2=A）：selection.kind='slot'（mode='cell'）选格弹窗
+  // （位移系基本能力：ステップ / サイドステップ / オーダーステップ / ジャンプ / タッチ 等）
+  // 候选只来自服务端给的合法格位；点击发 {op:'selectTarget', cells:[slot]}（不传 ids/cols）。
+  if (sel.kind === 'slot' && sel.mode === 'cell') {
+    modal(`<h3>选择格位 · ${esc(abName)}</h3>
+      <div class="hint">${esc(prompt)}</div>
+      ${raw ? `<div class="hint" style="white-space:pre-line">${esc(raw)}</div>` : ''}
+      <div class="rowwrap sel-cell-wrap"></div>
+      <div class="row"><button id="selTargetCancel">取消</button></div>`, b => {
+      const wrap = b.querySelector('.sel-cell-wrap');
+      for (const cd of cands) {
+        const slot = String((cd && cd.slot) || '');
+        if (!slot) continue;
+        const btn = document.createElement('button');
+        btn.className = 'sel-cell-btn';
+        btn.dataset.slot = slot;
+        btn.textContent = `${slot} · ${SLOT_LABEL[slot] || String((cd && cd.label) || slot)}`;
+        btn.onclick = () => {
+          if (settled) return;
+          finish();
+          closeModal();
+          op({ op: 'selectTarget', cells: [slot] }).then(j => {
+            if (!j) shownSelIds.delete(id);
+          });
+        };
+        wrap.appendChild(btn);
+      }
+      b.querySelector('#selTargetCancel').onclick = () => closeModal();
+      modalCancelHook = () => { if (settled) return; settled = true; shownSelIds.delete(id); };
+    });
+    return;
+  }
+
   modal(`<h3>选择目标 · ${esc(abName)}</h3>
     <div class="hint">${esc(prompt)}</div>
     ${raw ? `<div class="hint" style="white-space:pre-line">${esc(raw)}</div>` : ''}
