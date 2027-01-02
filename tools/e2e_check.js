@@ -83,12 +83,23 @@ async function op(room, token, pass, ops) {
      真实规则由专门的 `JT-01~04` 用 `testNoTurnLimit: 0` 显式钉住。
      生产前端不会传这个参数，服务端行为不受影响。 */
   const patched = (Array.isArray(ops) ? ops : []).map(o => {
+    let o2 = o;
     if (o && o.op === 'move' && o.zone === 'field' && o.testNoTurnLimit === undefined) {
-      return Object.assign({}, o, { testNoTurnLimit: 1 });
+      o2 = Object.assign({}, o2, { testNoTurnLimit: 1 });
     }
-    return o;
+    /* P0 自动模式总守门（2027-01-02）过渡旁路：历史用例在 auto 房大量靠 draw/move/pay/turnPass
+       造态或验别的规则，统一打 `testAllowAutoSandbox:1` 保持旧基线；真实放行/拒绝矩阵由
+       AS-01~AS-09 用 rawOp（不注入旁路）逐条钉住。生产前端永不传该字段。 */
+    if (o2 && o2.testAllowAutoSandbox === undefined) {
+      o2 = Object.assign({}, o2, { testAllowAutoSandbox: 1 });
+    }
+    return o2;
   });
   return (await srvPost('op', { room, token, pass: pass || '', ops: patched })).json;
+}
+/* 不做任何测试旁路注入的原始 op：AS-* 守门用例专用（必须走真实 autoModeOpDeny） */
+async function rawOp(room, token, pass, ops) {
+  return (await srvPost('op', { room, token, pass: pass || '', ops })).json;
 }
 async function state(room, token, pass, rev) {
   return (await srvGet('state', { room, token, pass: pass || '', rev: rev || 0 })).json;
@@ -1055,7 +1066,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   // ⚠️ 这份清单必须与 docs/03-architecture.md「已实现 ops 全集」逐个对齐：
   //    少列 = 断言变成「只验列出的那几个存在」，新增 op 漏了也不会红（静默失效）。
   const expectOps = ['init', 'draw', 'move', 'shuffle', 'flip', 'rotate', 'see', 'exileAll', 'token', 'tokenDel',
-    'stack', 'marker', 'reveal', 'roll', 'coin', 'undo', 'janken', 'restart',
+    'stack', 'marker', 'reveal', 'roll', 'coin', 'undo', 'janken', 'restart', 'surrender',
     // v1.3 回合/阶段
     'turnEnd', 'phaseNext', 'turnPass', 'warmup', 'handAdjust', 'pay', 'wakeup',
     // v2.4 宣言区
@@ -1089,7 +1100,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     'grantAbility', 'forbidEffect'];
   const missing = expectOps.filter(o => !opCases.includes(o));
   const extra = opCases.filter(o => !expectOps.includes(o));
-  chk('B-42', 'op 全集清点（docs/03 称 55 个 op）', '55 个 case 全部可用，且无清单外的多余 case',
+  chk('B-42', 'op 全集清点（docs/03 称 56 个 op）', '56 个 case 全部可用，且无清单外的多余 case',
     `实测 ${opCases.length} 个：[${opCases.join(',')}]；缺失=[${missing.join(',')}]；清单外=[${extra.join(',')}]`,
     missing.length === 0 && extra.length === 0 && opCases.length === expectOps.length,
     '清单与 server/api.php 的 applyOps switch 双向对齐（缺=代码少实现，多=文档漏登记）；'
@@ -11580,6 +11591,403 @@ echo json_encode([
         !!stBat.battle && warnsT66(rInBat).some(m => m.includes('战斗中不能使用这个能力'))
         && !rInBat.selection && rInBat.rev === revBat,
         '四条位移基本能力正文都写着「バトル中に使用できない」；直连 ability op 也必须拦（不只是 declare 链路径 AR-07）');
+    }
+  }
+
+  section('AS · A 线 P0：autoModeOpDeny 统一守门 + surrender 认输（2027-01-02）');
+  {
+    const AS_DECK = ['CH-2308D', 'CH-0009', 'CH-0062', 'CH-1548F', 'CH-0009', 'CH-0062',
+      'CH-0009', 'CH-0062', 'CH-1548F', 'CH-0009', 'CH-0062', 'CH-0009'];
+    const mkAutoAs = async (name) => {
+      const j = (await srvPost('create', { player: '房主', name, pass: '', mode: 'auto' })).json;
+      if (j && j.ok) createdRooms.push(j.room);
+      const j2 = (await srvPost('join', { player: 'P2as', room: j.room, pass: '' })).json;
+      return { room: j.room, t1: j.token, t2: j2.token };
+    };
+    const readRoomAs = (id) => {
+      try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'server', 'rooms', id + '.json'), 'utf8')); }
+      catch (e) { return null; }
+    };
+    const warnsAs = res => ((res && res.secret && res.secret.warn) || []);
+    const msgsAs = res => warnsAs(res).map(x => String(x.msg || ''));
+    const zonesAs = st => {
+      const o = {};
+      for (const p of ['1', '2']) {
+        o[p] = {};
+        for (const zn of ['deck', 'hand', 'field', 'trash', 'exile', 'decl', 'shield', 'tapped'])
+          o[p][zn] = ((st.zones && st.zones[p] && st.zones[p][zn]) || []).length;
+      }
+      return o;
+    };
+    // 造态：auto 房双方装同一副牌（open:0 手牌 0 张，noshuffle 顺序确定）
+    const prepAs = async (name) => {
+      const c = await mkAutoAs(name);
+      await op(c.room, c.t1, '', [{ op: 'init', cards: AS_DECK, open: 0, noshuffle: 1 }]);
+      await op(c.room, c.t2, '', [{ op: 'init', cards: AS_DECK, open: 0, noshuffle: 1 }]);
+      return c;
+    };
+
+    // AS-01 牌库沙盒 op 拒绝（draw / warmup / shuffle / see / recover）
+    {
+      const c = await prepAs('AS-01牌库沙盒');
+      // 造态（op 带过渡旁路）：抽 3 张手牌、移 1 张进墓地（供 recover 目标）、保证牌库非空
+      const s0 = await op(c.room, c.t1, '', [{ op: 'draw', n: 3 }]);
+      const hIds = s0.zones['1'].hand.map(x => x.i);
+      await op(c.room, c.t1, '', [{ op: 'move', ids: [hIds[0]], zone: 'trash' }]);
+      const stA = await state(c.room, c.t1, '', 0);
+      const trashId = stA.zones['1'].trash[0].i;
+      const rev0 = stA.rev, zc0 = zonesAs(stA);
+      const disk0 = readRoomAs(c.room);
+      const ops01 = [
+        [{ op: 'draw', n: 1 }, /自动模式下禁止手动抽牌/],
+        [{ op: 'warmup' }, /无需手动执行开始阶段抽牌/],
+        [{ op: 'shuffle' }, /自动模式下禁止手动洗牌/],
+        [{ op: 'see', n: 1, from: 'top' }, /禁止手动查看牌库/],
+        [{ op: 'recover', ids: [trashId] }, /自动模式下禁止手动回復/],
+      ];
+      const detail01 = [];
+      let ok01 = true;
+      for (const [o, re] of ops01) {
+        const res = await rawOp(c.room, c.t1, '', [o]);
+        const m = msgsAs(res);
+        const good = warnsAs(res).length === 1 && re.test(m[0] || '') && res.rev === rev0;
+        if (!good) ok01 = false;
+        detail01.push(`${o.op}:${JSON.stringify(m)} rev ${rev0}→${res.rev}`);
+      }
+      const stA2 = await state(c.room, c.t1, '', 0);
+      const disk1 = readRoomAs(c.room);
+      const preserved = JSON.stringify(zonesAs(stA2)) === JSON.stringify(zc0)
+        && JSON.stringify(disk1.opSeq) === JSON.stringify(disk0.opSeq)
+        && JSON.stringify((disk1.hist['1'] || []).length) === JSON.stringify((disk0.hist['1'] || []).length)
+        && stA2.rev === rev0;
+      chk('AS-01', '牌库沙盒 op 拒绝（draw / warmup / shuffle / see / recover）：全部 warn、rev/opSeq/hist/各区张数不变',
+        '5 条均返回对应 secret.warn 且 rev 不变；落盘 opSeq/hist 长度与 zones 计数逐项一致',
+        detail01.join(' | ') + `；preserved=${preserved} zc=${JSON.stringify(zonesAs(stA2))}`,
+        ok01 && preserved,
+        'autoModeOpDeny() 在压快照/opSeq 之前分流：被拒不写空快照、不顶 rev、不动区（含旧的半拦截 draw 守门已并入统一表）');
+    }
+
+    // AS-02 状态沙盒 op 拒绝（flip/rotate/pay/damage/down/shieldAdd/token/tokenDel/stack/modify/marker/grantAbility/forbidEffect/exileAll）
+    {
+      const c = await prepAs('AS-02状态沙盒');
+      const s0 = await op(c.room, c.t1, '', [{ op: 'draw', n: 2 }]);
+      const hIds = s0.zones['1'].hand.map(x => x.i);
+      await op(c.room, c.t1, '', [{ op: 'move', ids: [hIds[0]], zone: 'field', slot: 'G' }]);
+      await op(c.room, c.t1, '', [{ op: 'move', ids: [hIds[1]], zone: 'trash' }]);
+      const stA = await state(c.room, c.t1, '', 0);
+      const fCard = stA.zones['1'].field[0];
+      const rev0 = stA.rev;
+      const field0 = JSON.stringify(stA.zones['1'].field);
+      const toks0 = JSON.stringify(stA.tokensUi || []);
+      const disk0 = readRoomAs(c.room);
+      const ops02 = [
+        { op: 'flip', ids: [fCard.i] }, { op: 'rotate', ids: [fCard.i] }, { op: 'pay', ids: [fCard.i] },
+        { op: 'damage', n: 1 }, { op: 'down', ids: [fCard.i] }, { op: 'shieldAdd', n: 1 },
+        { op: 'token', text: 'X', x: 1, y: 1 }, { op: 'tokenDel', id: 1 },
+        { op: 'stack', ids: [hIds[1]], onto: fCard.i },
+        { op: 'modify', ids: [fCard.i], key: 'ap', delta: 1 },
+        { op: 'marker', ids: [fCard.i], text: 'X', delta: 1 },
+        { op: 'grantAbility', ids: [fCard.i], mode: 'grant', kind: 'x', name: 'x' },
+        { op: 'forbidEffect', ids: [fCard.i], flag: 'noBattle', dur: 'turn' },
+        { op: 'exileAll', ids: [] },
+      ];
+      const detail02 = [];
+      let ok02 = true;
+      for (const o of ops02) {
+        const res = await rawOp(c.room, c.t1, '', [o]);
+        const m = msgsAs(res);
+        const good = warnsAs(res).length === 1 && /自动模式下禁止/.test(m[0] || '') && res.rev === rev0;
+        if (!good) ok02 = false;
+        detail02.push(`${o.op}:${JSON.stringify(m)} rev=${res.rev}`);
+      }
+      const stA2 = await state(c.room, c.t1, '', 0);
+      const disk1 = readRoomAs(c.room);
+      const preserved = JSON.stringify(stA2.zones['1'].field) === field0
+        && JSON.stringify(stA2.tokensUi || []) === toks0
+        && stA2.rev === rev0
+        && JSON.stringify(disk1.opSeq) === JSON.stringify(disk0.opSeq);
+      chk('AS-02', '状态沙盒 op 拒绝（flip/rotate/pay/damage/down/shieldAdd/token/tokenDel/stack/modify/marker/grantAbility/forbidEffect/exileAll）：全部 warn、属性与 rev/hist 不变',
+        '14 条均返回「自动模式下禁止…」warn；rev 不变；场上卡/tokens/opSeq 逐项未变',
+        detail02.join(' | ') + `；preserved=${preserved}`,
+        ok02 && preserved,
+        '统一拒绝表覆盖交互规则清单 §1/§2/§6 的沙盒专属 op；拒绝发生在快照之前，所以 undo 栈与 rev 都不动');
+    }
+
+    // AS-03 旧手动宣言与 turnEnd 拒绝（declAdd/declCost/declPay/declClear/turnEnd）
+    {
+      const c = await prepAs('AS-03宣言与turnEnd');
+      const s0 = await op(c.room, c.t1, '', [{ op: 'draw', n: 2 }]);
+      const hIds = s0.zones['1'].hand.map(x => x.i);
+      const stA = await state(c.room, c.t1, '', 0);
+      const rev0 = stA.rev;
+      const decl0 = JSON.stringify(stA.zones['1'].decl);
+      const disk0 = readRoomAs(c.room);
+      const ops03 = [
+        { op: 'declAdd', id: hIds[0] }, { op: 'declCost', seq: 1, ids: [hIds[1]] },
+        { op: 'declPay', seq: 1 }, { op: 'declClear', seq: 1 }, { op: 'turnEnd' },
+      ];
+      const detail03 = [];
+      let ok03 = true;
+      for (const o of ops03) {
+        const res = await rawOp(c.room, c.t1, '', [o]);
+        const m = msgsAs(res);
+        const good = warnsAs(res).length === 1 && /自动模式下禁止/.test(m[0] || '') && res.rev === rev0;
+        if (!good) ok03 = false;
+        detail03.push(`${o.op}:${JSON.stringify(m)} rev=${res.rev}`);
+      }
+      const stA2 = await state(c.room, c.t1, '', 0);
+      const disk1 = readRoomAs(c.room);
+      const preserved = JSON.stringify(stA2.zones['1'].decl) === decl0 && stA2.rev === rev0
+        && JSON.stringify(disk1.opSeq) === JSON.stringify(disk0.opSeq);
+      chk('AS-03', '旧手动宣言与 turnEnd 拒绝（declAdd/declCost/declPay/declClear/turnEnd）：全部 warn、decl 区与 rev 不变',
+        '5 条均返回「自动模式下禁止…」warn；zones.decl 为空保持；rev/opSeq 不变',
+        detail03.join(' | ') + `；preserved=${preserved}`,
+        ok03 && preserved,
+        '旧 decl 四 op 与 turnEnd 是纯手动桌面通道：auto 下改由 chain（declare/payCost/pass/respond/resolve）承担');
+    }
+
+    // AS-04 通用 move 全方向拒绝
+    {
+      const c = await prepAs('AS-04move全方向');
+      const s0 = await op(c.room, c.t1, '', [{ op: 'draw', n: 4 }]);
+      const hIds = s0.zones['1'].hand.map(x => x.i);
+      await op(c.room, c.t1, '', [{ op: 'move', ids: [hIds[0]], zone: 'field', slot: 'G' }]);
+      await op(c.room, c.t1, '', [{ op: 'move', ids: [hIds[1]], zone: 'trash' }]);
+      const stA = await state(c.room, c.t1, '', 0);
+      const fieldId = stA.zones['1'].field[0].i;
+      const trashId = stA.zones['1'].trash[0].i;
+      const handId = stA.zones['1'].hand[0].i;
+      const rev0 = stA.rev, zc0 = zonesAs(stA);
+      const disk0 = readRoomAs(c.room);
+      const ops04 = [
+        [{ op: 'move', ids: [handId], zone: 'field', slot: 'H' }, /手牌上场必须走宣言流程/],
+        [{ op: 'move', ids: [handId], zone: 'trash' }, /禁止手动拖入墓地/],
+        [{ op: 'move', ids: [handId], zone: 'exile' }, /禁止手动移出游戏/],
+        [{ op: 'move', ids: [handId], zone: 'deck' }, /禁止手动放回卡组/],
+        [{ op: 'move', ids: [fieldId], zone: 'hand' }, /禁止手动回手/],
+        [{ op: 'move', ids: [handId], zone: 'tapped' }, /禁止手动拖入横置区/],
+        [{ op: 'move', ids: [handId], zone: 'shield' }, /禁止手动拖入盾区/],
+        [{ op: 'move', ids: [fieldId], zone: 'field', slot: 'H' }, /禁止场上自由换位/],
+        [{ op: 'move', ids: [trashId], zone: 'field', slot: 'H' }, /禁止从墓地\/除外\/卡组自由移动到场上/],
+      ];
+      const detail04 = [];
+      let ok04 = true;
+      for (const [o, re] of ops04) {
+        const res = await rawOp(c.room, c.t1, '', [o]);
+        const m = msgsAs(res);
+        const good = warnsAs(res).length === 1 && re.test(m[0] || '') && res.rev === rev0;
+        if (!good) ok04 = false;
+        detail04.push(`${o.zone}:${JSON.stringify(m)} rev=${res.rev}`);
+      }
+      const stA2 = await state(c.room, c.t1, '', 0);
+      const disk1 = readRoomAs(c.room);
+      const preserved = JSON.stringify(zonesAs(stA2)) === JSON.stringify(zc0) && stA2.rev === rev0
+        && JSON.stringify(disk1.opSeq) === JSON.stringify(disk0.opSeq);
+      chk('AS-04', '通用 move 全方向拒绝（hand→field/trash/exile/deck、field→hand/field、hand→tapped/shield、trash→field）：精准提示 + 零副作用',
+        '9 条均带对应目标区引导 warn 且 rev 不变；各区张数与 opSeq 不变',
+        detail04.join(' | ') + `；preserved=${preserved}`,
+        ok04 && preserved,
+        'move 在 auto 下全面关闭：手牌上场走 declare、场上位移走 T-066 能力、其余离场/入墓由效果与引擎结算');
+    }
+
+    // AS-05 wakeup 精确窗口放行（pending wakeup 拒 → wakeupSkip 进 partial 放行；main 阶段拒）
+    {
+      const c = await prepAs('AS-05唤醒窗口');
+      await op(c.room, c.t1, '', [{ op: 'janken', choice: 1 }]);
+      await op(c.room, c.t2, '', [{ op: 'janken', choice: 2 }]);   // P1 胜 = TP，auto 开局钩子 → pending wakeup
+      const st0 = await state(c.room, c.t1, '', 0);
+      const pend0 = (st0.turn || {}).pending;
+      // 造态：P1 手牌有 1 张（首回合自动抽 1）→ 摆上场并付 [T] 成 r=1
+      const h0 = (st0.zones['1'].hand || [])[0];
+      await op(c.room, c.t1, '', [
+        { op: 'move', ids: [h0.i], zone: 'field', slot: 'G', testNoTurnLimit: 1 },
+        { op: 'pay', ids: [h0.i] },
+      ]);
+      const st1 = await state(c.room, c.t1, '', 0);
+      const rBefore = (st1.zones['1'].field.find(x => x.i === h0.i) || {}).r;
+      const revA = st1.rev;
+      // ① pending.type='wakeup' 时逐张 wakeup 被拒
+      const rWk0 = await rawOp(c.room, c.t1, '', [{ op: 'wakeup', ids: [h0.i] }]);
+      const wWk0 = msgsAs(rWk0);
+      const afterDeny = (await state(c.room, c.t1, '', 0)).zones['1'].field.find(x => x.i === h0.i) || {};
+      // ② wakeupSkip → partial，再 wakeup 放行并置 r=0
+      const rSkip = await rawOp(c.room, c.t1, '', [{ op: 'wakeupSkip' }]);
+      const wSkip = msgsAs(rSkip);
+      const stPart = await state(c.room, c.t1, '', 0);
+      const partType = ((stPart.turn || {}).pending || {}).type;
+      const rWk1 = await rawOp(c.room, c.t1, '', [{ op: 'wakeup', ids: [h0.i] }]);
+      const wWk1 = msgsAs(rWk1);
+      const stAfter = await state(c.room, c.t1, '', 0);
+      const rAfter = (stAfter.zones['1'].field.find(x => x.i === h0.i) || {}).r;
+      // ③ main 阶段：另开一房先 wakeupAll 进 main，再摆角色 r=1 → wakeup 被拒
+      const c2 = await prepAs('AS-05主阶段拒绝');
+      await op(c2.room, c2.t1, '', [{ op: 'janken', choice: 1 }]);
+      await op(c2.room, c2.t2, '', [{ op: 'janken', choice: 2 }]);
+      const rAll = await rawOp(c2.room, c2.t1, '', [{ op: 'wakeupAll' }]);
+      const stM0 = await state(c2.room, c2.t1, '', 0);
+      const hM = (stM0.zones['1'].hand || [])[0];
+      await op(c2.room, c2.t1, '', [
+        { op: 'move', ids: [hM.i], zone: 'field', slot: 'G', testNoTurnLimit: 1 },
+        { op: 'pay', ids: [hM.i] },
+      ]);
+      const stM1 = await state(c2.room, c2.t1, '', 0);
+      const revM = stM1.rev;
+      const rWkM = await rawOp(c2.room, c2.t1, '', [{ op: 'wakeup', ids: [hM.i] }]);
+      const wWkM = msgsAs(rWkM);
+      const stM2 = await state(c2.room, c2.t1, '', 0);
+      const rM2 = (stM2.zones['1'].field.find(x => x.i === hM.i) || {}).r;
+      chk('AS-05', 'wakeup 精确窗口放行：pending=wakeup 与 main 阶段均被拒；wakeupSkip 进 partial 后放行并置 r=0',
+        '① 首回合 pending=wakeup 时 wakeup warn 含「部分重置」且 rev 不变 r 仍 1；② wakeupSkip 后 pending=partial → wakeup 无 warn 且 r=0；③ main 阶段 wakeup 被拒含「部分重置」且 rev 不变 r 仍 1',
+        `pend0=${pend0 && pend0.type} rBefore=${rBefore}；① ${JSON.stringify(wWk0)} r=${afterDeny.r} rev=${revA}→${rWk0.rev}；`
+        + `② skip=${JSON.stringify(wSkip)} partial=${partType} wake=${JSON.stringify(wWk1)} r=${rAfter}；`
+        + `③ phase=${(stM1.turn || {}).phase} wake=${JSON.stringify(wWkM)} r=${rM2} rev=${revM}→${rWkM.rev}`,
+        !!pend0 && pend0.type === 'wakeup' && Number(rBefore) === 1
+        && wWk0.some(m => m.includes('部分重置')) && Number(afterDeny.r) === 1 && rWk0.rev === revA
+        && wSkip.length === 0 && partType === 'partial' && wWk1.length === 0 && Number(rAfter) === 0
+        && (stM1.turn || {}).phase === 'main' && wWkM.some(m => m.includes('部分重置'))
+        && Number(rM2) === 1 && rWkM.rev === revM,
+        '规则 997 的唤醒步骤只在开始阶段内；auto 模式下逐张唤醒只保留「部分重置」这一条合法窗口（wakeupSkip 后）');
+    }
+
+    // AS-06 turnPass 禁止跳阶段（start/main 被拒 → 双边 phaseNext 到 end 后成功交棒并自动抽牌）
+    {
+      const c = await prepAs('AS-06turnPass闸门');
+      await op(c.room, c.t1, '', [{ op: 'janken', choice: 1 }]);
+      await op(c.room, c.t2, '', [{ op: 'janken', choice: 2 }]);
+      const st0 = await state(c.room, c.t1, '', 0);
+      const rev0 = st0.rev;
+      // ① start 阶段直接 turnPass 被拒
+      const rPassS = await rawOp(c.room, c.t1, '', [{ op: 'turnPass' }]);
+      const wPassS = msgsAs(rPassS);
+      // 处理 pending → main
+      const rAll = await rawOp(c.room, c.t1, '', [{ op: 'wakeupAll' }]);
+      const stM = await state(c.room, c.t1, '', 0);
+      const revM = stM.rev;
+      // ② main 阶段直接 turnPass 被拒
+      const rPassM = await rawOp(c.room, c.t1, '', [{ op: 'turnPass' }]);
+      const wPassM = msgsAs(rPassM);
+      const stM2 = await state(c.room, c.t1, '', 0);
+      // ③ 双边 phaseNext 进 end（TP P1 推 → mainPri=P2；NTP P2 推 → end）
+      const rNext1 = await rawOp(c.room, c.t1, '', [{ op: 'phaseNext' }]);
+      const rNext2 = await rawOp(c.room, c.t2, '', [{ op: 'phaseNext' }]);
+      const stEnd = await state(c.room, c.t1, '', 0);
+      const h2Before = (((stEnd.zones || {})['2'] || {}).hand || []).length;
+      // ④ end 阶段交棒成功 → 自动抽 2 张 + 新 pending
+      const rOk = await rawOp(c.room, c.t1, '', [{ op: 'turnPass' }]);
+      const wOk = msgsAs(rOk);
+      const stP = await state(c.room, c.t1, '', 0);
+      const h2After = (((stP.zones || {})['2'] || {}).hand || []).length;
+      const pendP = (stP.turn || {}).pending;
+      const logP = ((stP.log || []).slice(-8).map(l => l.m)).filter(m => /回合开始.*抽牌/.test(m)).pop() || '';
+      chk('AS-06', 'turnPass 禁止跳阶段：start/main 发 turnPass 被拒；双边 phaseNext 进入 end 后成功交棒并自动抽牌',
+        '① start 被拒 warn 含「请先推进至结束阶段」+「开始阶段」；② main 被拒含「主要阶段」且 rev 不变；③ phase=end；④ end 交棒无 warn，no=2/tp=2/phase=start/pending=wakeup(seat=2)、P2 手牌 +2 且日志含「回合开始：抽牌」',
+        `① ${JSON.stringify(wPassS)} rev=${rev0}→${rPassS.rev}；② ${JSON.stringify(wPassM)} rev=${revM}→${rPassM.rev} phase=${(stM2.turn || {}).phase}；`
+        + `③ next=${JSON.stringify([msgsAs(rNext1), msgsAs(rNext2)])} phase=${(stEnd.turn || {}).phase}；`
+        + `④ pass=${JSON.stringify(wOk)} no=${(stP.turn || {}).no} tp=${(stP.turn || {}).tp} phase=${(stP.turn || {}).phase} pend=${pendP && pendP.type}/${pendP && pendP.seat} hand2=${h2Before}→${h2After} log=${JSON.stringify(logP)}`,
+        wPassS.some(m => m.includes('请先推进至结束阶段') && m.includes('开始阶段')) && rPassS.rev === rev0
+        && wPassM.some(m => m.includes('请先推进至结束阶段') && m.includes('主要阶段')) && rPassM.rev === revM
+        && (stEnd.turn || {}).phase === 'end'
+        && wOk.length === 0 && (stP.turn || {}).no === 2 && (stP.turn || {}).tp === '2'
+        && (stP.turn || {}).phase === 'start' && !!pendP && pendP.type === 'wakeup' && String(pendP.seat) === '2'
+        && h2After === h2Before + 2 && /回合开始/.test(logP),
+        'auto 模式交棒只能从结束阶段发起：避免 start/main 跳过对手的对应窗口与主阶段宣言权；到 end 后原自动抽牌/建 pending 逻辑不变');
+    }
+
+    // AS-07 T-066 位移能力在 auto 下畅通（ability + selectTarget {cells} 整体在放行列表内）
+    {
+      const c = await prepAs('AS-07auto位移');
+      await op(c.room, c.t1, '', [{ op: 'janken', choice: 1 }]);
+      await op(c.room, c.t2, '', [{ op: 'janken', choice: 2 }]);
+      await rawOp(c.room, c.t1, '', [{ op: 'wakeupAll' }]);
+      const st0 = await state(c.room, c.t1, '', 0);
+      const h = (st0.zones['1'].hand || []).find(x => x.c === 'CH-2308D');
+      await op(c.room, c.t1, '', [{ op: 'move', ids: [h.i], zone: 'field', slot: 'H', testNoTurnLimit: 1 }]);
+      const rAb = await rawOp(c.room, c.t1, '', [{ op: 'ability', ids: [h.i], name: 'ステップ' }]);
+      const wAb = msgsAs(rAb);
+      const sel = rAb.selection;
+      const rPick = await rawOp(c.room, c.t1, '', [{ op: 'selectTarget', cells: ['I'] }]);
+      const wPick = msgsAs(rPick);
+      const card = (((rPick.zones || {})['1'] || {}).field || []).find(x => x.i === h.i) || {};
+      const logs = ((rPick.log || []).slice(-5).map(l => l.m));
+      chk('AS-07', 'T-066 位移能力在 auto 下畅通：mode=auto 主阶段 ability(ステップ) → selectTarget(cells:[I]) 正常移位并置 r=1',
+        'ability 无 warn 且 selection.mode=cell/kind=slot 候选含 I；selectTarget 无 warn、卡 slot=I、r=1、selection=null、日志含 ステップ',
+        `wAb=${JSON.stringify(wAb)} sel=${JSON.stringify(sel && { kind: sel.kind, mode: sel.mode, slots: (sel.candidates || []).map(x => x.slot) })}；`
+        + `wPick=${JSON.stringify(wPick)} slot=${card.slot} r=${card.r} selAfter=${rPick.selection} logs=${JSON.stringify(logs)}`,
+        wAb.length === 0 && !!sel && sel.kind === 'slot' && sel.mode === 'cell'
+        && (sel.candidates || []).some(x => x.slot === 'I')
+        && wPick.length === 0 && card.slot === 'I' && Number(card.r) === 1 && rPick.selection === null
+        && logs.some(m => m.includes('ステップ') && m.includes('I')),
+        'autoModeOpDeny 放行 ability / selectTarget：位移系能力是 auto 模式下场上角色换格的唯一合法通道（替代被禁的自由 move）');
+    }
+
+    // AS-08 切回 manual 兜底闭环 + 批量混合 ops 原子过滤
+    {
+      const c = await prepAs('AS-08manual兜底与混合');
+      const s0 = await op(c.room, c.t1, '', [{ op: 'draw', n: 2 }]);
+      const hId = s0.zones['1'].hand[0].i;
+      const stA = await state(c.room, c.t1, '', 0);
+      const revA = stA.rev, handA = stA.zones['1'].hand.length, trashA = stA.zones['1'].trash.length;
+      // auto 下 shuffle / move 被拒
+      const rSh1 = await rawOp(c.room, c.t1, '', [{ op: 'shuffle' }]);
+      const rMv1 = await rawOp(c.room, c.t1, '', [{ op: 'move', ids: [hId], zone: 'trash' }]);
+      const wSh1 = msgsAs(rSh1), wMv1 = msgsAs(rMv1);
+      // 切 manual → 恢复
+      const rToMan = await rawOp(c.room, c.t1, '', [{ op: 'setMode', mode: 'manual' }]);
+      const stMan = await state(c.room, c.t1, '', 0);
+      const rSh2 = await rawOp(c.room, c.t1, '', [{ op: 'shuffle' }]);
+      const rMv2 = await rawOp(c.room, c.t1, '', [{ op: 'move', ids: [hId], zone: 'trash' }]);
+      const stMan2 = await state(c.room, c.t1, '', 0);
+      const sh2Free = msgsAs(rSh2).length === 0, mv2Free = msgsAs(rMv2).length === 0
+        && stMan2.zones['1'].hand.length === handA - 1 && stMan2.zones['1'].trash.length === trashA + 1;
+      // 切回 auto → 再次被拒
+      const rToAuto = await rawOp(c.room, c.t1, '', [{ op: 'setMode', mode: 'auto' }]);
+      const stAuto = await state(c.room, c.t1, '', 0);
+      const revAuto = stAuto.rev;
+      const rSh3 = await rawOp(c.room, c.t1, '', [{ op: 'shuffle' }]);
+      const wSh3 = msgsAs(rSh3);
+      // 批量混合：[shuffle, roll] → shuffle 进 warn、roll 正常执行、rev 只 +1、opSeq 只 +1
+      const disk0 = readRoomAs(c.room);
+      const rMix = await rawOp(c.room, c.t1, '', [{ op: 'shuffle' }, { op: 'roll', n: 6 }]);
+      const wMix = warnsAs(rMix);
+      const disk1 = readRoomAs(c.room);
+      const logRoll = ((rMix.log || []).slice(-3).map(l => l.m)).filter(m => /掷骰子 D6 = [1-6]/.test(m)).pop() || '';
+      chk('AS-08', '切回 manual 兜底闭环 + 批量混合 ops 原子过滤：[shuffle, roll] 中 shuffle 进 warn、roll 正常执行且 rev 只 +1',
+        'auto 下 shuffle/move 被拒 → setMode manual 后两者恢复 → 切回 auto 再次被拒；混合批 warn 仅 1 条(op=shuffle)、rev 恰好 +1、opSeq 恰好 +1、日志有「掷骰子 D6 = N」',
+        `auto 拒：shuffle=${JSON.stringify(wSh1)} move=${JSON.stringify(wMv1)}；手动：mode=${stMan.mode} shuffleFree=${sh2Free} moveFree=${mv2Free}；`
+        + `切回 auto：mode=${stAuto.mode} shuffle=${JSON.stringify(wSh3)}；混合：warn=${JSON.stringify(wMix.map(x => x.op + ':' + x.msg))} rev=${revAuto}→${rMix.rev} opSeq1=${(disk1.opSeq || {})['1']}（前 ${(disk0.opSeq || {})['1']}） log=${JSON.stringify(logRoll)}`,
+        wSh1.length === 1 && wMv1.length === 1 && stMan.mode === 'manual' && sh2Free && mv2Free
+        && stAuto.mode === 'auto' && wSh3.length === 1
+        && wMix.length === 1 && wMix[0].op === 'shuffle' && rMix.rev === revAuto + 1
+        && (disk1.opSeq || {})['1'] === (disk0.opSeq || {})['1'] + 1 && /掷骰子 D6 = [1-6]/.test(logRoll),
+        'manual = 纯手动桌面兜底（未自动化单卡临时切回）；混合批里被拒 op 在压快照前 continue，不影响同批放行 op 的执行与记账');
+    }
+
+    // AS-09 surrender 认输闭环
+    {
+      const c = await prepAs('AS-09认输');
+      const r0 = await rawOp(c.room, c.t1, '', [{ op: 'surrender' }]);
+      const w0 = msgsAs(r0);
+      const ov = r0.over;
+      const logS = ((r0.log || []).slice(-3).map(l => l.m)).filter(m => /认输/.test(m)).pop() || '';
+      const revAfter = r0.rev;
+      // 重复认输被拒
+      const r1 = await rawOp(c.room, c.t1, '', [{ op: 'surrender' }]);
+      const w1 = msgsAs(r1);
+      const ov1 = r1.over;
+      // restart 清空 over
+      const rR = await rawOp(c.room, c.t1, '', [{ op: 'restart' }]);
+      const wR = msgsAs(rR);
+      const ovR = rR.over;
+      chk('AS-09', 'surrender 认输闭环：写入 over={loser,reason:"surrender"} + 日志；重复认输 warn 且 rev 不变；restart 清空 over',
+        '① P1 认输 → over.loser=1/reason=surrender、无 warn、日志含「P1 认输 → P2 获胜」；② 再发 → warn 含「对局已经结束」且 rev/over 不变；③ restart → 无 warn、over 为 null',
+        `① over=${JSON.stringify(ov)} warn=${JSON.stringify(w0)} log=${JSON.stringify(logS)} rev=${revAfter}；`
+        + `② warn=${JSON.stringify(w1)} rev ${revAfter}→${r1.rev} over=${JSON.stringify(ov1)}；`
+        + `③ warn=${JSON.stringify(wR)} over=${JSON.stringify(ovR)}`,
+        (w0.length === 0) && !!ov && ov.loser === '1' && ov.reason === 'surrender' && /P1 认输/.test(logS) && /P2 获胜/.test(logS)
+        && w1.length === 1 && /对局已经结束/.test(w1[0]) && r1.rev === revAfter
+        && !!ov1 && ov1.reason === 'surrender'
+        && wR.length === 0 && (ovR === null || ovR === undefined),
+        '认输复用既有 over 字段（与 deck-empty 同源）；restart 清 over 后点重新开局可正常开新局；前后端由 AM-U10 联动验收');
     }
   }
 

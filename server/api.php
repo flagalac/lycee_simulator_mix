@@ -3583,9 +3583,11 @@ function clearTurnGrFb(array &$r, string $endingTp = ''): void
 function grantForbidPrecheck(array $r, string $seat, array $op): array
 {
     $t = sstr($op['op'] ?? '');
+    // testAllowAutoSandbox：自动模式总守门（autoModeOpDeny）的回归脚本过渡旁路字段，
+    // 历史 e2e 会把它统一注入每条 op（生产前端永不传）；白名单放行以免把旁路字段本身当成非法参数拒掉。
     $allowedKeys = ($t === 'grantAbility')
-        ? ['op', 'seat', 'ids', 'mode', 'kind', 'name', 'dur', 'raw']
-        : ['op', 'seat', 'ids', 'flag', 'dur', 'ws'];
+        ? ['op', 'seat', 'ids', 'mode', 'kind', 'name', 'dur', 'raw', 'testAllowAutoSandbox']
+        : ['op', 'seat', 'ids', 'flag', 'dur', 'ws', 'testAllowAutoSandbox'];
     foreach (array_keys($op) as $k) {
         if (!in_array((string)$k, $allowedKeys, true)) {
             return ['err' => '未知参数：' . (string)$k];
@@ -4055,6 +4057,120 @@ function moveModeDeny(array $r, string $seat, array $op): string {
         if (!isset($want[(int)($c['i'] ?? 0)])) continue;
         return '自动结算模式下，手牌上场要走「宣言」：请把手牌拖到宣言区或格位，不能用搬运直接摆上场';
     }
+    return '';
+}
+
+/**
+ * P0 自动模式总守门（对应交互规则清单 §1 / §2 / §3 / §6）。
+ *
+ * 约定：
+ * - 仅在 roomIsAuto($r) === true 时生效；manual 模式（含老房间与缺省建房）恒返回 ''。
+ * - 返回非空中文提示串 = 拒绝该 op；调用方必须在压快照（hist / opSeq）之前写入 secret.warn 并 continue。
+ * - 放行列表自动包含：declare / respond / payCost / pass / resolve / attack / defend /
+ *   battlePass / battleResolve / battlePrio / battleDamage / ability / selectTarget /
+ *   mulligan / reserve / phaseNext / wakeupAll / wakeupSkip / wakeupDone / handAdjust /
+ *   init / janken / restart / setMode / surrender / roll / coin / reveal / undo。
+ */
+function autoModeOpDeny(array $r, string $seat, array $op): string
+{
+    if (!roomIsAuto($r)) return '';
+
+    // 仅供自动化回归脚本在过渡期造态使用；生产前端永不传该字段。
+    if (!empty($op['testAllowAutoSandbox'])) return '';
+
+    $t = sstr($op['op'] ?? '');
+    if ($t === '') return '';
+
+    // 1. 沙盒专属 op 显式拒绝表
+    static $sandboxDenyMsg = [
+        // 牌库操作
+        'draw'         => '自动模式下禁止手动抽牌：抽牌由回合开始阶段或卡牌效果自动结算',
+        'warmup'       => '自动模式下无需手动执行开始阶段抽牌：由服务端自动完成',
+        'shuffle'      => '自动模式下禁止手动洗牌：仅在开局、调度或检索效果结束后自动洗牌',
+        'see'          => '自动模式下禁止手动查看牌库顶/底：仅能由卡牌效果弹窗触发',
+        'recover'      => '自动模式下禁止手动回復：仅能由卡牌效果结算执行',
+
+        // 状态调整
+        'flip'         => '自动模式下禁止手动翻面：翻面必须由规则或卡牌效果触发',
+        'rotate'       => '自动模式下禁止手动横置/竖置：请使用攻击、防御、能力或重置流程',
+        'pay'          => '自动模式下禁止单独手动支付 [T]：请在宣言能力或攻击时随流程支付',
+        'damage'       => '自动模式下禁止手动增减伤害或弃牌顶：由战斗与效果引擎统一结算',
+        'down'         => '自动模式下禁止手动标记/解除/兑现ダウン：由战斗与效果引擎统一结算',
+        'shieldAdd'    => '自动模式下禁止手动置入盾区：仅能由「シールド＋X」等效果触发',
+        'token'        => '自动模式下禁止手动放置标记：由规则引擎统一维护',
+        'tokenDel'     => '自动模式下禁止手动删除标记：由规则引擎统一维护',
+        'stack'        => '自动模式下禁止手动叠放卡牌：仅能由规则或效果结算触发',
+        'modify'       => '自动模式下禁止手动修改能力值：能力值修正由引擎统一计算',
+        'marker'       => '自动模式下禁止手动增减计数标记：由卡牌效果统一维护',
+        'grantAbility' => '自动模式下禁止手动赋予/失去能力：由卡牌效果统一维护',
+        'forbidEffect' => '自动模式下禁止手动添加禁止标记：由卡牌效果统一维护',
+        'exileAll'     => '自动模式下禁止手动清空墓地至除外区：仅能由卡牌效果触发',
+
+        // 旧版手动宣言区与自由结束
+        'declAdd'      => '自动模式下禁止手动添加宣言幻影：请通过宣言流程操作',
+        'declCost'     => '自动模式下禁止手动拖放宣言费用卡：请在宣言弹窗中支付费用',
+        'declPay'      => '自动模式下禁止手动确认支付：自动模式在宣言时已原子支付费用',
+        'declClear'    => '自动模式下禁止手动清除宣言区：由连锁结算自动清理',
+        'turnEnd'      => '自动模式下禁止手动触发回合清空：请使用正常阶段推进与回合结束',
+    ];
+
+    if (isset($sandboxDenyMsg[$t])) {
+        return $sandboxDenyMsg[$t];
+    }
+
+    // 2. 通用 move 一律拦截：区分目标区给出清晰引导
+    if ($t === 'move') {
+        $dst = sstr($op['zone'] ?? '');
+        if ($dst === 'trash')  return '自动模式下禁止手动拖入墓地：弃牌、费用支付与破坏均由引擎结算';
+        if ($dst === 'exile')  return '自动模式下禁止手动移出游戏（除外）：仅能由卡牌效果触发';
+        if ($dst === 'deck')   return '自动模式下禁止手动放回卡组：仅能由回卡组类效果结算执行';
+        if ($dst === 'hand')   return '自动模式下禁止手动回手：仅能由回手/回收类效果目标选择执行';
+        if ($dst === 'tapped') return '自动模式下禁止手动拖入横置区：横置状态由规则或效果托管';
+        if ($dst === 'shield') return '自动模式下禁止手动拖入盾区：仅能由盾类效果触发';
+        if ($dst === 'field') {
+            $ids = is_array($op['ids'] ?? null) ? $op['ids'] : [];
+            $want = [];
+            foreach ($ids as $one) {
+                if (is_scalar($one) && (int)$one > 0) $want[(int)$one] = true;
+            }
+            if ($want) {
+                foreach (($r['zones'][$seat]['hand'] ?? []) as $c) {
+                    if (isset($want[(int)($c['i'] ?? 0)])) {
+                        return '自动模式下手牌上场必须走宣言流程（角色/领域拖至合法空位，道具拖至目标角色，事件拖至宣言区）';
+                    }
+                }
+                foreach (($r['zones'][$seat]['field'] ?? []) as $c) {
+                    if (isset($want[(int)($c['i'] ?? 0)])) {
+                        return '自动模式下禁止场上自由换位：请使用角色的移动能力（ステップ系）发起移动宣言';
+                    }
+                }
+            }
+            return '自动模式下禁止从墓地/除外/卡组自由移动到场上：仅能由效果目标选择触发';
+        }
+        return '自动模式下禁止自由移动卡牌；如遇未自动化单卡，请先临时切换为手动模式处理';
+    }
+
+    // 3. 逐张唤醒（wakeup）：自动模式下仅在己方开始阶段「部分重置（partial）」窗口内允许
+    if ($t === 'wakeup') {
+        $tpNow = sstr($r['turn']['tp'] ?? '1');
+        $phNow = sstr($r['turn']['phase'] ?? 'start');
+        $pend  = $r['turn']['pending'] ?? null;
+        $isPartial = is_array($pend)
+            && sstr($pend['type'] ?? '') === 'partial'
+            && sstr($pend['seat'] ?? '') === $seat;
+        if ($tpNow !== $seat || $phNow !== 'start' || !$isPartial) {
+            return '自动模式下禁止自由唤醒：仅在己方回合开始阶段选择「部分重置」时可逐张唤醒';
+        }
+    }
+
+    // 4. 交棒（turnPass）：自动模式下禁止从 start / main 强制跳回合，必须先推进至 end 阶段
+    if ($t === 'turnPass') {
+        $phNow = sstr($r['turn']['phase'] ?? 'start');
+        if ($phNow !== 'end') {
+            return '自动模式下不能直接跳过阶段结束回合：请先推进至结束阶段（当前：' . phaseLabel($phNow) . '）';
+        }
+    }
+
     return '';
 }
 
@@ -6132,7 +6248,16 @@ function applyOps(array &$r, string $seat, array $ops): array {
         $t = $op['op'] ?? '';
         if (in_array($t, $cardDataOps, true)) roomCardMeta($r);
         if ($t === 'undo') $sawUndo = true;
-        if ($t === 'undo') $sawUndo = true;
+        // P0：自动模式统一守门（压快照 / opSeq 之前分流，拒绝时 rev 不变、不写空快照）
+        $autoDeny = autoModeOpDeny($r, $seat, $op);
+        if ($autoDeny !== '') {
+            $badIds = [];
+            if (isset($op['ids']) && is_array($op['ids'])) {
+                $badIds = array_map('intval', array_slice($op['ids'], 0, 4));
+            }
+            $secret['warn'][] = ['op' => $t, 'ids' => $badIds, 'msg' => $autoDeny];
+            continue;
+        }
         // v1.6：rotate 只拦「field 上已行动的角色」（layer=char × r=1）。
         // 必须在**压快照 / 递增 opSeq 之前**就分流掉，否则撤销栈里会多一帧「什么都没变」的空快照，
         // 玩家按 undo 只看到画面不动 —— 比直接报错更难排查。
@@ -6160,17 +6285,6 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 if (!$wkOk) continue;               // 全部被拦 → 整条 op 跳过，rev 不动
                 $op['ids'] = $wkOk;
             }
-        }
-        // auto 模式的抽牌守门：回合开始抽牌由服务端自动执行（op 批次尾部钩子 / turnPass）。
-        // 本回合自动抽牌尚未完成（drawn 为空）时手动 draw 会与自动抽牌重复（且 draw 本身不置 drawn），
-        // 在压快照之前分流拒绝；主阶段（drawn=true）仍保留 draw 作为「降级效果手动兑现」的通道。
-        // 判定条件与 op 批次尾部「开局启动」钩子同一口径：猜拳已结算（first 非 0）才算已开局；
-        // 未猜拳 / 测试造态阶段的 draw 不受此守门影响（ui_flow 的房间都不猜拳，靠 draw 铺垫手牌）。
-        if ($t === 'draw' && roomIsAuto($r) && empty($r['turn']['drawn'])
-            && sstr($r['first'] ?? '') !== '' && sstr($r['first'] ?? '') !== '0') {
-            $secret['warn'][] = ['op' => 'draw', 'ids' => [],
-                'msg' => '自动结算模式下：回合开始抽牌由服务端执行，当前尚未完成自动抽牌，不能手动抽牌'];
-            continue;
         }
         /* ⚠️ **本条禁令已被 Master 2026-12-24 裁决推翻**（回合开始的抽牌直接执行）。
            原禁令（Master 2026-10-30）：「抽牌绝不自动」—— phaseNext / turnPass 不捎带任何抽牌。
@@ -6339,6 +6453,12 @@ function applyOps(array &$r, string $seat, array $ops): array {
             }
             if (sstr($r['mode'] ?? 'manual') === $modeN) {
                 $secret['warn'][] = ['op' => 'setMode', 'ids' => [], 'msg' => '房间已经是这个模式了'];
+                continue;
+            }
+        }
+        if ($t === 'surrender') {
+            if (!empty($r['over'])) {
+                $secret['warn'][] = ['op' => 'surrender', 'ids' => [], 'msg' => '对局已经结束，无需重复认输'];
                 continue;
             }
         }
@@ -7879,6 +7999,12 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 if ($ch >= 1 && $ch <= 3) { $r['janken'][$seat] = $ch; jankenCheck($r); }
                 break;
             }
+            case 'surrender': {
+                $winner = ($seat === '1') ? '2' : '1';
+                $r['over'] = ['loser' => $seat, 'reason' => 'surrender'];
+                addLog($r, $seat, 'P' . $seat . ' 认输 → P' . $winner . ' 获胜（对局结束）');
+                break;
+            }
             case 'restart': { // SettingsButton.RequestRebattle
                 $r['zones'] = ['1' => newZones(), '2' => newZones()];
                 $r['first'] = 0; $r['janken'] = ['1' => null, '2' => null]; $r['tokensUi'] = [];
@@ -7896,6 +8022,8 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $r['triggers'] = [];
                 $r['triggerState'] = ['once' => [], 'recovery' => []];
                 $r['selection'] = null;   // S1：重开局也清掉待答目标（否则指向已不存在的卡）
+                // 重新开局清掉上一局胜负（认输 / 卡组抽空）—— 否则新局一开始就顶着「已结束」
+                $r['over'] = null;
                 // 全场清空 → 房间级卡缓存也清掉（下一次 init 之前不会再有卡）
                 $r['cardData'] = [];
                 unset($r['cardDataOk']);

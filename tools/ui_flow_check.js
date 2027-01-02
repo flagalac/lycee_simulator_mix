@@ -147,13 +147,21 @@ async function boot(o) {
      测 [T] 支付 / 战斗 / 右键菜单」，它们验的是那些功能，不是登场限制。
      不注入的话，这些用例会全部因为「角色刚登场」而红，把真正的断言埋掉。
      真实规则由 e2e 的 `JT-01~04` 专门钉住（那边显式传 testNoTurnLimit:0）。 */
+  /* ⚠️ 同时给每条 op 注入 `testAllowAutoSandbox:1`（测试专用旁路，与 e2e 的 op() 同一口径）。
+     原因：2027-01-02 A 线 P0 起 `autoModeOpDeny()` 统一拦截 auto 房里的沙盒 op（draw/move/pay…）。
+     本文件里既有 AM 段等用例要在 auto 房里用 `LyceeApp.op` 直接造态（init/draw/move），
+     不注入会被服务端正当拒绝 → 后续断言假红。真实守门由 e2e 的 `AS-01~AS-09`（rawOp 不注入）钉住；
+     本文件需要真守门时也走 `apiPost('op', …)` 直连（不经这个包装）。 */
   try {
     if (w.LyceeApp && typeof w.LyceeApp.op === 'function') {
       const origOp = w.LyceeApp.op;
       w.LyceeApp.op = function (one) {
         let arg = one;
-        if (one && one.op === 'move' && one.zone === 'field' && one.testNoTurnLimit === undefined) {
-          arg = Object.assign({}, one, { testNoTurnLimit: 1 });
+        if (one) {
+          const patch = {};
+          if (one.op === 'move' && one.zone === 'field' && one.testNoTurnLimit === undefined) patch.testNoTurnLimit = 1;
+          if (one.testAllowAutoSandbox === undefined) patch.testAllowAutoSandbox = 1;
+          if (Object.keys(patch).length) arg = Object.assign({}, one, patch);
         }
         return origOp.call(w.LyceeApp, arg);
       };
@@ -589,6 +597,11 @@ function tapOps(w) {
      * app 的 x = Math.round((clientX-r.left)/scale) 会变成 NaN/Infinity —— 所以先打桩成 1600×900（scale=1）。
      * 这与 S/T/L 段用 stubTableRect() 的理由完全一致，不是为了让断言变松。 */
     stubTableRect(h1.w);
+    /* 2027-01-02 A 线 P0：autoModeOpDeny() 起 auto 房拒 token（沙盒 op），且 #btnToken 带 manual-only。
+       本条验的是「遮罩穿透 + 坐标反算」全链路，按真实规则先退回手动桌面（本地开关关 → 同步 setMode manual）
+       再跑，跑完复原 auto（与紧邻的 L-U51 同一做法）。 */
+    const l49WasOn = h1.w.localStorage.getItem('lycee_auto_resolve') !== 'false';
+    if (l49WasOn) { click(h1.w, '#btnAutoResolve'); await sleep(450); }
     const tokenBtn = dI.querySelector('#btnToken');
     const tokBefore = (((h1.w.LyceeApp.getState() || {}).tokensUi) || []).length;
     tokenBtn && tokenBtn.dispatchEvent(new h1.w.MouseEvent('click', { bubbles: true, cancelable: true, view: h1.w }));
@@ -623,6 +636,7 @@ function tapOps(w) {
       'docs/18 §3：旧实现挂在 #table.onclick 上，遮罩 z-index:60 挡住 #table，点击只触发 closeModal、标记永远落不下。'
       + '这里必须走「向 #modal 派发 pointerdown」的真实路径，才能覆盖 capture 监听 + stopPropagation 的全链路；'
       + '坐标误差 ≤2 是「坐标没有在遮罩层被丢掉」的证据');
+    if (l49WasOn) { click(h1.w, '#btnAutoResolve'); await sleep(500); }   // 复原 auto（服务端 setMode auto 随开关同步）
 
     /* ── L-U50 手牌旋转衰减（源码断言：jsdom 无布局，读不到 bbox）── */
     const appSrc50 = SRC['app.js'] || '';
@@ -5239,6 +5253,233 @@ function tapOps(w) {
         JSON.stringify([r8a, r8b, r8c]),
         ok8(r8a) && ok8(r8b) && ok8(r8c),
         'fieldMoveAbilityMap 与服务端同判据：主阶段 / 非战斗 / 未行动 / 无 noMove / 持有对应步移能力，缺一不可');
+    }
+
+    /* AM-U09 ~ AM-U14 · P3 前端收尾（2027-01-02）：双击分化 / 视角切换 / 修正徽标 / 拖拽高亮保活 / tapped 禁拖 / 口径统一
+       前五条走房间 A 本地注入态（不依赖服务端模式），AM-U10 认输必须走真实服务端（会结束房间 A，故放最后）。 */
+    /* AM-U09 场上卡牌双击分化 */
+    {
+      const dblCard = async (label, card, mode) => {
+        wA.eval(`(function(){
+          S.mode=${JSON.stringify(mode)}; S.chain=null; S.selection=null; S.battle=null;
+          S.turn={no:1,tp:'1',phase:'main',drawn:true,pending:null,mainPri:'1',mainPass:{'1':false,'2':false}};
+          S.zones['1'].field=[${JSON.stringify(card)}]; renderTable();
+        })()`);
+        await sleep(140);
+        const im = wA.document.querySelector(`#table .zone[data-zone="field"][data-seat="1"] .cardimg[data-cardid="${card.i}"]`);
+        sentA.length = 0;
+        if (im) im.dispatchEvent(new wA.MouseEvent('dblclick', { bubbles: true, cancelable: true, view: wA }));
+        await sleep(280);
+        const r = {
+          label, found: !!im,
+          sent: sentA.map(o => o && o.op),
+          payIds: (sentA.find(o => o && o.op === 'pay') || {}).ids || null,
+          wakIds: (sentA.find(o => o && o.op === 'wakeup') || {}).ids || null,
+          modalOpen: !wA.document.getElementById('modal').hidden,
+          menuItems: Array.from(wA.document.querySelectorAll('#modalBox .mitem')).map(b => b.textContent.trim()),
+          toast: ((wA.document.getElementById('lyceeToast') || {}).textContent || ''),
+        };
+        wA.eval('closeModal()');
+        await sleep(40);
+        return r;
+      };
+      const m9pay = await dblCard('manual未行动角色', { i: 9401, c: 'CH-2308D', f: true, r: 0, slot: 'G', layer: 'char' }, 'manual');
+      const m9wak = await dblCard('manual已行动角色', { i: 9402, c: 'CH-2308D', f: true, r: 1, slot: 'G', layer: 'char' }, 'manual');
+      const m9jt = await dblCard('manual刚登场', { i: 9403, c: 'CH-2308D', f: true, r: 0, jt: true, slot: 'G', layer: 'char' }, 'manual');
+      const m9rot = await dblCard('manual非角色', { i: 9404, c: 'IT-0191', f: true, r: 0, slot: 'G', layer: 'item' }, 'manual');
+      const m9auto = await dblCard('auto角色', { i: 9405, c: 'CH-2308D', f: true, r: 0, slot: 'G', layer: 'char' }, 'auto');
+      const manualOk9 = m9pay.found && JSON.stringify(m9pay.sent) === JSON.stringify(['pay']) && JSON.stringify(m9pay.payIds) === JSON.stringify([9401]) && !m9pay.modalOpen
+        && m9wak.found && JSON.stringify(m9wak.sent) === JSON.stringify(['wakeup']) && JSON.stringify(m9wak.wakIds) === JSON.stringify([9402]) && !m9wak.modalOpen
+        && m9jt.found && m9jt.sent.length === 0 && !m9jt.modalOpen && /刚登场/.test(m9jt.toast)
+        && m9rot.found && JSON.stringify(m9rot.sent) === JSON.stringify(['rotate']) && !m9rot.modalOpen;
+      const autoOk9 = m9auto.found && m9auto.modalOpen && m9auto.menuItems.length > 0
+        && !m9auto.sent.some(op => ['pay', 'wakeup', 'rotate'].includes(op));
+      chk('AM-U09', '场上卡牌双击分化：manual 下双击未行动角色发 pay、已行动角色发 wakeup、刚登场仅 toast、非角色发 rotate；auto 下双击不发 pay/wakeup/rotate，改为弹出 fieldCardMenu 精简菜单',
+        'manual：r=0 角色 → 仅 pay{ids:[9401]}；r=1 → 仅 wakeup{ids:[9402]}；jt → 零 op + toast 含「刚登场」；道具 → 仅 rotate。'
+        + 'auto：无 pay/wakeup/rotate，modal 打开且 #modalBox .mitem 非空',
+        JSON.stringify([m9pay, m9wak, m9jt, m9rot, m9auto]),
+        manualOk9 && autoOk9,
+        'auto 模式禁止直接改横竖置（autoModeOpDeny 也会拒 pay/wakeup/rotate）→ 改为打开合法操作菜单，与右键 fieldCardMenu 同源');
+    }
+
+    /* AM-U11 本地视角切换（只读） */
+    {
+      wA.eval(`(function(){
+        S.mode='auto'; S.chain=null; S.selection=null; S.battle=null;
+        S.turn={no:1,tp:'1',phase:'main',drawn:true,pending:null,mainPri:'1',mainPass:{'1':false,'2':false}};
+        S.zones['1'].field=[{ i: 9411, c: 'CH-0009', f: true, r: 0, slot: 'G', layer: 'char' }];
+        S.zones['2'].field=[{ i: 9412, c: 'CH-0009', f: true, r: 0, slot: 'H', layer: 'char' }];
+        S.zones['1'].hand=[{ i: 9413, c: 'CH-1649' }];
+        S.zones['2'].hand=[{ i: 9414, c: 'CH-1649' }];
+        renderTable();
+      })()`);
+      await sleep(180);
+      const snapV = () => wA.eval(`(function(){
+        function vs(seat){ var z=document.querySelector('#table .zone[data-zone="hand"][data-seat="'+seat+'"]'); return z ? z.dataset.vslot : null; }
+        var btn=document.getElementById('btnFlipView');
+        return { s1: vs('1'), s2: vs('2'),
+          flip: (typeof viewFlipped !== 'undefined') ? viewFlipped : null,
+          btn: btn ? btn.textContent.trim() : '' };
+      })()`);
+      sentA.length = 0;
+      const v0 = snapV();
+      click(wA, '#btnFlipView'); await sleep(240);
+      const v1 = snapV();
+      const wire1 = sentA.map(o => o && o.op);
+      click(wA, '#btnFlipView'); await sleep(240);
+      const v2 = snapV();
+      const wire2 = sentA.map(o => o && o.op);
+      chk('AM-U11', '本地视角切换（只读）：点 #btnFlipView 不发任何网络 op，#tableScreen 内 1P/2P 的 data-vslot 互换、按钮文案变「还原视角」；再点恢复原视角',
+        '初始：seat1 vslot=1 / seat2 vslot=2、按钮「切换视角」；一次点击：零 op、seat1 vslot=2 / seat2 vslot=1、flip=true、按钮「还原视角」；'
+        + '二次点击：零 op、复原为 1/2、flip=false、按钮「切换视角」',
+        `v0=${JSON.stringify(v0)} v1=${JSON.stringify(v1)} wire1=${JSON.stringify(wire1)} v2=${JSON.stringify(v2)} wire2=${JSON.stringify(wire2)}`,
+        v0.s1 === '1' && v0.s2 === '2' && v0.flip === false && v0.btn === '切换视角'
+        && v1.s1 === '2' && v1.s2 === '1' && v1.flip === true && v1.btn === '还原视角' && wire1.length === 0
+        && v2.s1 === '1' && v2.s2 === '2' && v2.flip === false && v2.btn === '切换视角' && wire2.length === 0,
+        'viewFlipped 只改 slotOf() 的屏幕映射（建筑几何/旋转/拖拽命中全走 slotOf），真实 seat 与 op 报文不变');
+    }
+
+    /* AM-U12 手动 / 裁判修正模式徽标 */
+    {
+      const badgeAt = (mode, lsVal) => wA.eval(`(function(){
+        ${lsVal === null ? "localStorage.removeItem('lycee_auto_resolve');" : "localStorage.setItem('lycee_auto_resolve'," + JSON.stringify(lsVal) + ");"}
+        S.mode=${JSON.stringify(mode)}; renderTable();
+        var mb=document.getElementById('manualModeBadge');
+        return { exists: !!mb, hidden: mb ? mb.hidden : null, text: mb ? mb.textContent.trim() : '',
+          cls: mb ? mb.className : '', hme: hideManualEntries(), auto: autoResolveOn() };
+      })()`);
+      const b12auto = badgeAt('auto', null);
+      const b12man = badgeAt('manual', null);
+      const b12off = badgeAt('auto', 'false');
+      wA.eval(`localStorage.removeItem('lycee_auto_resolve'); S.mode='auto'; renderTable();`);
+      const css12 = /\.manual-mode-badge\s*\{[^}]*border-radius\s*:\s*999px/.test(STYLE) && /\.manual-mode-badge\[hidden\]\s*\{[^}]*display\s*:\s*none/.test(STYLE);
+      chk('AM-U12', '手动 / 裁判修正模式徽标：#manualModeBadge 在 auto 全开时 hidden=true；切 manual（或本地开关关闭）后 hidden=false 且文案「手动 / 裁判修正中」；CSS 为琥珀胶囊',
+        'auto+本地开：hidden=true；manual：hidden=false + text=手动 / 裁判修正中 + class 含 manual-mode-badge；auto+本地关：hidden=false；'
+        + 'style.css 含 .manual-mode-badge{border-radius:999px…} 与 [hidden]{display:none}',
+        `auto=${JSON.stringify(b12auto)} manual=${JSON.stringify(b12man)} off=${JSON.stringify(b12off)} css=${css12}`,
+        b12auto.exists && b12auto.hidden === true && b12auto.hme === true
+        && b12man.hidden === false && b12man.text === '手动 / 裁判修正中' && /manual-mode-badge/.test(b12man.cls)
+        && b12off.hidden === false && b12off.hme === false && css12,
+        '与 syncTableModeClass() / hideManualEntries() 同源：两把锁任一不满足（房间 manual 或本地开关关）即显示，提醒玩家此时沙盒全开');
+    }
+
+    /* AM-U13 拖拽中 renderTable() 高亮保活 */
+    {
+      wA.eval(`(function(){
+        drag=null;
+        S.mode='auto'; S.chain=null; S.selection=null; S.battle=null;
+        S.turn={no:1,tp:'1',phase:'main',drawn:true,pending:null,mainPri:'1',mainPass:{'1':false,'2':false}};
+        S.zones['1'].field=[
+          { i: 9511, c: 'CH-0009', f: true, r: 0, slot: 'G', layer: 'char' },
+          { i: 9512, c: 'CH-4630', f: true, r: 0, slot: 'H', layer: 'char' }
+        ];
+        S.zones['1'].hand=[{ i: 9520, c: 'CH-1649' }];
+        renderTable();
+      })()`);
+      await sleep(180);
+      const p13 = wA.eval(`(function(){
+        var im=document.querySelector('#table .zone[data-zone="hand"][data-seat="1"] .cardimg[data-cid="CH-1649"]');
+        if(!im) return { ok:false };
+        im.dispatchEvent(new MouseEvent('pointerdown',{bubbles:true,cancelable:true,button:0,clientX:60,clientY:700}));
+        function legal(){ return Array.from(document.querySelectorAll('#table .slot-cell.slot-legal')).map(function(e){return e.dataset.seat+'|'+e.dataset.slot;}).sort(); }
+        var on1=legal(), hadDrag=!!drag;
+        renderTable();
+        var on2=legal(), stillDrag=!!drag;
+        drag=null; paintLegalDropTargets(null);
+        return { ok:true, on1:on1, on2:on2, hadDrag:hadDrag, stillDrag:stillDrag, off: legal().length };
+      })()`);
+      const eq13 = JSON.stringify(p13.on1);
+      chk('AM-U13', '拖拽中 renderTable() 高亮保活：起拖手牌角色点亮 .slot-legal 后直接调用 renderTable()，合法空位仍保持 .slot-legal（不被 700ms 轮询重绘冲掉）',
+        '起拖前已是合法空位 G/H 被占 → on1=[1|I,1|J,1|K,1|L]；renderTable() 后 on2 与 on1 相同且非空；松手清理后归零',
+        JSON.stringify(p13),
+        p13.ok && p13.hadDrag && p13.stillDrag && p13.on1.length === 4 && eq13 === JSON.stringify(p13.on2) && eq13 === JSON.stringify(['1|I', '1|J', '1|K', '1|L']) && p13.off === 0,
+        'renderTable() 末尾补 paintLegalDropTargets(drag 卡, drag.src)：拖拽状态与高亮生命周期解耦于 DOM 是否重建');
+    }
+
+    /* AM-U14 tapped 顶张 auto 禁拖 & emptySlotMenu 口径统一 */
+    {
+      const t14 = wA.eval(`(function(){
+        function probe(mode){
+          S.mode=mode; S.chain=null; S.selection=null; S.battle=null;
+          S.turn={no:1,tp:'1',phase:'main',drawn:true,pending:null,mainPri:'1',mainPass:{'1':false,'2':false}};
+          S.zones['1'].tapped=[{ i: 9701, c: 'CH-1649', f: true }];
+          renderTable();
+          var im=document.querySelector('#table .zone[data-zone="tapped"][data-seat="1"] .cardimg');
+          return { has: !!im, pd: im ? typeof im.onpointerdown : null };
+        }
+        var a=probe('auto'); var m=probe('manual');
+        S.mode='auto'; S.zones['1'].tapped=[]; renderTable();
+        return { auto:a, manual:m };
+      })()`);
+      // 下半：manual 房 + 本地开关开 → 空格菜单选牌仍走 move（不是 declare）
+      wA.eval(`(function(){
+        localStorage.setItem('lycee_auto_resolve','true');
+        S.mode='manual'; S.chain=null; S.selection=null; S.battle=null;
+        S.turn={no:1,tp:'1',phase:'main',drawn:true,pending:null,mainPri:'1',mainPass:{'1':false,'2':false}};
+        S.zones['1'].field=[]; S.zones['1'].hand=[{ i: 9710, c: 'CH-1649' }];
+        renderTable();
+        emptySlotMenu('1','G');
+      })()`);
+      await sleep(200);
+      sentA.length = 0;
+      const pk14 = wA.document.querySelector('#modalBox .peekcard');
+      if (pk14) pk14.dispatchEvent(new wA.MouseEvent('click', { bubbles: true, cancelable: true, view: wA }));
+      await sleep(340);
+      const wire14 = sentA.map(o => o && o.op);
+      const mv14 = sentA.find(o => o && o.op === 'move') || null;
+      const modalClosed14 = wA.document.getElementById('modal').hidden;
+      wA.eval(`localStorage.removeItem('lycee_auto_resolve'); closeModal(); S.mode='auto';`);
+      chk('AM-U14', 'tapped 顶张 auto 下禁拖 & emptySlotMenu 口径统一：auto 时横置区顶张 .cardimg 无 onpointerdown 拖拽绑定（manual 有）；manual 房 + 本地开关开时，空格菜单选牌发 move 不发 declare',
+        'auto：横置区 .cardimg 存在且 typeof onpointerdown !== "function"；manual：typeof onpointerdown === "function"；'
+        + '空格菜单点手牌角色：wire 仅 move{ids:[9710],zone:"field",slot:"G"}，无 declare，弹窗已关',
+        `tapped=${JSON.stringify(t14)} wire=${JSON.stringify(wire14)} move=${JSON.stringify(mv14)} modalClosed=${modalClosed14} pk=${!!pk14}`,
+        t14.auto.has && t14.auto.pd !== 'function' && t14.manual.has && t14.manual.pd === 'function'
+        && !!pk14 && wire14.length === 1 && wire14[0] === 'move'
+        && Number(mv14.ids && mv14.ids[0]) === 9710 && mv14.zone === 'field' && mv14.slot === 'G' && modalClosed14 === true,
+        'auto 下 tapped 不可拖（避免给假信号）；hideManualEntries() 两把锁同源，杜绝「本地开、房间 manual」时菜单把上场手势误走 declare');
+    }
+
+    /* AM-U10 认输交互与胜负横幅（真实服务端：放最后，会使房间 A 结束） */
+    {
+      wA.eval(`(function(){
+        S.mode='auto'; S.chain=null; S.selection=null; S.battle=null;
+        S.turn={no:1,tp:'1',phase:'main',drawn:true,pending:null,mainPri:'1',mainPass:{'1':false,'2':false}};
+        renderTable();
+      })()`);
+      await sleep(160);
+      sentA.length = 0;
+      click(wA, '#btnSurrender'); await sleep(160);
+      const m10open = {
+        modalOpen: !wA.document.getElementById('modal').hidden,
+        hasYes: !!wA.document.getElementById('btnSurrenderYes'),
+        hasNo: !!wA.document.getElementById('btnSurrenderNo'),
+        text: (wA.document.getElementById('modalBox') || {}).textContent || '',
+      };
+      click(wA, '#btnSurrenderNo'); await sleep(160);
+      const afterNo = { modalClosed: wA.document.getElementById('modal').hidden, wire: sentA.map(o => o && o.op) };
+      click(wA, '#btnSurrender'); await sleep(160);
+      click(wA, '#btnSurrenderYes'); await sleep(700);
+      const wire10 = sentA.map(o => o && o.op);
+      const stA = await amState(rmA.room, rmA.token);
+      const banner10 = (wA.document.getElementById('overBanner') || {}).textContent || '';
+      const dlg10 = cA.errors.length ? cA.errors.slice(0, 3).join(' | ') : '';
+      // 结束后再点认输：toast 提示且不再发包
+      sentA.length = 0;
+      click(wA, '#btnSurrender'); await sleep(200);
+      const again10 = { wire: sentA.map(o => o && o.op), toast: ((wA.document.getElementById('lyceeToast') || {}).textContent || ''),
+        modalOpen: !wA.document.getElementById('modal').hidden };
+      const lastLog = ((stA.log || []).slice(-1)[0] || {}).m || '';
+      chk('AM-U10', '认输交互与胜负横幅：#btnSurrender 弹二次确认框（取消不发包）；确认后发出 {op:"surrender"}，服务端 over={loser:"1",reason:"surrender"}，页面显示认输胜负提示；已结束后再点仅 toast 不再发包',
+        '首次点击：弹窗含 #btnSurrenderYes/#btnSurrenderNo 与「确认认输」；点取消：弹窗关、零 op；再点确认：wire 仅 ["surrender"]；'
+        + '服务端 over.loser="1"、reason="surrender"，日志含「认输」「P2 获胜」；#overBanner 含「认输」；无 JS 报错；再点 #btnSurrender：零 op + toast 含「对局已经结束」且不弹窗',
+        JSON.stringify({ m10open, afterNo, wire10, over: stA.over, lastLog, banner10, again10, err: dlg10 }),
+        m10open.modalOpen && m10open.hasYes && m10open.hasNo && /确认认输/.test(m10open.text)
+        && afterNo.modalClosed === true && afterNo.wire.length === 0
+        && JSON.stringify(wire10) === JSON.stringify(['surrender'])
+        && !!stA.over && stA.over.loser === '1' && stA.over.reason === 'surrender'
+        && /认输/.test(lastLog) && /P2 获胜/.test(lastLog) && /认输/.test(banner10)
+        && again10.wire.length === 0 && /对局已经结束/.test(again10.toast) && again10.modalOpen === false && !dlg10,
+        '认输只写服务端 over（与 deck-empty 同源）+ 日志；前端横幅按 reason==="surrender" 分支出认输文案，重新开局由 restart 清 over');
     }
 
     cA.dom.window.close();

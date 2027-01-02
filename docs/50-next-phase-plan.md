@@ -123,3 +123,27 @@
 - spec 前置假设「P0 后端 `autoModeOpDeny` 已完成」在本仓库**不存在**：全仓无 `autoModeOpDeny`，`server/api.php` 中 `roomIsAuto()` 守门仅零散覆盖 `draw`（未完成自动抽牌时拒）/ `phaseNext`·`turnPass`（连锁/战斗/mainRi/手牌>7）/ `move` hand→field 要求按 `declare` 走 / `move` field→field 的 `noMove` / 同名拦截等；`warmup` / `pay` / `down` / `modify` / `marker` / `rotate` / `flip` / `shuffle` / `see` 等在 auto 模式下**服务端目前并不拒绝**。
 - 本批按要求只做前端层收敛（隐藏入口 / 拦截拖拽），让 UI 行为与 spec 设计对齐；若有旁路直接发 op，仍需补 A 域 P0 守门（建议另开任务，不在本批文件清单内）。
 - `handleAutoModeDrop` 对场上角色拖到对手场地原实现静默 `return`，已补 toast「自动模式下不能将场上角色移到对手场地」（与 AM-U05「非法拖拽必须有反馈」一致）。
+
+---
+
+## 8. A 线 P0 后端补齐 + B 线 P3 前端收尾交付记录（2027-01-02）
+
+> 依据：`next_phase_a_b_sprint_spec.md`（A 线 P0 后端补齐 + B 线 P3 前端收尾）。域范围：A 域 `server/api.php`、B 域 `web/index.html`/`web/style.css`/`web/app.js`、D 域 `tools/e2e_check.js`/`tools/e2e_autoround_check.js`/`tools/ui_flow_check.js`、E 域 文档。
+
+| 层 | 落点 |
+|---|---|
+| **A 域** `server/api.php` | ① 新增 `autoModeOpDeny(array $r, string $seat, array $op): string`（`moveModeDeny()` 之后）：仅 `roomIsAuto()` 生效，`testAllowAutoSandbox` 测试旁路放行；静态表拒 `draw/warmup/shuffle/see/recover/flip/rotate/pay/damage/down/shieldAdd/token/tokenDel/stack/modify/marker/grantAbility/forbidEffect/exileAll/declAdd/declCost/declPay/declClear/turnEnd`；`move` 按 zone 给精准提示（field 再按 ids 所在区：手牌→「手牌上场必须走宣言流程」，场上→「禁止场上自由换位：请使用角色的移动能力（ステップ系）」）；`wakeup` 仅 `tp===seat && phase==='start' && pending.type==='partial' && pending.seat===seat` 放行；`turnPass` 仅 `phase==='end'` 放行；其余 op 放行。② `applyOps()` 循环内（`undo` 标记后）接入守门：被拒写 `secret.warn`（op/ids/msg）并 `continue`（不压快照、不改 rev）；删除旧 `draw` 半拦截守门与重复的两行 `$sawUndo`。③ 新增 `surrender` op：已有 `over` 时 warn「对局已经结束，无需重复认输」；否则写 `over = {loser: seat, reason: 'surrender'}` + 日志 `P<n> 认输 → P<m> 获胜（对局结束）`。④ `case 'restart'` 清 `$r['over'] = null`。⑤ `grantForbidPrecheck()` 白名单加 `testAllowAutoSandbox`。 |
+| **B 域** `web/app.js` | ① `drawFieldCard()` 给 `im` 加 `ondblclick`：manual 快捷横竖置（角色 `r=1`→wakeup、`jt`→toast、否则 pay；非角色→rotate），auto 禁止直接改横竖置 → `fieldCardMenu`（对手正面卡→`LyceeDetail.open`）；`bindZoneDblClick()` 开头 `.cardimg` 守卫。② 新增 `viewFlipped` 本地态 + `slotOf` 翻转映射 + `applyFlipViewBtn()`；`enterTable`/`backToLobby` 复原；顶栏 `#btnFlipView` 点击翻转并 `renderTable()`（零网络 op）；`renderTable()` 顶/下座位标签改按 `slotOf` 反查。③ `#btnSurrender`：观战/已结束 toast 拦截，否则 `modal()` 二次确认（`#btnSurrenderYes`/`#btnSurrenderNo`），确认发 `{op:'surrender'}`；`applySeatGating()` 加入 `btnSurrender`；`paintOverBanner()` 补 `reason==='surrender'` 的玩家/观战文案。④ `#manualModeBadge` 在 `syncTableModeClass()` 里 `hidden = auto`（`auto = hideManualEntries()`）。⑤ 3 处细节：`renderTable()` 末尾拖拽中 `paintLegalDropTargets` 保活；`emptySlotMenu` 判据 `autoResolveOn()` → `hideManualEntries()`；`renderPile` 的 tapped 顶张 `attachDrag` 加 `!hideManualEntries()`。 |
+| **B 域** `web/index.html` / `web/style.css` | `#tbMain` 紧邻 `#btnAutoResolve` 加 `#manualModeBadge`；`#tbMoreMenu` 内 `#btnToken` 后加 `#btnFlipView` / `#btnSurrender`；style.css 追加 `.manual-mode-badge` 琥珀胶囊（`border-radius:999px`）与 `[hidden]{display:none}`。 |
+| **D 域** `tools/e2e_check.js` | ① `op()` 统一注入 `testAllowAutoSandbox: 1`（与 `testNoTurnLimit` 同为测试专用旁路），新增 `rawOp()` 不注入；`tools/e2e_autoround_check.js` 的 `op()` 同步注入。② `expectOps` 加 `'surrender'`，`B-42` 期望文案 55→56。③ 新增 `AS-01~AS-09`（9 条）：牌库沙盒 5 op / 状态沙盒 14 op / decl 5 op / move 9 方向提示 / wakeup 窗口（拒→wakeupSkip→partial 放行；main 阶段拒）/ turnPass 闸门（start·main 拒→双边 phaseNext 至 end→成功且 P2 手牌 +2 + pending）/ ステップ 选格（rawOp ability+selectTarget cells → slot=I·r=1·selection=null）/ 模式往返（auto 拒 shuffle·move → manual 恢复 → 再拒 → 混合 `[shuffle, roll]` 仅 1 条 warn、rev/opSeq+1、日志掷骰）/ surrender（over/日志/重复 warn/restart 清 over）。 |
+| **D 域** `tools/ui_flow_check.js` | ① `boot()` 的 `LyceeApp.op` 包装同步注入 `testAllowAutoSandbox: 1`（auto 房造态不破坏既有断言；真实守门由 e2e `rawOp` 覆盖）。② `L-U49` 修整：`#btnToken` 是 manual-only 沙盒 op，先退回手动桌面（本地开关 + `setMode manual`）再跑遮罩穿透全流程，跑完复原 auto（与相邻 `L-U51` 同做法）。③ 新增 `AM-U09~AM-U14`（6 条）：U09 双击分化；U10 认输二次确认/取消零 op/确认发 surrender/服务端 over+日志+横幅/已结束再点仅 toast 零 op；U11 视角切换零 op + vslot 互换 + 按钮文案 + 复原；U12 徽标 auto 隐 / manual 显 / 本地关也显 + CSS；U13 拖拽中 `renderTable()` 后 `.slot-legal` 保持；U14 tapped auto 顶张无 `onpointerdown`（manual 有）+ manual 房本地开时空格菜单发 move 不发 declare。 |
+| **E 域** | `docs/03-architecture.md` ops 全集 55→56（补 `surrender`，`recount` 见 verify）；`AGENTS.md §3` 基线 `ui_flow 212→218` · `e2e 499→508`；本记录 + `.collab/STATE.md`。 |
+
+**验收实测**：
+- `node tools/e2e_check.js`：**508/508 PASS**（0 失败）。
+- `node tools/ui_flow_check.js`：**218/218 PASS**（0 失败）。
+- `collab.js verify --full`：见下（清理 `server/rooms` 后执行）。
+
+**口径登记**：
+- `autoModeOpDeny()` 的测试旁路 `testAllowAutoSandbox` 与 `testNoTurnLimit`、`noshuffle` 同类：生产调用方不传，行为不变；真实守门由 e2e `AS-01~AS-09`（`rawOp` 不注入）与 `e2e_autoround_check.js` 之外未注入路径覆盖。
+- `surrender` 复用既有 `$r['over']`（与 `deck-empty` 同源），不改 `sanitize()` 边界；`restart` 会清 `over`，认输后可开新局。

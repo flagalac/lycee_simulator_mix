@@ -82,9 +82,9 @@
 响应 = 操作者视角的完整 state（rev 递增）。其他玩家靠 `?act=state&rev=N` 轮询；
 rev 相同返回 `{same:true}` 空荷，省流量。
 
-### 已实现 ops 全集（**55 个**，v4.0 口径）
+### 已实现 ops 全集（**56 个**，v4.0 口径）
 
-> **计数真源**：`server/api.php` 的 `applyOps()` switch 的实际 `case` 分支名（去重）= **53**（无 `default` 分支）。
+> **计数真源**：`server/api.php` 的 `applyOps()` switch 的实际 `case` 分支名（去重）= **56**（无 `default` 分支）。
 > 早期文档写的「19 个」（v0.8 前）、「21 个」（v0.9）、「29 个」（v3.2）、「34 个」「46 个」「50 个」均已过时。
 > 一致性由 `e2e B-42` 双向钉住（缺=代码少实现，多=文档漏登记）。
 > ⚠️ `act=leave` 是 **HTTP 接口**（`AGENTS.md §2` 的 `act` 清单），**不是 op**，不要混进本清单计数。
@@ -140,6 +140,7 @@ rev 相同返回 `{same:true}` 空荷，省流量。
 {"op":"battlePrio","ids":[7]}                      // 声明本场战斗的「優先」情報（规则 1888/1892/1912；不从卡面自由文本解析）
 {"op":"battleDamage","via":"shield|deck","times":1} // 守方逐点处理 pendingDmg（规则 2338：用盾 or 破弃牌库）
 {"op":"setMode","mode":"auto|manual"}              // 房间规则模式：auto = 服务端守门（阶段/宣言权、费用原子化、搬运收敛）
+{"op":"surrender"}                                 // 认输并结束本局：over={loser:seat,reason:'surrender'} + 日志；对局已结束时被拒；restart/init 清 over
 
 // —— docs/45 S1 特殊能力自动化（玩家选目标 → 服务端执行，AGENTS §0 不猜）——
 {"op":"selectTarget","ids":[1]}                    // 服务端挂起 selection 后，唯一合法回答者回传所选卡实例；校验通过才执行 ctx 并清 selection

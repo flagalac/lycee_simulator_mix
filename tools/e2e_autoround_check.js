@@ -56,7 +56,12 @@ async function srvGet(act, params) {
   return { status: r.status, json: await r.json().catch(() => null) };
 }
 async function op(room, token, ops) {
-  return (await srvPost('op', { room, token, pass: '', ops: ops || [] })).json;
+  /* P0 自动模式总守门（2027-01-02）过渡旁路：本轮 AR 用例验的是 auto 回合开始自动抽牌/重置确认
+     机制，造态仍依赖 auto 房的 draw/move/pay 与任意阶段 turnPass；打 testAllowAutoSandbox 保旧基线。
+     真实自动模式拦截矩阵由 e2e_check.js 的 AS-01~AS-09（不注入旁路）钉住。 */
+  const patched = (Array.isArray(ops) ? ops : []).map(o =>
+    (o && o.testAllowAutoSandbox === undefined) ? Object.assign({}, o, { testAllowAutoSandbox: 1 }) : o);
+  return (await srvPost('op', { room, token, pass: '', ops: patched })).json;
 }
 async function state(room, token, rev) {
   return (await srvGet('state', { room, token, pass: '', rev: rev || 0 })).json;

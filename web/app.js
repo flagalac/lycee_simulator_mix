@@ -1177,6 +1177,7 @@ function doExport(){
 // 一旦建房设了密码，房主自身后续 op 会带空密码被服务端拒绝（掷骰/硬币/撤销全失效）
 function enterTable(j, passOverride) {
   me = {seat:j.seat, token:j.token, room:j.room, pass: passOverride !== undefined ? passOverride : $('#joinPass').value};
+  viewFlipped = false; applyFlipViewBtn();  // 换房/重连：本地视角还原（只读状态，不发请求）
   needFullSync = true;                      // 进桌（含重连）一律全量，避免沿用上一个房间的 rev
   netFail = 0; clearNetFlag();
   saveSession();                            // 写会话存档，断线后可一键回桌
@@ -1202,7 +1203,7 @@ const isSeatPlayer = () => me.seat === '1' || me.seat === '2';
 function applySeatGating() {
   const isPlayer = isSeatPlayer();
   // 前 6 个是固定 id；掷骰/硬币/撤销是顶栏动态追加的，同样给了 id
-  const ids = ['btnCreator', 'btnLoadDeck', 'btnJanken', 'btnRestart', 'btnToken', 'btnUndo', 'btnDice', 'btnCoin'];
+  const ids = ['btnCreator', 'btnLoadDeck', 'btnJanken', 'btnRestart', 'btnToken', 'btnUndo', 'btnDice', 'btnCoin', 'btnSurrender'];
   for (const id of ids) {
     const b = document.getElementById(id);
     if (!b) continue;
@@ -1246,6 +1247,7 @@ async function leaveRoom() {
 function backToLobby() {
   clearInterval(polling); polling=null;
   netFail = 0; clearNetFlag();
+  viewFlipped = false; applyFlipViewBtn();   // 离桌 / 切房：本地视角复原
   $('#tableScreen').hidden = true; $('#lobby').hidden = false;
   refreshRooms(true);   // 回大厅静默刷新，不弹「已刷新」
   // 会话存档保留：刷新/误关页面后仍可从大厅「重新连接」回桌
@@ -1422,7 +1424,14 @@ const mySeat = () => (me.seat==='1'||me.seat==='2') ? me.seat : '1';
 // 布局槽位：'1' = 屏幕下半屏（恒为「我」）· '2' = 屏幕上半屏（恒为「对手」）
 // 只用于屏幕几何；真实 seat 仍用于 S.zones[seat] / isMine() / dataset.seat / op 提交。
 // ⚠️ 必须声明在 mySeat 之后（const 箭头函数有 TDZ），否则首次渲染就抛 ReferenceError。
-const slotOf = p => (p === mySeat() ? '1' : '2');
+// 本地视角翻转（P3）：纯本地只读状态，不发任何网络 op；leaveRoom / 切房时复原为 false。
+let viewFlipped = false;
+const slotOf = p => ((p === mySeat()) !== viewFlipped ? '1' : '2');
+// P3：视角切换按钮文案与 viewFlipped 同步
+function applyFlipViewBtn() {
+  const b = $('#btnFlipView');
+  if (b) b.textContent = viewFlipped ? '还原视角' : '切换视角';
+}
 // 对手那半屏的卡图要倒过来（面对面桌面）。角度**累加**：已行动/横置的 90° 要变 270°。
 const flipDeg = p => (slotOf(p) === '2' ? 180 : 0);
 const cardRot = (p, deg) => {
@@ -1461,6 +1470,9 @@ function syncTableModeClass() {
   const auto = hideManualEntries();
   scr.classList.toggle('mode-auto', auto);
   scr.classList.toggle('mode-manual', !auto);
+  // P3：手动 / 裁判修正模式徽标（仅房间 manual / 开关关闭时显示，切回 auto 自动隐藏）
+  const mb = $('#manualModeBadge');
+  if (mb) mb.hidden = auto;
 }
 // 按钮的 aria-pressed / 文案必须与 localStorage 一致，否则刷新后开关会骗人
 function applyAutoResolveBtn() {
@@ -2138,9 +2150,18 @@ function paintOverBanner(host) {
   const who = loser === '1' ? 'P1' : (loser === '2' ? 'P2' : '有一方');
   // 胜负原因只说「是什么」，不引用规则编号
   const why = ov.reason === 'deck-empty' ? '卡组已经抽空' : '对局已结束';
-  bar.textContent = isSeatPlayer()
-    ? ((mySeat() === loser) ? `对局结束：${why}，你输了` : `对局结束：对手${why}，你赢了`)
-    : `对局结束：${who} 的${why}`;
+  if (ov.reason === 'surrender') {
+    // P3：认输胜负横幅（P1/P2 认输 · 对手获胜）；玩家席用第二人称，观战给双方座位名
+    const winner = loser === '1' ? '2' : (loser === '2' ? '1' : '');
+    const whoW = winner === '1' ? 'P1' : (winner === '2' ? 'P2' : '对手');
+    bar.textContent = isSeatPlayer()
+      ? ((mySeat() === loser) ? `对局结束：你认输了（${whoW} 获胜）` : '对局结束：对手认输，你获胜')
+      : `对局结束：${who} 认输 · ${whoW} 获胜`;
+  } else {
+    bar.textContent = isSeatPlayer()
+      ? ((mySeat() === loser) ? `对局结束：${why}，你输了` : `对局结束：对手${why}，你赢了`)
+      : `对局结束：${who} 的${why}`;
+  }
   bar.title = '这张提示由服务端按对局状态给出；桌面上的卡不会被自动清空，你可以继续手动整理或重新装载卡组开新局';
   if (isSeatPlayer()) bar.dataset.win = iWin ? '1' : '0';
   host.appendChild(bar);
@@ -2186,8 +2207,9 @@ function renderTable() {
   // labels：放在两个场地区之间那条 430–470 的空白横带里，避免压住新布局下左/右两侧的个人竖栏
   // 座位名标签按**槽位**落位：上方恒给上半屏（对手），下方恒给下半屏（我）
   const pl = S.players||{};
-  const upSeat = mySeat() === '1' ? '2' : '1';   // 上半屏槽位 = 对手
-  const loSeat = mySeat();                        // 下半屏槽位 = 我
+  // 按屏幕槽位反查座位（视角翻转后「上半屏/下半屏」跟着 slotOf 走，不能写死对手在下、我在上）
+  const upSeat = slotOf('1') === '2' ? '1' : '2';
+  const loSeat = upSeat === '1' ? '2' : '1';
   // 座位名是「谁在上面/谁在下面」的标识，必须跟着槽位上下排，不能左右并列
   addLabel(t, 30, TH/2-24, `${pl[upSeat]??'空位'} （${upSeat}P）`, 16);
   addLabel(t, 30, TH/2+2,  `${pl[loSeat]??'空位'} （${loSeat}P）`, 16);
@@ -2207,6 +2229,11 @@ function renderTable() {
   autoJankenPanel();                     // 双方卡组就位 → 自动弹出猜拳面板（同房只弹一次）
   maybeSelectionPrompt();                // 服务端下发 selection → 弹选目标浮层（docs/45 §4.5）
   maybeWakeupPrompt();                   // T-035：回合开始的重置确认（S.turn.pending，T-034 契约）
+  // P3：拖拽中 renderTable 重绘保活起拖高亮（防 700ms 轮询重绘冲掉 .slot-legal/.decl-legal 等）
+  if (drag) {
+    const dc = drag.src === 'hand' ? handCardsOf(drag.ids)[0] : drag.fc;
+    paintLegalDropTargets(dc || null, drag.src);
+  }
 }
 // P1b：战斗攻击指示线。🚨 坐标必须用 #table 的逻辑坐标（1600×900），不能用 getBoundingClientRect()——
 // 卡经 fit() 的 transform:scale 缩放，屏幕像素画进 viewBox 会整体错位。
@@ -2544,7 +2571,7 @@ function renderPile(t, p, zn, cards, tip) {
       im.style.top = '20px';
       im.dataset.cardid = top.i;
       if (top.c) im.dataset.cid = top.c;          // extras.js 的悬浮预览靠 dataset.cid
-      if (isMine(p)) attachDrag(im, [top.i], top, 'tapped');
+      if (isMine(p) && !hideManualEntries()) attachDrag(im, [top.i], top, 'tapped');
       im.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); tappedCardMenu(p, top); };
     }
     d.appendChild(im);
@@ -2716,6 +2743,27 @@ function drawFieldCard(d, p, c, left, top, w, h, z, cls) {
   if (mine) attachDrag(im, [c.i], c, 'field');
   else im.onpointerdown = e => { if (e.button===0 && !drag) { selected.clear(); selected.add(c.i); } };
   im.oncontextmenu = e => { e.preventDefault(); fieldCardMenu(p, c); };
+  // P3：场上卡牌双击分化（规则清单第五章）——
+  //   手动模式：己方场上卡快捷横置/竖置（角色 r=1 → 唤醒；未行动且非刚登场 → 支付 [T]；非角色 → rotate）
+  //   自动模式：禁止直接改横竖置 → 改为打开合法操作菜单（对手正面卡打开卡图详情）
+  im.ondblclick = e => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (oppHidden) return;
+    if (hideManualEntries()) {
+      if (mine) fieldCardMenu(p, c);
+      else if (c.c && window.LyceeDetail && typeof window.LyceeDetail.open === 'function') window.LyceeDetail.open(c.c);
+      return;
+    }
+    if (!mine) return;
+    if (isCharCard(c)) {
+      if (Number(c.r) === 1) op({ op: 'wakeup', ids: [c.i] });
+      else if (c.jt) toast('刚登场的角色本回合不能支付 [T]（如需物理旋转请从右键菜单处理）');
+      else op({ op: 'pay', ids: [c.i] });
+    } else {
+      op({ op: 'rotate', ids: [c.i] });
+    }
+  };
   d.appendChild(im);
   // 角标（独立于旋转，保持正立，不遮挡拖拽）
   // 角标用 c.m 判定（与卡面显示无关），卡图单独用 c.f && c.c 判定
@@ -3616,6 +3664,8 @@ const DBL_LIST_ZONES = { trash:1, exile:1, tapped:1, decl:1 };
 function bindZoneDblClick() {
   document.addEventListener('dblclick', e => {
     if (!S || !S.zones) return;
+    // P3：场上卡牌双击已由 drawFieldCard 的 ondblclick 处理，不穿透到区域列表逻辑
+    if (e.target && e.target.closest && e.target.closest('.cardimg')) return;
     // 浮层内部的双击（连点菜单按钮等）不算「双击区」；这些容器的坐标也可能恰好压在桌面上
     if (e.target && e.target.closest &&
         e.target.closest('#modalBox, #peekPanel, #creatorOverlay, #authOverlay, #deckLibOverlay, #jankenPanel')) return;
@@ -3795,7 +3845,7 @@ function emptySlotMenu(p, slot) {
           /* 自动结算开着时，手牌上场必须走**宣言**（服务端 auto 模式也会拒 move 手牌上场）。
              这里直接复用拖拽那条 declare 路径：费用卡选择、dst.slot 全按同一套来。
              关掉开关（纯手动桌面）才走老的 move —— 两条路不交叉。 */
-          if (autoResolveOn()) { chainDeclareSend([c.i], slot); return; }
+          if (hideManualEntries()) { chainDeclareSend([c.i], slot); return; }
           op({ op: 'move', ids: [c.i], zone: 'field', slot, dstSeat: p, f: true });
         };
         wrap.appendChild(dd);
@@ -4346,6 +4396,26 @@ function init() {
       });
     };
     $('#btnRestart').onclick = async ()=>{ if (await modalConfirm('清空全场并重新开局？')) op({op:'restart'}); };
+    // P3：本地视角切换（只读，不发任何网络 op）—— 翻转上下半场视角并立即重绘
+    const flipBtn = $('#btnFlipView');
+    if (flipBtn) flipBtn.onclick = () => {
+      viewFlipped = !viewFlipped;
+      applyFlipViewBtn();
+      if (S) renderTable();
+    };
+    // P3：认输（二次确认后发 surrender；胜负横幅与日志由服务端 over / log 驱动）
+    const surrBtn = $('#btnSurrender');
+    if (surrBtn) surrBtn.onclick = () => {
+      if (!isSeatPlayer()) { toast('观战者不能操作'); return; }
+      if (S && S.over) { toast('对局已经结束，无需重复认输'); return; }
+      modal(`<h3>确认认输？</h3>
+        <div class="hint">认输后本局立即结束并判对手获胜；之后可点「重新开局」开新局。</div>
+        <div class="row"><button class="primary" id="btnSurrenderYes">确认认输</button><button id="btnSurrenderNo">取消</button></div>`, b => {
+        b.querySelector('#btnSurrenderYes').onclick = () => { closeModal(); op({ op: 'surrender' }); };
+        b.querySelector('#btnSurrenderNo').onclick = () => closeModal();
+        b.querySelector('#btnSurrenderYes').focus?.();
+      });
+    };
     $('#btnLog').onclick = toggleLogPanel;
     // v4.0 自动结算开关（docs/28 §2）：默认开（index.html 里 aria-pressed="true"），
     // 实际状态以 localStorage['lycee_auto_resolve'] 为准 —— 刷新后按存档回填，否则玩家会以为开关「自己跳回去了」
