@@ -25,7 +25,7 @@
 
 ## 2. 优先级与任务分解（建议微任务化推进）
 
-> 状态总览（2027-01-02）：`T-063`~`T-065` ✅ 已交付（§5）· `T-066` ✅ 已交付（§6）· `T-067` ❌ 不立项（卡池 0 张，§5）· `T-068` / `T-069` / `T-070` ⬜ 待做（当前剩余候选）。
+> 状态总览（2027-01-02 更新）：`T-063`~`T-065` ✅ 已交付（§5）· `T-066` ✅ 已交付（§6）· `T-067` ❌ 不立项（卡池 0 张，§5）· **`T-068` ✅ 已交付（§9，含安全收口）** · `T-069` / `T-070` ⬜ 待做（当前剩余候选）。
 
 每批严格遵守 `AGENTS.md §6` 单域隔离与小上下文原则（单任务 1~3 个文件），先打通最直接的玩法卡点，再递进扩展规则与体验。
 
@@ -47,7 +47,7 @@
 | **Q1** | `T-065` 场上有效 AP/DP/SP 数据来源 | **A**：服务端在公开场上卡状态派生轻量只读字段（`hideCard()` 同步剥离盖伏卡），前端零重复算光环；**B**：前端仅读本地 `cards.json` 原始值 + `m` + `battle.sp` | **建议 A**（避免前后端两套光环/道具数值计算漂移，且 `W3-02` 盖伏隔离需同步明确只对正面卡输出） |
 | **Q2** | `T-066` 位移系基本能力是否走统一 `selection.kind = 'slot'` | **A**：扩展 `selection.kind = 'slot'` 支持 `mode = 'cell'`（单格选择，与现有 `mode = 'col'` 共用 `selectTarget`）；**B**：复用 `case 'ability'` 传 `dstSlot` 一步到位 | **建议 A**（交互与 `T-049` 一致，且能兼容未来带选格的特殊能力） |
 | **Q3** | `T-067` `アシスト` 识别方式 | **A**：基于 `abilities.php` 解析出的基本能力名精确匹配 `アシスト`（且排除被 `lose` 失能的情况）；**B**：静态卡号白名单 | **建议 A**（基本能力名结构化可靠，覆盖全卡池且无需维护长白名单） |
-| **Q4** | `T-068` `サイドアタック` 口径 | 需先核对旧版 2005 规则与 FAQ 中「斜向防御 / 攻击」的精确格位映射（AF 左/中/右对应 DF 哪几格），再定案写代码 | 先做只读规则核对后再编码，避免按记忆写错格位表 |
+| **Q4** | `T-068` `サイドアタック` 口径 | 需先核对旧版 2005 规则与 FAQ 中「斜向防御 / 攻击」的精确格位映射（AF 左/中/右对应 DF 哪几格），再定案写代码 | 先做只读规则核对后再编码，避免按记忆写错格位表。**2027-01-02 已核对完毕并落地（见 §9）：G→K · H→J/L · I→K（不可跨列）** |
 
 ## 4. 工程红线与明确不做（Non-Goals）
 
@@ -150,3 +150,49 @@
 **口径登记**：
 - `autoModeOpDeny()` 的测试旁路 `testAllowAutoSandbox` 与 `testNoTurnLimit`、`noshuffle` 同类：生产调用方不传，行为不变；真实守门由 e2e `AS-01~AS-09`（`rawOp` 不注入）与 `e2e_autoround_check.js` 之外未注入路径覆盖。
 - `surrender` 复用既有 `$r['over']`（与 `deck-empty` 同源），不改 `sanitize()` 边界；`restart` 会清 `over`，认输后可开新局。
+
+---
+
+## 9. 安全收口 + T-068 交付记录（2027-01-02）
+
+> 依据：`security_hardening_and_t068_spec.md`（安全收口 + T-068 战斗关键词落地与 AI 支援进阶）。域范围：A 域 `server/config.php` / `server/api.php`、D 域 `tools/e2e_check.js` / `tools/ai_opponent.js`、E 域 `AGENTS.md` / `.collab/STATE.md` / 本记录。
+
+### 9.1 安全收口（测试旁路环境闸门）
+
+| 项 | 落点 |
+|---|---|
+| **A 域** `server/config.php` | 新增 `cfg_allow_test_bypass()`：`LYCEE_DISABLE_TEST_BYPASS=1` 一律禁；`LYCEE_ALLOW_TEST_BYPASS=1` 显式放行；缺省仅 `PHP_SAPI` 为 `cli-server`/`cli` + 回环 IP（127.0.0.1 / ::1）+ 无 `HTTP_X_FORWARDED_FOR`/`HTTP_X_REAL_IP`/`HTTP_CF_CONNECTING_IP` 时放行（本机 8642 托管 `php -S` 零配置照常回归） |
+| **A 域** `server/api.php` | 4 处旁路点全部接闸门：`grantForbidPrecheck()` 的 `testAllowAutoSandbox` 白名单按闸门条件加入；`moveModeDeny()` / `autoModeOpDeny()` 的 `testNoTurnLimit` / `testAllowAutoSandbox` 放行均加 `&& cfg_allow_test_bypass()`；`markJustPlayed()` 调用点同上 |
+| **D 域** `tools/e2e_check.js` | 新增 `AS-10`：带 `X-Forwarded-For: 203.0.113.9` 的 auto 房 `shuffle`（携 `testAllowAutoSandbox:1`）被 `autoModeOpDeny` 拒且 rev 不变；不带代理头时旁路照常放行 |
+| **E 域** | 计数笔误修正：`.collab/STATE.md` → 「auto 房拒 24 个沙盒 op」；`AGENTS.md §3` → 「卡组/状态/连锁沙盒 24 op 拒绝」 |
+
+### 9.2 T-068A 服务端战斗关键词（Q4 核对 + 消费）
+
+| 项 | 落点 |
+|---|---|
+| **Q4 规则核对** | サイドアタック（`docs/37 p19` 印刷 79 + FAQ `docs/07:7405-7411`）：攻击宣言时声明并支付使用代偿，战斗列改为与攻击者相邻的一列；**相邻列映射：G→K · H→J/L · I→K（不可跨列）**。アタッカー / ディフェンダー（`docs/37 p20` + `docs/07:7393/7395/7397`）：被支援时分别**强制**加 AP / 强制加 DP（无视回合与位置），双持时 AP 与 DP 同时加 |
+| **A 域** `server/api.php` | 新增 `sideAttackAdjDfCols()` / `normalizeBattleCol()` / `sideAttackBlueCostText()` / `sideAttackCostSpec()`（free · cost（走既有 `costMatchError` 最大流）· mill（CH-0971 青文字「自分のデッキを１枚破棄する。」回查卡面原文）· unsupported 不猜）；新增 `battleAttackPrecheck()` 并在 `applyOps` **压快照前**分流（被拒 rev 不变、不压空快照、不支付代偿）；`battleDefendCheck()` 先读 `battle.col`（无则同列映射），列不符提示「防御者必须位于本次 サイドアタック 指定的列（<col> 格）」；`case 'attack'` 对斜向攻击支付代偿（costIds 进墓地 / 牌库顶 n 张进墓地）并写 `battle.col`（仅斜向时写，普通战斗形状不变）；`supportApply()` 改 `$keys` 列表：アタッカー→ap、ディフェンダー→dp、双持→ap+dp、否则按回合 |
+| **D 域** `tools/e2e_check.js` | 新增 `T68-01~T68-08`（正文见 §9.3） |
+
+### 9.3 T-068B AI 支援进阶与防列适配（D 域 `tools/ai_opponent.js`）
+
+- `decideBattle()` 的 `ph === 'defend'`：优先读 `b.col`（DF 格 J/K/L），缺省才按 `SAME_COL` 同列映射。
+- 新增 `SUP_ADJ` 邻接表与 `planBattleSupport()`：`ph === 'battle'` 且 `pri === seat` 时，若 `b.d > 0`、参战角色不占优（攻方 AP ≤ 对方 DP；守方 DP < 对方 AP）且场上有邻接未行动且 SP>0 的己方角色 → 发 `{op:'ability', ids:[支援者, 参战者], name:'サポーター'}`（每场战斗按 `seat:a:d:turnNo` 记账至多 1 次）。
+- 验收：`node tools/ai_opponent.js --selftest 6 --auto` 出现 `[AI]/[P1] 战斗支援 ... → #...` 日志、0 次被拒 op、battle 闭环（attack→defend→battlePass→battleResolve）终局无残留；`T68-09` 用纯决策函数钉住「defend 读 b.col 选 J 而非同列 K」与「battle 发起邻接サポーター」。
+
+### 9.4 用例与基线
+
+- e2e 新增 **10 条**：`AS-10`（主动到 `AS-01~AS-09` 之后）· `T68-01~T68-09`：
+  - `T68-01` サイドアタック [0] 正向（CH-0694 在 H 斜向 J 列；同列 K 格防御被拒、J 格防御成功）
+  - `T68-02` 非法列（G 打 L 跨列）/ 无能力角色打 K / `grantAbility lose basic サイドアタック` 后打 K —— 均 rev 不变、battle 不建立
+  - `T68-03` 属性费用（CH-1042 [月]）：无 costIds 拒 · 错属性拒（rev 不变）· CH-0514（a=[Moon]）支付成功开战且进墓地
+  - `T68-04` 牌库代偿（CH-0971）：牌库 ≥1 自动破弃顶 1 张开战；空牌库被拒 rev 不变
+  - `T68-05` アタッカー 强制加 AP（对手回合受支援的 CH-4885）· `T68-06` ディフェンダー 强制加 DP（自己回合受支援的 CH-4140）
+  - `T68-07` 双持 CH-3050 → ap+dp 各一条；lose basic アタッカー 后再支援仅加 dp
+  - `T68-08` undo 回滚完整性（costIds 手牌支付 + mill 牌库顶均完整还原）
+  - `T68-09` AI `decideBattle`：defend 读 b.col · battle 邻接サポーター 决策
+- **既有用例的正当调整（因新规则打红，非放宽断言）**：
+  - `SP-04`（按回合=DP 判别）原目标 CH-4885 自带 アタッカー（T-068 起强制加 AP）→ 目标改用无关键词的 CH-0009（同 DECK 同格位，字面判别不变）。
+  - `GC-05` 在「CH-0260 攻击被拒」后曾 `undo`（旧行为：被拒 attack 仍压快照）。T-068 起被拒 attack 在压快照前分流 → 该 undo 会回滚上一条成功操作（CH-1729 摆场）导致后续选目标用例失参照；已去掉这次多余的 undo。
+- 基线（`AGENTS.md §3` 已同步）：**e2e 508→518** · `ui_flow 218` 不变 · `ast 496` 不变 · `node --check` 27 js 不变。
+- 未做（可选，不阻塞验收）：B 域 `web/app.js` 的「斜向攻击（邻列）」右键入口 / 战斗指示线兼容 `b.col`（说明书 §6 标 P2 可选）。

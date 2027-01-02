@@ -707,6 +707,64 @@ function decidePending(state, seat) {
  * 本函数只做「轮到自己时把该按的按钮按掉」，不做任何战术判断（不猜）。
  */
 const SAME_COL = { G: 'J', H: 'K', I: 'L', J: 'G', K: 'H', L: 'I' };
+// T-068：支援主要素必须与参战角色相邻（与服务端 supportAdjacentSlots 同表）。
+const SUP_ADJ = {
+  G: ['H', 'J'], H: ['G', 'I', 'K'], I: ['H', 'L'],
+  J: ['G', 'K'], K: ['H', 'J', 'L'], L: ['I', 'K'],
+};
+
+/**
+ * T-068：战斗中（ph==='battle' 且 pri===seat）挑选 1 名邻接未行动友军执行サポート。
+ * 规则与收益守门：
+ *  - 守方未指定防御者（b.d === 0）时不支援（打牌库用原始 DMG，加 AP 无收益）。
+ *  - 仅支援己方参战角色（攻方→b.a，守方→b.d），且每场战斗至多支援 1 次（ctx.sup 按战斗指纹记账，防死循环）。
+ *  - 仅当当前原始对比不占优时支援（攻方 AP <= 对方 DP；守方 DP < 对方 AP），或任一数值缺失时不盲目横置。
+ *  - 候选须满足：己方场上 char、与参战角色邻接、非参战角色自身、r!==1、!dn、SP > 0。
+ */
+function planBattleSupport(state, seat, b, ctx) {
+  ctx = ctx || {};
+  if (Number(b.d || 0) <= 0) return null;
+  const atkSeat = String(b.seat || '');
+  const defSeat = atkSeat === '1' ? '2' : '1';
+  const isAtk = String(seat) === atkSeat;
+  const myPartId = isAtk ? Number(b.a || 0) : Number(b.d || 0);
+  const oppPartId = isAtk ? Number(b.d || 0) : Number(b.a || 0);
+  if (myPartId <= 0 || oppPartId <= 0) return null;
+
+  const bKey = `${b.seat}:${b.a}:${b.d}:${(state.turn && state.turn.no) || 0}`;
+  if (!ctx.sup) ctx.sup = new Set();
+  if (ctx.sup.has(bKey)) return null;
+
+  const zones = state.zones || {};
+  const myField = (zones[seat] && zones[seat].field) || [];
+  const oppField = (zones[isAtk ? defSeat : atkSeat] && zones[isAtk ? defSeat : atkSeat].field) || [];
+  const myPart = myField.find((c) => Number(c.i) === myPartId);
+  const oppPart = oppField.find((c) => Number(c.i) === oppPartId);
+  if (!myPart || !oppPart) return null;
+
+  // 优先读服务端公开派生 bs，缺省退回卡面原始值
+  const effStat = (c, k) => (c.bs && Number.isFinite(Number(c.bs[k]))) ? Number(c.bs[k]) : baseStatOf(c.c, k);
+  const needBoost = isAtk
+    ? (effStat(myPart, 'ap') <= effStat(oppPart, 'dp'))
+    : (effStat(myPart, 'dp') < effStat(oppPart, 'ap'));
+  if (!needBoost) return null;
+
+  const adjSlots = SUP_ADJ[String(myPart.slot || '')] || [];
+  const cands = myField.filter((c) => c
+    && layerOf(c.c || '') === 'char'
+    && Number(c.i) !== myPartId
+    && adjSlots.includes(String(c.slot || ''))
+    && Number(c.r || 0) !== 1
+    && !c.dn
+    && effStat(c, 'sp') > 0);
+  if (!cands.length) return null;
+
+  cands.sort((x, y) => effStat(y, 'sp') - effStat(x, 'sp'));
+  const pick = cands[0];
+  ctx.sup.add(bKey);
+  console.log(`[${ctx.tag || 'AI'}] 战斗支援 ${pick.c}#${pick.i}@${pick.slot}（SP${effStat(pick, 'sp')}）→ #${myPartId}`);
+  return [{ op: 'ability', ids: [Number(pick.i), myPartId], name: 'サポーター' }];
+}
 
 /** 这张场上卡是否带 noBattle 禁止标记（只读客户端可见字段；与服务端 hasForbid 同形状：fb[].f）。
  *  取不到的派生源（同列/全体光环类）不猜 —— 宁可被服务端拒一次，也不在这里自创规则。 */
@@ -761,7 +819,10 @@ function decideBattle(state, seat, ctx) {
     // 只有守方（非攻方座位）且表态权（pri）在我时才动
     if (pri !== String(seat) || String(seat) === atkSeat) return null;
     const atkCard = ((zones[atkSeat] || {}).field || []).find((c) => Number(c.i) === Number(b.a)) || null;
-    const col = atkCard ? (SAME_COL[String(atkCard.slot || '')] || '') : '';
+    // T-068：サイドアタック 会在 battle.col 写进被指定的相邻列（J/K/L）；优先读它，缺省按同列映射。
+    const col = (typeof b.col === 'string' && DF.includes(b.col))
+      ? b.col
+      : (atkCard ? (SAME_COL[String(atkCard.slot || '')] || '') : '');
     if (!col) return null;                                    // 攻击者不在场/格位异常：不猜，等
     const allow = DF.includes(col) ? col : '';                // 同列映射到 DF 格（battleSameCol ↔ battleIsAF）
     if (!allow) return null;
@@ -789,6 +850,8 @@ function decideBattle(state, seat, ctx) {
 
   if (ph === 'battle') {
     if (pri !== String(seat)) return null;
+    const supOps = planBattleSupport(state, seat, b, ctx);
+    if (supOps) return supOps;
     return [{ op: 'battlePass' }];                            // 结束自己在「バトル中宣言タイミング」的表态
   }
 

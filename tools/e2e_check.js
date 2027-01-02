@@ -68,6 +68,15 @@ async function srvPost(act, body) {
   });
   return { status: r.status, json: await r.json().catch(() => null) };
 }
+/* 带额外请求头的 POST（AS-10：验证反代转发标记会让测试旁路字段失效） */
+async function srvPostHdr(act, body, headers) {
+  const u = new URL(API); u.searchParams.set('act', act);
+  const r = await fetch(u.toString(), {
+    method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, headers || {}),
+    body: JSON.stringify(body || {}),
+  });
+  return { status: r.status, json: await r.json().catch(() => null) };
+}
 async function mkRoom(name, pass) {
   const j = (await srvPost('create', { player: '房主', name, pass: pass || '' })).json;
   if (j && j.ok) createdRooms.push(j.room);
@@ -1917,7 +1926,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         const atk = (stMe.zones[c.me].hand || []).find(x => x.c === 'CH-4426B');
         const dfd = (stFoe.zones[c.foe].hand || []).find(x => x.c === 'CH-4630');
         const main = (stFoe.zones[c.foe].hand || []).find(x => x.c === 'CH-1899');   // K 可放（SP1）
-        const tgt = (stFoe.zones[c.foe].hand || []).find(x => x.c === 'CH-4885');    // G 可放（SP1）
+        // T-068 起 CH-4885 带 アタッカー（强制加 AP）→ 本条的「按回合=DP」判别改用无关键词的 CH-0009 作目标
+        const tgt = (stFoe.zones[c.foe].hand || []).find(x => x.c === 'CH-0009');    // G 可放（SP2，无 アタッカー/ディフェンダー）
         await op(c.room, c.t1, '', [{ op: 'move', ids: [atk.i], zone: 'field', slot: 'G' }]);
         await op(c.room, c.t1, '', [{ op: 'move', ids: [atk.i], zone: 'field', slot: 'G' }]);
         await op(c.room, c.tf, '', [{ op: 'move', ids: [dfd.i], zone: 'field', slot: 'J' }]);
@@ -8440,7 +8450,8 @@ echo json_encode([
 
       // CH-0260 / CH-5225 / CH-3235 逐一攻击测试（打完一场直接 pass/resolve 结束或先用 CH-0260 测开战再 cancel）
       const atk0260 = await op(c.room, c.t1, '', [{ op: 'attack', ids: [id0260] }]);
-      await op(c.room, c.t1, '', [{ op: 'undo' }]);
+      // T-068 起被拒的 attack 在压快照前分流（rev 不变、不压快照）→ 无需 undo；
+      // 若仍 undo 会回滚上一条成功操作（CH-1729 摆场），导致后面选目标用例拿不到参照角色。
       const atk5225 = await op(c.room, c.t1, '', [{ op: 'attack', ids: [id5225] }]);
       await op(c.room, c.t1, '', [{ op: 'undo' }]);
       const atk3235 = await op(c.room, c.t1, '', [{ op: 'attack', ids: [id3235] }]);
@@ -11988,6 +11999,300 @@ echo json_encode([
         && !!ov1 && ov1.reason === 'surrender'
         && wR.length === 0 && (ovR === null || ovR === undefined),
         '认输复用既有 over 字段（与 deck-empty 同源）；restart 清 over 后点重新开局可正常开新局；前后端由 AM-U10 联动验收');
+    }
+
+    // AS-10 测试旁路闸门：带反代转发标记的请求不认 testAllowAutoSandbox（安全收口 2027-01-02）
+    {
+      const c = await prepAs('AS-10旁路闸门');
+      const st0 = await state(c.room, c.t1, '', 0);
+      const rev0 = st0.rev;
+      // ① 本机直连（无代理头）→ 旁路字段照常生效（auto 房 shuffle 放行）
+      const rOk = await srvPostHdr('op', { room: c.room, token: c.t1, pass: '',
+        ops: [{ op: 'shuffle', testAllowAutoSandbox: 1 }] }, {});
+      const wOk = msgsAs(rOk.json);
+      const rev1 = rOk.json && rOk.json.rev;
+      // ② 带 X-Forwarded-For（反代流量）→ 旁路字段不被认，仍按 autoModeOpDeny 拒绝
+      const rBad = await srvPostHdr('op', { room: c.room, token: c.t1, pass: '',
+        ops: [{ op: 'shuffle', testAllowAutoSandbox: 1 }] }, { 'X-Forwarded-For': '203.0.113.9' });
+      const wBad = msgsAs(rBad.json);
+      const revBad = rBad.json && rBad.json.rev;
+      chk('AS-10', '测试旁路闸门：无反代头时 testAllowAutoSandbox 放行；带 X-Forwarded-For 时同请求被 autoModeOpDeny 拒绝且 rev 不变',
+        '① 无代理头 shuffle（带旁路）无 warn 且 rev+1；② 带 X-Forwarded-For 的同请求返回 1 条「禁止手动洗牌」warn 且 rev 不变',
+        `① warn=${JSON.stringify(wOk)} rev ${rev0}→${rev1}；② warn=${JSON.stringify(wBad)} rev ${rev1}→${revBad}`,
+        wOk.length === 0 && rev1 === rev0 + 1
+        && wBad.length === 1 && /禁止手动洗牌/.test(wBad[0]) && revBad === rev1,
+        'cfg_allow_test_bypass()：缺省仅 cli-server/cli + 回环 IP + 无 X-Forwarded-For/X-Real-IP/CF-Connecting-IP 才放行旁路字段（server/config.php）');
+    }
+  }
+
+  section('T68 · 战斗关键词 サイドアタック / アタッカー / ディフェンダー（Q4 核对 + 2027-01-02）');
+  {
+    const T68_DECK = ['CH-0694', 'CH-1042', 'CH-0971', 'CH-4885', 'CH-4140', 'CH-3050', 'CH-0514',
+      'CH-4426B', 'CH-4630', 'CH-0009', 'CH-1899', 'CH-0006', 'CH-1126', 'CH-4020'];
+    const mkT68 = async (name, deck, drawN) => {
+      const rm = await mkRoom(name, '');
+      const jn = await srvPost('join', { player: 'P2t68', room: rm.room, pass: '' });
+      const t2 = jn.json.token;
+      const d = deck || T68_DECK, n = drawN === undefined ? 12 : drawN;
+      for (const tk of [rm.token, t2]) {
+        await op(rm.room, tk, '', [{ op: 'init', open: 0, cards: d, noshuffle: 1 }, { op: 'draw', n }]);
+      }
+      await op(rm.room, rm.token, '', [{ op: 'janken', choice: 1 }]);
+      await op(rm.room, t2, '', [{ op: 'janken', choice: 2 }]);
+      let s = await state(rm.room, rm.token, '', 0);
+      const tp = s.turn.tp;
+      const tT = (tp === '1' ? rm.token : t2), tF = (tp === '1' ? t2 : rm.token);
+      const seatT = tp, seatF = (tp === '1' ? '2' : '1');
+      const stT = await state(rm.room, tT, '', 0), stF = await state(rm.room, tF, '', 0);
+      await op(rm.room, tT, '', [{ op: 'phaseNext' }]);   // start -> main（TP = 自己回合）
+      return { room: rm.room, tT, tF, seatT, seatF, stT, stF };
+    };
+    const tokOf = (c, seat) => (seat === c.seatT ? c.tT : c.tF);
+    const handOf = (c, seat, cid) => (c[seat === c.seatT ? 'stT' : 'stF'].zones[seat].hand || []).find(x => x.c === cid);
+    const stOf = (c, seat) => state(c.room, tokOf(c, seat), '', 0);
+    const wT68 = res => ((res && res.secret && res.secret.warn) || []);
+    const mT68 = res => wT68(res).map(x => String(x.msg || ''));
+    const mv = (c, seat, id, slot) => op(c.room, tokOf(c, seat), '', [{ op: 'move', ids: [id], zone: 'field', slot }]);
+    const ac = (c, seat, ops) => op(c.room, tokOf(c, seat), '', ops);
+
+    // T68-01 サイドアタック [0] 正向（CH-0694 在 H 斜向攻击 J 列；J/K 两格分别验证）
+    {
+      const c = await mkT68('T68-01斜向');
+      const atk = handOf(c, c.seatT, 'CH-0694'), dfJ = handOf(c, c.seatF, 'CH-0009'), dfK = handOf(c, c.seatF, 'CH-4630');
+      await mv(c, c.seatT, atk.i, 'H');
+      await mv(c, c.seatF, dfJ.i, 'J');
+      await mv(c, c.seatF, dfK.i, 'K');
+      const rAtk = await ac(c, c.seatT, [{ op: 'attack', ids: [atk.i], sideCol: 'J' }]);
+      let s = await stOf(c, c.seatT);
+      const colOk = !!(s.battle && s.battle.col === 'J');
+      const rBad = await ac(c, c.seatF, [{ op: 'defend', ids: [dfK.i] }]);
+      const wBad = mT68(rBad);
+      const rOk = await ac(c, c.seatF, [{ op: 'defend', ids: [dfJ.i] }]);
+      s = await stOf(c, c.seatT);
+      chk('T68-01', 'サイドアタック [0] 正向（CH-0694 在 H 斜向攻击 J 列）',
+        'attack 无 warn 且 battle.col==="J"；同列 K 格 DF 防御被拒（提示需位于 J 格）；J 格 DF 防御成功（battle.d=dfJ）',
+        `attack warn=${JSON.stringify(mT68(rAtk))} col=${s.battle && s.battle.col}；defendK warn=${JSON.stringify(wBad)}；`
+        + `defendJ warn=${JSON.stringify(mT68(rOk))} d=${s.battle && s.battle.d} dfJ=${dfJ.i}`,
+        mT68(rAtk).length === 0 && colOk
+        && wBad.length === 1 && /指定的列/.test(wBad[0]) && /J 格/.test(wBad[0])
+        && mT68(rOk).length === 0 && !!(s.battle && s.battle.d === dfJ.i),
+        'Q4 规则核对：docs/37 p19「このバトルのバトル列は、このキャラに隣接した列1つになる」；H 的相邻 DF 格是 J/L');
+    }
+
+    // T68-02 非法列与无能力拦截（含 grantAbility lose 覆盖）
+    {
+      const c = await mkT68('T68-02拦截');
+      const side = handOf(c, c.seatT, 'CH-1042'), plain = handOf(c, c.seatT, 'CH-4426B');
+      await mv(c, c.seatT, side.i, 'G');
+      await mv(c, c.seatT, plain.i, 'I');
+      const s0 = await stOf(c, c.seatT), rev0 = s0.rev;
+      const rCross = await ac(c, c.seatT, [{ op: 'attack', ids: [side.i], sideCol: 'L' }]);
+      const s1 = await stOf(c, c.seatT);
+      const rPlain = await ac(c, c.seatT, [{ op: 'attack', ids: [plain.i], sideCol: 'K' }]);
+      const s2 = await stOf(c, c.seatT);
+      const rLose = await ac(c, c.seatT, [{ op: 'grantAbility', ids: [side.i], mode: 'lose', kind: 'basic', name: 'サイドアタック', dur: 'turn' }]);
+      const s3 = await stOf(c, c.seatT);
+      const rLost = await ac(c, c.seatT, [{ op: 'attack', ids: [side.i], sideCol: 'K' }]);
+      const s4 = await stOf(c, c.seatT);
+      chk('T68-02', 'サイドアタック 非法列与无能力拦截：G 打 L（跨列）/ 无能力角色打 K / lose basic 后打 K',
+        '三条均 1 条 warn 且 rev 不变、battle 未建立（跨列提示相邻列；后两条提示没有 サイドアタック）',
+        `cross=${JSON.stringify(mT68(rCross))} rev ${rev0}→${s1.rev}；plain=${JSON.stringify(mT68(rPlain))} rev ${s1.rev}→${s2.rev}；`
+        + `lose=${JSON.stringify(mT68(rLose))}；lost=${JSON.stringify(mT68(rLost))} rev ${s3.rev}→${s4.rev}`,
+        mT68(rCross).length === 1 && /相邻/.test(mT68(rCross)[0]) && s1.rev === rev0 && !s1.battle
+        && mT68(rPlain).length === 1 && /没有 サイドアタック/.test(mT68(rPlain)[0]) && s2.rev === s1.rev && !s2.battle
+        && mT68(rLose).length === 0
+        && mT68(rLost).length === 1 && /没有 サイドアタック/.test(mT68(rLost)[0]) && s4.rev === s3.rev && !s4.battle,
+        'battleAttackPrecheck() 在压快照前分流：被拒 rev 不变、不压空快照、不支付代偿；charHasBasicAbility 尊重 gr[] lose');
+    }
+
+    // T68-03 サイドアタック 属性费用（CH-1042 [月]）
+    {
+      const c = await mkT68('T68-03费用');
+      const side = handOf(c, c.seatT, 'CH-1042'), payMoon = handOf(c, c.seatT, 'CH-0514'), payWrong = handOf(c, c.seatT, 'CH-4426B');
+      await mv(c, c.seatT, side.i, 'G');
+      const s0 = await stOf(c, c.seatT), rev0 = s0.rev;
+      const rNo = await ac(c, c.seatT, [{ op: 'attack', ids: [side.i], sideCol: 'K' }]);
+      const s1 = await stOf(c, c.seatT);
+      const rWrong = await ac(c, c.seatT, [{ op: 'attack', ids: [side.i], sideCol: 'K', costIds: [payWrong.i] }]);
+      const s2 = await stOf(c, c.seatT);
+      const rOk = await ac(c, c.seatT, [{ op: 'attack', ids: [side.i], sideCol: 'K', costIds: [payMoon.i] }]);
+      const s3 = await stOf(c, c.seatT);
+      const paidTrash = (s3.zones[c.seatT].trash || []).some(x => x.i === payMoon.i);
+      const goneHand = !(s3.zones[c.seatT].hand || []).some(x => x.i === payMoon.i);
+      chk('T68-03', 'サイドアタック 属性费用（CH-1042 [月]）：缺费用卡 / 错属性被拒且 rev 不变；合法月属性手牌支付后开战',
+        '① 无 costIds → warn 含「费用/属性」且 rev 不变、无 battle；② 传非 Moon 卡 → warn 含「支付的属性不足」且 rev 不变；'
+        + '③ 传 CH-0514（a=[Moon]）→ 无 warn、battle.col="K"、costIds 进墓地并从手牌移除',
+        `① ${JSON.stringify(mT68(rNo))} rev ${rev0}→${s1.rev}；② ${JSON.stringify(mT68(rWrong))} rev ${s1.rev}→${s2.rev}；`
+        + `③ ${JSON.stringify(mT68(rOk))} col=${s3.battle && s3.battle.col} trashHas=${paidTrash} handGone=${goneHand}`,
+        mT68(rNo).length === 1 && /费用|属性/.test(mT68(rNo)[0]) && s1.rev === rev0 && !s1.battle
+        && mT68(rWrong).length === 1 && /支付的属性不足/.test(mT68(rWrong)[0]) && s2.rev === s1.rev && !s2.battle
+        && mT68(rOk).length === 0 && !!(s3.battle && s3.battle.col === 'K') && paidTrash && goneHand,
+        '代偿走既有 costMatchError 最大流（EX 点数口径）：月 1 点由 CH-0514(ex2,a=[Moon]) 支付，余剩不得挪用');
+    }
+
+    // T68-04 サイドアタック 牌库破弃费用（CH-0971 青文字「自分のデッキを１枚破棄する。」）
+    {
+      const c = await mkT68('T68-04牌库代偿');
+      const atk = handOf(c, c.seatT, 'CH-0971');
+      await mv(c, c.seatT, atk.i, 'G');
+      const s0 = await stOf(c, c.seatT);
+      const dN0 = s0.zones[c.seatT].deck.length, tN0 = s0.zones[c.seatT].trash.length;
+      const rOk = await ac(c, c.seatT, [{ op: 'attack', ids: [atk.i], sideCol: 'K' }]);
+      const s1 = await stOf(c, c.seatT);
+      // 牌库为 0：双方都只装 1 张并抽空（双方牌库皆空 → 不触发 deck-empty 判定），确认代偿不足被拒
+      const c2 = await mkT68('T68-04空牌库', ['CH-0971'], 1);
+      const atk2 = handOf(c2, c2.seatT, 'CH-0971');
+      await mv(c2, c2.seatT, atk2.i, 'G');
+      const s2a = await stOf(c2, c2.seatT), rev2a = s2a.rev;
+      const rBad = await ac(c2, c2.seatT, [{ op: 'attack', ids: [atk2.i], sideCol: 'K' }]);
+      const s2b = await stOf(c2, c2.seatT);
+      chk('T68-04', 'サイドアタック 牌库破弃费用（CH-0971）：牌库≥1 → 自动破弃牌库顶 1 张并开战；牌库 0 → 被拒且 rev 不变',
+        '正向 warn 空、battle.col="K"、牌库 −1、墓地 +1；空牌库 1 条「牌库」warn、rev 不变、无 battle',
+        `正向 warn=${JSON.stringify(mT68(rOk))} col=${s1.battle && s1.battle.col} deck ${dN0}→${s1.zones[c.seatT].deck.length} `
+        + `trash ${tN0}→${s1.zones[c.seatT].trash.length}；空牌库 warn=${JSON.stringify(mT68(rBad))} rev ${rev2a}→${s2b.rev}`,
+        mT68(rOk).length === 0 && !!(s1.battle && s1.battle.col === 'K')
+        && s1.zones[c.seatT].deck.length === dN0 - 1 && s1.zones[c.seatT].trash.length === tN0 + 1
+        && mT68(rBad).length === 1 && /牌库/.test(mT68(rBad)[0]) && s2b.rev === rev2a && !s2b.battle,
+        'CH-0971 的 サイドアタック 是 blue-text 代偿（abilities.php 记 cost_from=blue-text）；代偿原文按能力名紧后一行形态回查，不匹配一律 unsupported 不猜');
+    }
+
+    // T68-05 アタッカー 强制加 AP（对手回合受支援的防御角色 CH-4885）
+    {
+      const c = await mkT68('T68-05アタッカー');
+      const atkT = handOf(c, c.seatT, 'CH-1899'), defF = handOf(c, c.seatF, 'CH-4885'), supF = handOf(c, c.seatF, 'CH-4426B');
+      await mv(c, c.seatT, atkT.i, 'H');
+      await mv(c, c.seatF, defF.i, 'K');
+      await mv(c, c.seatF, supF.i, 'H');
+      await ac(c, c.seatT, [{ op: 'attack', ids: [atkT.i] }]);
+      await ac(c, c.seatF, [{ op: 'defend', ids: [defF.i] }]);
+      const rSup = await ac(c, c.seatF, [{ op: 'ability', name: 'サポーター', ids: [supF.i, defF.i] }]);
+      const s = await stOf(c, c.seatT);
+      const mine = ((s.battle && s.battle.sp) || []).filter(x => x.i === defF.i);
+      chk('T68-05', 'アタッカー 强制加 AP（对手回合受支援的防御角色 CH-4885）',
+        'battle.sp 写 k:"ap" 而非 dp（忽略按回合的默认加 DP）',
+        `sup warn=${JSON.stringify(mT68(rSup))} sp=${JSON.stringify(mine)}`,
+        mT68(rSup).length === 0 && mine.length === 1 && mine[0].k === 'ap',
+        'docs/37 p20「このキャラを対象に使用したサポートは、このキャラのAPに足す」＋docs/07:7393 强制适用，不能改加 DP');
+    }
+
+    // T68-06 ディフェンダー 强制加 DP（自己回合受支援的攻击角色 CH-4140）
+    {
+      const c = await mkT68('T68-06ディフェンダー');
+      const atkT = handOf(c, c.seatT, 'CH-4140'), supT = handOf(c, c.seatT, 'CH-1899');
+      await mv(c, c.seatT, atkT.i, 'G');
+      await mv(c, c.seatT, supT.i, 'H');
+      await ac(c, c.seatT, [{ op: 'attack', ids: [atkT.i] }]);
+      await ac(c, c.seatF, [{ op: 'defend', ids: [] }]);
+      const rSup = await ac(c, c.seatT, [{ op: 'ability', name: 'サポーター', ids: [supT.i, atkT.i] }]);
+      const s = await stOf(c, c.seatT);
+      const mine = ((s.battle && s.battle.sp) || []).filter(x => x.i === atkT.i);
+      chk('T68-06', 'ディフェンダー 强制加 DP（自己回合受支援的攻击角色 CH-4140）',
+        'battle.sp 写 k:"dp" 而非 ap（忽略按回合的默认加 AP）',
+        `sup warn=${JSON.stringify(mT68(rSup))} sp=${JSON.stringify(mine)}`,
+        mT68(rSup).length === 0 && mine.length === 1 && mine[0].k === 'dp',
+        'docs/37 p20「このキャラを対象に使用したサポートは、このキャラのDPに足す」＋docs/07:7395 强制适用');
+    }
+
+    // T68-07 双持 アタッカー + ディフェンダー（CH-3050）与 lose 覆盖
+    {
+      const c = await mkT68('T68-07双持');
+      const atkT = handOf(c, c.seatT, 'CH-3050'), sup1 = handOf(c, c.seatT, 'CH-1899'), sup2 = handOf(c, c.seatT, 'CH-4630');
+      await mv(c, c.seatT, atkT.i, 'G');
+      await mv(c, c.seatT, sup1.i, 'H');
+      await mv(c, c.seatT, sup2.i, 'J');
+      await ac(c, c.seatT, [{ op: 'attack', ids: [atkT.i] }]);
+      await ac(c, c.seatF, [{ op: 'defend', ids: [] }]);
+      const r1 = await ac(c, c.seatT, [{ op: 'ability', name: 'サポーター', ids: [sup1.i, atkT.i] }]);
+      let s = await stOf(c, c.seatT);
+      const mine1 = ((s.battle && s.battle.sp) || []).filter(x => x.i === atkT.i);
+      const dualOk = mine1.length === 2 && mine1.some(x => x.k === 'ap') && mine1.some(x => x.k === 'dp');
+      const rLose = await ac(c, c.seatT, [{ op: 'grantAbility', ids: [atkT.i], mode: 'lose', kind: 'basic', name: 'アタッカー', dur: 'turn' }]);
+      const r2 = await ac(c, c.seatT, [{ op: 'ability', name: 'サポーター', ids: [sup2.i, atkT.i] }]);
+      s = await stOf(c, c.seatT);
+      const mine2 = ((s.battle && s.battle.sp) || []).filter(x => x.i === atkT.i);
+      const after = mine2.slice(2);
+      chk('T68-07', '双持 アタッカー＋ディフェンダー（CH-3050）：支援同时加 AP 与 DP；lose basic アタッカー 后再支援仅加 DP',
+        '首次支援 sp 2 条（ap+dp 各 +SP）；lose 后第二次支援新增 1 条且 k==="dp"',
+        `sup1 warn=${JSON.stringify(mT68(r1))} sp=${JSON.stringify(mine1)}；lose warn=${JSON.stringify(mT68(rLose))}；`
+        + `sup2 warn=${JSON.stringify(mT68(r2))} 新增=${JSON.stringify(after)}`,
+        mT68(r1).length === 0 && dualOk && mT68(rLose).length === 0 && mT68(r2).length === 0
+        && after.length === 1 && after[0].k === 'dp',
+        'docs/07:7397「給同時持有 [アタッカー] 與 [ディフェンダー] 的キャラ做サポート時，ＡＰ與ＤＰ雙方都上升」；battleStat 遍历 battle.sp[] 按 k 累加，双持自然同时生效');
+    }
+
+    // T68-08 undo 回滚完整性（costIds 手牌支付 / mill 牌库顶）
+    {
+      const c = await mkT68('T68-08撤销费用');
+      const side = handOf(c, c.seatT, 'CH-1042'), payMoon = handOf(c, c.seatT, 'CH-0514');
+      await mv(c, c.seatT, side.i, 'G');
+      const rAtk = await ac(c, c.seatT, [{ op: 'attack', ids: [side.i], sideCol: 'K', costIds: [payMoon.i] }]);
+      const s1 = await stOf(c, c.seatT);
+      const midC = { battle: !!s1.battle, col: s1.battle && s1.battle.col,
+        hand: (s1.zones[c.seatT].hand || []).some(x => x.i === payMoon.i),
+        trash: (s1.zones[c.seatT].trash || []).some(x => x.i === payMoon.i) };
+      const rUndoC = await ac(c, c.seatT, [{ op: 'undo' }]);
+      const s2 = await stOf(c, c.seatT);
+      const aftC = { battle: !!s2.battle,
+        hand: (s2.zones[c.seatT].hand || []).some(x => x.i === payMoon.i),
+        trash: (s2.zones[c.seatT].trash || []).some(x => x.i === payMoon.i) };
+
+      const c2 = await mkT68('T68-08撤销牌库');
+      const atk2 = handOf(c2, c2.seatT, 'CH-0971');
+      await mv(c2, c2.seatT, atk2.i, 'G');
+      const sa = await stOf(c2, c2.seatT);
+      const dN = sa.zones[c2.seatT].deck.length, topId = sa.zones[c2.seatT].deck[0].i;
+      const rAtk2 = await ac(c2, c2.seatT, [{ op: 'attack', ids: [atk2.i], sideCol: 'K' }]);
+      const sb = await stOf(c2, c2.seatT);
+      const midM = { battle: !!sb.battle, deck: sb.zones[c2.seatT].deck.length,
+        trash: (sb.zones[c2.seatT].trash || []).some(x => x.i === topId) };
+      const rUndoM = await ac(c2, c2.seatT, [{ op: 'undo' }]);
+      const sc = await stOf(c2, c2.seatT);
+      const aftM = { battle: !!sc.battle, deck: sc.zones[c2.seatT].deck.length,
+        trash: (sc.zones[c2.seatT].trash || []).some(x => x.i === topId),
+        top: sc.zones[c2.seatT].deck[0] && sc.zones[c2.seatT].deck[0].i };
+      chk('T68-08', 'サイドアタック undo 回滚完整性：costIds 手牌支付与 mill 牌库顶在撤销后完整还原',
+        '支付后 battle.col 建立 + 费用卡进墓地/牌库 −1；undo 后 battle 清空、手牌回原样、牌库顶卡回到原位且墓地不含它',
+        `cost mid=${JSON.stringify(midC)} aft=${JSON.stringify(aftC)} undoWarn=${JSON.stringify(mT68(rUndoC))}；`
+        + `mill dN=${dN} mid=${JSON.stringify(midM)} aft=${JSON.stringify(aftM)} undoWarn=${JSON.stringify(mT68(rUndoM))}`,
+        mT68(rAtk).length === 0 && midC.battle && midC.col === 'K' && !midC.hand && midC.trash
+        && mT68(rUndoC).length === 0 && !aftC.battle && aftC.hand && !aftC.trash
+        && mT68(rAtk2).length === 0 && midM.battle && midM.deck === dN - 1 && midM.trash
+        && mT68(rUndoM).length === 0 && !aftM.battle && aftM.deck === dN && !aftM.trash && aftM.top === topId,
+        'battle（含 col）与 zones 都在快照内（`bt` / `z`）：支付发生在 attack 同一 op 内，undo 一次即回到开战前');
+    }
+
+    // T68-09 AI 决策：defend 优先读 b.col（斜向攻击列）；battle 接入邻接未行动友军サポーター
+    {
+      let srcAI = fs.readFileSync(path.join(ROOT, 'tools', 'ai_opponent.js'), 'utf8').replace(/^#!.*\r?\n/, '');
+      srcAI = srcAI.replace(/^main\(\)\.catch\(.*$/m, '');
+      const modAI = { exports: {} };
+      new Function('module', 'exports', 'require', '__dirname', '__filename',
+        srcAI + '\nmodule.exports = { decideBattle };'
+      )(modAI, modAI.exports, require, path.join(ROOT, 'tools'), path.join(ROOT, 'tools', 'ai_opponent.js'));
+      const decideBattleAI = modAI.exports.decideBattle;
+      // 局面①：攻击者在 H、battle.col='J'（斜向）；守方 J=CH-0002(DP2)、K=CH-3050(DP4)。
+      // 读 b.col → 只有 J 合法 → 选 20；若忽略 col 按同列 K → 会选 DP 更高的 21。
+      const stDef = { battle: { a: 10, d: 0, seat: '1', ph: 'defend', pri: '2', col: 'J' },
+        zones: { '1': { field: [{ i: 10, c: 'CH-0003', slot: 'H', layer: 'char', r: 0 }] },
+                 '2': { field: [{ i: 20, c: 'CH-0002', slot: 'J', layer: 'char', r: 0, bs: { ap: 2, dp: 2, sp: 1 } },
+                                { i: 21, c: 'CH-3050', slot: 'K', layer: 'char', r: 0, bs: { ap: 4, dp: 4, sp: 1 } }] } },
+        turn: { no: 1 }, chain: { items: [] } };
+      const opsDef = decideBattleAI(stDef, '2', {});
+      // 局面②：攻方 AP4 <= 守方 DP4（不占优）→ 邻接未行动友军 SP3 执行サポーター
+      const stSup = { battle: { a: 10, d: 20, seat: '1', ph: 'battle', pri: '1' },
+        zones: { '1': { field: [{ i: 10, c: 'CH-0003', slot: 'G', layer: 'char', r: 0, bs: { ap: 4, dp: 4, sp: 1 } },
+                               { i: 11, c: 'CH-0004', slot: 'H', layer: 'char', r: 0, bs: { ap: 2, dp: 2, sp: 3 } }] },
+                 '2': { field: [{ i: 20, c: 'CH-0002', slot: 'J', layer: 'char', r: 0, bs: { ap: 2, dp: 4, sp: 1 } }] } },
+        turn: { no: 1 }, chain: { items: [] } };
+      const opsSup = decideBattleAI(stSup, '1', {});
+      chk('T68-09', 'AI decideBattle：defend 优先读 b.col（斜向列 J）而非攻击者同列 K；battle 接入邻接未行动サポーター',
+        'defend → [{op:"defend", ids:[20]}]（J 格）；battle → [{op:"ability", ids:[11,10], name:"サポーター"}]',
+        `defend=${JSON.stringify(opsDef)}；battle=${JSON.stringify(opsSup)}`,
+        Array.isArray(opsDef) && opsDef.length === 1 && opsDef[0].op === 'defend'
+        && opsDef[0].ids.length === 1 && opsDef[0].ids[0] === 20
+        && Array.isArray(opsSup) && opsSup.length === 1 && opsSup[0].op === 'ability'
+        && opsSup[0].name === 'サポーター' && opsSup[0].ids[0] === 11 && opsSup[0].ids[1] === 10,
+        'T-068B：AI 支援按 bs 收益守门（攻方 AP4 <= 守方 DP4；SP3 最高者支援）；双 AI --auto 冒烟出现「战斗支援」日志、0 被拒 op');
     }
   }
 

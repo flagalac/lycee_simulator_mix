@@ -97,3 +97,34 @@ function cfg_mysql_pass(): string
     if ($v !== null) return $v;
     return defined('MYSQL_PASS') ? MYSQL_PASS : '';
 }
+
+/**
+ * 是否允许请求体里的测试专用旁路字段（testAllowAutoSandbox / testNoTurnLimit）。
+ *
+ * 为什么需要这道闸门：这两个字段只给回归脚本造态用，生产前端永不传；但服务端若无条件放行，
+ * 公网任意客户端只要在请求体附加 `testAllowAutoSandbox:1` 就能绕过 autoModeOpDeny() 总守门。
+ *
+ * 优先级：
+ *  1) 环境变量 LYCEE_DISABLE_TEST_BYPASS=1 → 一律禁止（用于生产强制锁死或本地安全回归）
+ *  2) 环境变量 LYCEE_ALLOW_TEST_BYPASS=1   → 显式放行（用于容器/非回环 CI 环境）
+ *  3) 缺省（未设环境变量）→ 仅当满足全部三条才放行：
+ *       a. 运行在 PHP 内置开发服或 CLI（PHP_SAPI === 'cli-server' || PHP_SAPI === 'cli'）
+ *       b. 直连来源 IP 为本机回环（127.0.0.1 / ::1）
+ *       c. 请求头未携带反向代理转发标记（HTTP_X_FORWARDED_FOR / HTTP_X_REAL_IP / HTTP_CF_CONNECTING_IP），
+ *          防止 Nginx / Cloudflare 反代回环流量绕过判定。
+ *  本机 8642 的 `php -S` 是托管进程、不能假设它带了 env，所以缺省必须零配置放行本机直连回归。
+ */
+function cfg_allow_test_bypass(): bool
+{
+    if (cfg_env('LYCEE_DISABLE_TEST_BYPASS') === '1') return false;
+    if (cfg_env('LYCEE_ALLOW_TEST_BYPASS') === '1') return true;
+    $sapi = PHP_SAPI;
+    if ($sapi !== 'cli-server' && $sapi !== 'cli') return false;
+    if ($sapi === 'cli') return true;
+    $ip = (string)($_SERVER['REMOTE_ADDR'] ?? '');
+    if ($ip !== '127.0.0.1' && $ip !== '::1') return false;
+    foreach (['HTTP_X_FORWARDED_FOR', 'HTTP_X_REAL_IP', 'HTTP_CF_CONNECTING_IP'] as $hdr) {
+        if (!empty($_SERVER[$hdr])) return false;
+    }
+    return true;
+}

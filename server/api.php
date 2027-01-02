@@ -1003,9 +1003,28 @@ function supportApply(array &$r, string $seat, int $mainI, int $targetI, callabl
         那是 **2005 旧版**的口径（`docs/36` D4 记过两者不同），而本项目目标是 OVERTURE。
         规则书是唯一权威（AGENTS §0/§5），所以按回合走。
         战术上也自洽：自己的回合用支援强化 AP（打死对方），对方回合用支援强化 DP（活下来）。
-        「自ターン」= **使用支援这位玩家**的回合，不是目标所有者的回合。 */
-    $key  = (sstr($r['turn']['tp'] ?? '') === $seat) ? 'ap' : 'dp';
-    $byTurn = ($key === 'ap') ? '自ターン → 加ＡＰ' : '相手ターン → 加ＤＰ';
+        「自ターン」= **使用支援这位玩家**的回合，不是目标所有者的回合。
+
+        T-068（Q4 核对，docs/37 p20 + docs/07:7393/7395/7397）：持有 アタッカー/ディフェンダー
+        的角色被 サポート 时**强制**改加 AP/DP（无视回合与位置）；双持时 AP 与 DP 同时加。
+        没有这两个能力时仍走原来的按回合分支（既有 SP-01~04 零回归）。 */
+    $hasAtk = charHasBasicAbility($tgt, 'アタッカー', $r, $tseat);
+    $hasDef = charHasBasicAbility($tgt, 'ディフェンダー', $r, $tseat);
+    if ($hasAtk && $hasDef) {
+        $keys = ['ap', 'dp'];
+        $reason = 'アタッカー＋ディフェンダー → AP 与 DP 均加';
+    } elseif ($hasAtk) {
+        $keys = ['ap'];
+        $reason = 'アタッカー → 强制加 AP';
+    } elseif ($hasDef) {
+        $keys = ['dp'];
+        $reason = 'ディフェンダー → 强制加 DP';
+    } else {
+        // 无 アタッカー/ディフェンダー：按回合决定（`$key` 行名被 docs_claims 守门按名匹配）
+        $key = (sstr($r['turn']['tp'] ?? '') === $seat) ? 'ap' : 'dp';
+        $keys = [$key];
+        $reason = ($key === 'ap') ? '自ターン → 加 AP' : '相手ターン → 加 DP';
+    }
     $add  = (int)$mainSp;
     if ($add <= 0) {
         $log('サポート：主要素の SP 为 0，数值修正为 0（费用已支付）');
@@ -1014,9 +1033,12 @@ function supportApply(array &$r, string $seat, int $mainI, int $targetI, callabl
 
     // ③ 修正挂到 battle 上（战斗结束时随 battle 一起消失）
     if (!isset($r['battle']['sp']) || !is_array($r['battle']['sp'])) $r['battle']['sp'] = [];
-    $r['battle']['sp'][] = ['i' => $targetI, 'seat' => $tseat, 'k' => $key, 'n' => $add];
-    $log('サポート：对象 ' . $targetI . '（' . $byTurn . '）→ ' . strtoupper($key)
-        . '+' . $add . '（= 主要素の SP；战斗结束时消失）');
+    foreach ($keys as $k) {
+        $r['battle']['sp'][] = ['i' => $targetI, 'seat' => $tseat, 'k' => $k, 'n' => $add];
+    }
+    $plusText = implode(' / ', array_map(fn($k) => strtoupper($k) . '+' . $add, $keys));
+    $log('サポート：对象 ' . $targetI . '（' . $reason . '）→ ' . $plusText
+        . '（= 主要素の SP；战斗结束时消失）');
     return '';
 }
 
@@ -1579,6 +1601,89 @@ function battleSameCol(string $slot): string {
 // 该格位属于 AF（前卫）还是 DF（后卫）。
 function battleIsAF(string $slot): bool { return in_array($slot, ['G', 'H', 'I'], true); }
 
+/* ── T-068（Q4 规则核对，docs/50 §2）：サイドアタック / アタッカー / ディフェンダー ──
+   サイドアタック（docs/37 p19 印刷 79）：「このキャラを攻撃側でバトル攻撃キャラに指定したときに使用する。
+   このバトルのバトル列は、このキャラに隣接した列1つになる。」＋FAQ docs/07:7405-7411：
+   宣言攻击、指定攻击角色时声明并支付使用代偿，以指定列为本次战斗列，该列守方 DF 可宣言防御。
+   相邻列映射（AF → 可选守方 DF 格）：G→K，H→J 或 L，I→K（不可跨列：G 不能打 L、I 不能打 J）。 */
+
+/** サイドアタック 可选的相邻列守方 DF 格位（Q4：AF 左/中/右 → 仅相邻列，不可跨列）。 */
+function sideAttackAdjDfCols(string $afSlot): array {
+    static $m = [
+        'G' => ['K'],
+        'H' => ['J', 'L'],
+        'I' => ['K'],
+    ];
+    return $m[$afSlot] ?? [];
+}
+
+/** 归一化斜向目标列参数：接受守方 DF 格（J/K/L）或对应 AF 格（G/H/I），统一转成 J/K/L。 */
+function normalizeBattleCol(string $raw): string {
+    $s = strtoupper(trim($raw));
+    if (in_array($s, ['J', 'K', 'L'], true)) return $s;
+    if (in_array($s, ['G', 'H', 'I'], true)) return battleSameCol($s);
+    return '';
+}
+
+/**
+ * 读「サイドアタック」紧后的青文字代偿原文（CH-0971「自分のデッキを１枚破棄する。」）。
+ * 为什么回查卡面原文：abilities.php 只把青文字代偿记成 `cost_from='blue-text'`（它把代偿行从
+ * text 里剥掉了，那是为「能力正文」服务的合理设计），消费方拿不到具体形态；但这里绝不自写第二套
+ * 能力切分器 —— 只按同样的「能力名 → 紧后一行」形态取原始行，形态不匹配一律交回 unsupported。
+ */
+function sideAttackBlueCostText(string $cid): string {
+    if ($cid === '' || !function_exists('ability_card_text')) return '';
+    $raw = ability_card_text($cid);
+    if ($raw === '') return '';
+    $hit = false;
+    foreach (preg_split('/\r\n|\r|\n/u', $raw) ?: [] as $ln) {
+        $t = trim((string)$ln);
+        if ($t === '' || mb_strpos($t, '※', 0, 'UTF-8') === 0) continue;
+        if (!$hit) { if ($t === 'サイドアタック') $hit = true; continue; }
+        return $t;   // 紧跟在能力名后的第一非空行
+    }
+    return '';
+}
+
+/**
+ * 解析攻击者「サイドアタック」的使用代偿类型：
+ *  - ['kind'=>'free']                           ：卡面 [0]，或 grantAbility 临时授予（卡面无原条目）
+ *  - ['kind'=>'cost', 'syms'=>['Moon',...]]     ：属性费用（走既有 costMatchError 最大流校验）
+ *  - ['kind'=>'mill', 'n'=>1]                   ：自分のデッキを１枚破棄する。（CH-0971）
+ *  - ['kind'=>'unsupported', 'why'=>string]     ：其他无法确定语义的代偿（AGENTS §0 不猜）
+ */
+function sideAttackCostSpec(array $r, string $seat, array $card): array {
+    $cid = sstr($card['c'] ?? '');
+    if ($cid !== '' && function_exists('lycee_card_abilities')) {
+        foreach (lycee_card_abilities($cid) as $ab) {
+            if (sstr($ab['name'] ?? '') !== 'サイドアタック') continue;
+            $syms = is_array($ab['cost'] ?? null) ? $ab['cost'] : [];
+            if ($syms) {
+                $clean = [];
+                foreach ($syms as $s) {
+                    if ($s === 'T') return ['kind' => 'unsupported', 'why' => '该卡的 サイドアタック 含非属性代偿，请手动处理'];
+                    $clean[] = (string)$s;
+                }
+                return ['kind' => 'cost', 'syms' => $clean];
+            }
+            if (sstr($ab['cost_from'] ?? '') === 'blue-text') {
+                $bt = sideAttackBlueCostText($cid);
+                if ($bt !== '' && preg_match('/^自分のデッキを([０-９0-9]+)枚破棄する。$/u', $bt, $mm)) {
+                    $n = (int)strtr($mm[1], ['０' => '0', '１' => '1', '２' => '2', '３' => '3', '４' => '4',
+                                              '５' => '5', '６' => '6', '７' => '7', '８' => '8', '９' => '9']);
+                    if ($n >= 1 && $n <= 20) return ['kind' => 'mill', 'n' => $n];
+                }
+                return ['kind' => 'unsupported', 'why' => '该卡的 サイドアタック 代偿暂不支持自动支付，请手动处理'];
+            }
+            $txt = sstr($ab['text'] ?? '');
+            if ($txt === '' || strpos($txt, '[0]') !== false) return ['kind' => 'free'];
+            return ['kind' => 'unsupported', 'why' => '该卡的 サイドアタック 代偿暂不支持自动支付，请手动处理'];
+        }
+    }
+    // 经由 grantAbility 临时赋予且卡面无原条目的 サイドアタック：默认视为 [0]
+    return ['kind' => 'free'];
+}
+
 /**
  * 攻击宣言的合法性（规则 1803-1805 + 1836）。
  * 返回 '' = 合法；非空 = 拒绝原因（给玩家看，**不含规则行号** —— AGENTS §4）。
@@ -1608,16 +1713,57 @@ function battleAttackCheck(array $r, string $seat, int $cidI): string {
     return '';
 }
 
+/**
+ * 攻击宣言的前置校验（T-068，压快照之前调用）：在 battleAttackCheck() 之上叠加「斜向攻击」。
+ * 返回 '' = 合法；非空 = 拒绝原因（给玩家看，不含规则行号）。
+ * 规则依据（Q4）：サイドアタック 在「指定攻击角色时」声明并支付使用代偿，把本场战斗列改为
+ * 与攻击者相邻的一列；同列指定（或未传 sideCol）一律按普通攻击处理，不触发代偿。
+ */
+function battleAttackPrecheck(array $r, string $seat, array $op): string {
+    $ids = $op['ids'] ?? [];
+    if (!is_array($ids) || !$ids || !is_scalar($ids[0])) return '';   // 非法 ids 交原分支静默忽略
+    $cidI = (int)$ids[0];
+    $msg = battleAttackCheck($r, $seat, $cidI);
+    if ($msg !== '') return $msg;
+    $rawSide = $op['sideCol'] ?? '';
+    if (!is_scalar($rawSide) || trim((string)$rawSide) === '') return '';
+    $dstCol = normalizeBattleCol((string)$rawSide);
+    if ($dstCol === '') return '斜向攻击目标列无效（只能指定左/中/右列）';
+    $card = null;
+    foreach (($r['zones'][$seat]['field'] ?? []) as $c) if ((int)($c['i'] ?? 0) === $cidI) { $card = $c; break; }
+    if ($card === null) return '攻击者必须是自己场上的角色';
+    $slot = sstr($card['slot'] ?? '');
+    if ($dstCol === battleSameCol($slot)) return '';   // 指定同列 = 普通攻击，不触发代偿
+    if (!charHasBasicAbility($card, 'サイドアタック', $r, $seat)) return '这个角色没有 サイドアタック，不能攻击其他列';
+    if (!in_array($dstCol, sideAttackAdjDfCols($slot), true)) return 'サイドアタック 只能指定与攻击者相邻的列';
+    $spec = sideAttackCostSpec($r, $seat, $card);
+    if ($spec['kind'] === 'cost') {
+        $err = chainCostIdsError($r, $seat, $op, $spec['syms']);
+        if ($err !== '') {
+            return $err === '没有提交费用卡'
+                ? 'サイドアタック 需要支付属性代偿：请选择手牌费用卡'
+                : $err;
+        }
+    } elseif ($spec['kind'] === 'mill') {
+        $n = (int)($spec['n'] ?? 0);
+        if (count($r['zones'][$seat]['deck'] ?? []) < $n) return '牌库张数不足，无法支付 サイドアタック 的代偿';
+    } elseif ($spec['kind'] === 'unsupported') {
+        return sstr($spec['why'] ?? '该卡的 サイドアタック 代偿暂不支持自动支付，请手动处理');
+    }
+    return '';
+}
+
 // 防御者指定的合法性（规则 1838-1845）。返回 '' = 合法。
 function battleDefendCheck(array $r, array $b, string $seat, int $cidI): string {
     if ($b['ph'] !== 'defend') return '现在不是指定防御者的时机';
     if ($seat === $b['seat']) return '防御者由守方指定（不能自己指派）';
     if ($seat !== $b['pri']) return '现在不是自己的表态时机';
-    // 找攻方那个角色，拿它的列
+    // 找攻方那个角色，拿它的列（T-068：先读战斗列 battle.col —— サイドアタック 可把战斗列移到相邻列）
     $atk = null;
     foreach (($r['zones'][$b['seat']]['field'] ?? []) as $c) if ((int)($c['i'] ?? 0) === (int)$b['a']) { $atk = $c; break; }
     if ($atk === null) return '攻击者已经不在场上了，这场战斗无法继续';
-    $col = battleSameCol(sstr($atk['slot'] ?? ''));
+    $col = normalizeBattleCol(sstr($b['col'] ?? ''));
+    if ($col === '') $col = battleSameCol(sstr($atk['slot'] ?? ''));
     if ($col === '') return '攻击者的格位异常，无法确定战斗列';
     $df = null;
     foreach (($r['zones'][$seat]['field'] ?? []) as $c) if ((int)($c['i'] ?? 0) === $cidI) { $df = $c; break; }
@@ -1627,7 +1773,11 @@ function battleDefendCheck(array $r, array $b, string $seat, int $cidI): string 
     if ($lay !== 'char') return '只有角色可以防御';
     if (charHasForbid($r, $seat, $df, 'noBattle')) return '这个角色バトル参加キャラに指定できない，不能作为防御者';
     // 1841-1843 三个条件全都要满足
-    if (sstr($df['slot'] ?? '') !== $col) return '防御者必须与攻击者同列';
+    if (sstr($df['slot'] ?? '') !== $col) {
+        return !empty($b['col'])
+            ? '防御者必须位于本次 サイドアタック 指定的列（' . $col . ' 格）'
+            : '防御者必须与攻击者同列';
+    }
     if (battleIsAF(sstr($df['slot'] ?? ''))) return '防御者必须在自己后卫（DF）';
     if ((int)($df['r'] ?? 0) === 1) return '这个角色已经行动过了，不能作为防御者';
     return '';
@@ -3585,9 +3735,12 @@ function grantForbidPrecheck(array $r, string $seat, array $op): array
     $t = sstr($op['op'] ?? '');
     // testAllowAutoSandbox：自动模式总守门（autoModeOpDeny）的回归脚本过渡旁路字段，
     // 历史 e2e 会把它统一注入每条 op（生产前端永不传）；白名单放行以免把旁路字段本身当成非法参数拒掉。
+    // 仅本机直连（或显式 env 放行）时才接受该字段（cfg_allow_test_bypass，见 server/config.php）。
+    $allowBypass = cfg_allow_test_bypass();
     $allowedKeys = ($t === 'grantAbility')
-        ? ['op', 'seat', 'ids', 'mode', 'kind', 'name', 'dur', 'raw', 'testAllowAutoSandbox']
-        : ['op', 'seat', 'ids', 'flag', 'dur', 'ws', 'testAllowAutoSandbox'];
+        ? ['op', 'seat', 'ids', 'mode', 'kind', 'name', 'dur', 'raw']
+        : ['op', 'seat', 'ids', 'flag', 'dur', 'ws'];
+    if ($allowBypass) $allowedKeys[] = 'testAllowAutoSandbox';
     foreach (array_keys($op) as $k) {
         if (!in_array((string)$k, $allowedKeys, true)) {
             return ['err' => '未知参数：' . (string)$k];
@@ -4047,7 +4200,7 @@ function movePosDeny(array $r, string $seat, array $op): string {
 function moveModeDeny(array $r, string $seat, array $op): string {
     if (!roomIsAuto($r)) return '';
     if (sstr($op['zone'] ?? '') !== 'field') return '';
-    if (!empty($op['testNoTurnLimit'])) return '';
+    if (!empty($op['testNoTurnLimit']) && cfg_allow_test_bypass()) return '';
     $ids = $op['ids'] ?? [];
     if (!is_array($ids)) return '';
     $want = [];
@@ -4076,7 +4229,8 @@ function autoModeOpDeny(array $r, string $seat, array $op): string
     if (!roomIsAuto($r)) return '';
 
     // 仅供自动化回归脚本在过渡期造态使用；生产前端永不传该字段。
-    if (!empty($op['testAllowAutoSandbox'])) return '';
+    // 公网/反代流量一律不认（闸门见 server/config.php cfg_allow_test_bypass()）。
+    if (!empty($op['testAllowAutoSandbox']) && cfg_allow_test_bypass()) return '';
 
     $t = sstr($op['op'] ?? '');
     if ($t === '') return '';
@@ -6437,6 +6591,19 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 continue;
             }
         }
+        // T-068：攻击宣言（含 サイドアタック 列校验/代偿校验）在压快照之前分流，
+        // 被拒时 rev 不变、不写空快照、不支付任何代偿。
+        if ($t === 'attack') {
+            $msgA = battleAttackPrecheck($r, $seat, $op);
+            if ($msgA !== '') {
+                $badA = [];
+                if (isset($op['ids']) && is_array($op['ids'])) {
+                    $badA = array_map('intval', array_slice($op['ids'], 0, 4));
+                }
+                $secret['warn'][] = ['op' => 'attack', 'ids' => $badA, 'msg' => $msgA];
+                continue;
+            }
+        }
         if ($t === 'battleDamage') {
             $msgD = battleDamageCheck($r, $seat, $op);
             if ($msgD !== '') {
@@ -6893,7 +7060,8 @@ function applyOps(array &$r, string $seat, array $ops): array {
                         // 登場ターン制限：只有「真登场」（手牌/宣言区/墓地/牌库 → 场上）才打标记；
                         // 场内换格、横置区拿回来是搬运，不算登场（判据在 markJustPlayed 里）。
                         // `testNoTurnLimit` = 测试专用旁路（与 noshuffle 同类），生产不会传。
-                        markJustPlayed($found, $layer, $srcZn, $dstZn, !empty($op['testNoTurnLimit']));
+                        markJustPlayed($found, $layer, $srcZn, $dstZn,
+                            !empty($op['testNoTurnLimit']) && cfg_allow_test_bypass());
                         // 常時型声明：与 chain 的 resolve 同一份白名单，只加 cont，不改宿主/格位/原始值。
                         $cont = continuousDecl(sstr($found['c'] ?? ''));
                         if ($cont) $found['cont'] = $cont;
@@ -7077,8 +7245,44 @@ function applyOps(array &$r, string $seat, array $ops): array {
                 $cidI = (int)$ids[0];
                 $msg = battleAttackCheck($r, $seat, $cidI);
                 if ($msg !== '') { $secret['warn'][] = ['op' => 'attack', 'ids' => [$cidI], 'msg' => $msg]; break; }
-                $r['battle'] = ['a' => $cidI, 'd' => 0, 'seat' => $seat, 'ph' => 'defend', 'pri' => chainSeat($seat)];
-                addLog($r, $seat, '攻击宣言：角色 ' . $cidI . ' → 等待对方指定防御者（也可以不指定）');
+                /* T-068：斜向攻击（サイドアタック，规则见 sideAttackAdjDfCols 上方注释）。
+                   只有真正换列才是斜向；sideCol 指定同列（或未传）= 普通攻击，不付代偿、不写 col。
+                   预检已在压快照前把列合法性与代偿全部算过 → 这里只会走到合法的分支。 */
+                $atkCard = null;
+                foreach (($r['zones'][$seat]['field'] ?? []) as $c) if ((int)($c['i'] ?? 0) === $cidI) { $atkCard = $c; break; }
+                $atkSlot = $atkCard ? sstr($atkCard['slot'] ?? '') : '';
+                $sideCol = '';
+                $rawSide = $op['sideCol'] ?? '';
+                if (is_scalar($rawSide) && trim((string)$rawSide) !== '') {
+                    $dstCol = normalizeBattleCol((string)$rawSide);
+                    if ($dstCol !== '' && $dstCol !== battleSameCol($atkSlot)) $sideCol = $dstCol;
+                }
+                if ($sideCol !== '' && $atkCard !== null) {
+                    $spec = sideAttackCostSpec($r, $seat, $atkCard);
+                    if ($spec['kind'] === 'cost') {
+                        $paid = [];
+                        foreach ((is_array($op['costIds'] ?? null) ? $op['costIds'] : []) as $one) {
+                            if (!is_scalar($one)) continue;
+                            $hc = removeCard($r, $seat, 'hand', (int)$one);
+                            if ($hc === null) continue;
+                            unset($hc['dq'], $hc['g'], $hc['ref'], $hc['pd'], $hc['stack']);
+                            trashCard($r, $seat, $hc);
+                            $paid[] = (int)$one;
+                        }
+                        addLog($r, $seat, '支付 サイドアタック 代偿：手牌 ' . implode('、', $paid) . ' 破弃 → 墓地');
+                    } elseif ($spec['kind'] === 'mill') {
+                        $n = max(1, (int)($spec['n'] ?? 1));
+                        $taken = array_splice($r['zones'][$seat]['deck'], 0, $n);
+                        foreach ($taken as $dc) trashCard($r, $seat, $dc);
+                        addLog($r, $seat, '支付 サイドアタック 代偿：牌库顶 ' . count($taken) . ' 张破弃 → 墓地');
+                    }
+                }
+                $nb = ['a' => $cidI, 'd' => 0, 'seat' => $seat, 'ph' => 'defend', 'pri' => chainSeat($seat)];
+                if ($sideCol !== '') $nb['col'] = $sideCol;
+                $r['battle'] = $nb;
+                addLog($r, $seat, $sideCol !== ''
+                    ? '攻击宣言（サイドアタック）：角色 ' . $cidI . ' 攻击 ' . $sideCol . ' 列 → 等待对方指定防御者（也可以不指定）'
+                    : '攻击宣言：角色 ' . $cidI . ' → 等待对方指定防御者（也可以不指定）');
                 // P7i：任意名「攻击/バトル参加キャラに指定したとき」能力。
                 foreach (($r['zones'][$seat]['field'] ?? []) as $c) {
                     if ((int)($c['i'] ?? 0) !== $cidI) continue;
