@@ -97,3 +97,29 @@
 - 卡池实测（`web/cards.json`）：`オーダーチェンジ` **0 张**（与 `§5 T-067` 同源）—— 映射与 swap 路径按通用逻辑保留，e2e 只做「卡面没有该能力 → 拒绝」守门负例，不伪造卡测；`タッチ` 与 `オーダーチェンジ` 共用 swap+fb 路径（T66-08 已覆盖 交换 + 目标未行动条件）。
 - 规则时机：OVERTURE `1100` 明写四条位移基本能力「自分がＴＰのメインフェイズ / バトル中に使用できない / １ターンに１回まで使用可能」；`タッチ`/`ジャンプ` 仅存于旧版 `docs/37 p18-19`（卡池仍有卡），按旧版原文实现（タッチ＝同列其他味方且双方未行动；ジャンプ＝任意空き味方）。
 - 移动诱发：引擎当前未注册「移動したとき」时机，本闭环结算后调用 `triggerResolveAll`，不另造时点（不猜）。
+
+---
+
+## 7. P1+P2 前端自动模式显隐收敛与拖拽分流交付记录（2027-01-02）
+
+> 依据：`p1_p2_frontend_auto_mode_ui_drag_spec.md`（下一批改造方案 P1+P2，428 行）。**域范围：仅前端 B 域 `web/*` + 测试 D 域 `tools/ui_flow_check.js`**，未动 A 域 `server/api.php`。
+
+| 层 | 落点 |
+|---|---|
+| **B 域** `web/style.css` | 末尾追加 `.mode-auto .manual-only{display:none!important}`（CSS 兜底收敛）与拖拽高亮 `.decl-zone.decl-legal` / `.slot-cell.slot-item-legal` / `.slot-cell.slot-move-legal`。 |
+| **B 域** `web/index.html` | `#btnToken` 加 `manual-only`（auto 下由 CSS 直接隐藏）。 |
+| **B 域** `web/app.js` | ① `syncTableModeClass()`：`#tableScreen` 挂 `.mode-auto`/`.mode-manual`（`applyAutoResolveBtn()` 与 `renderTable()` 开头调用）；② 牌堆/墓地快捷条双保险：`PILE_MANUAL_ONLY`（deck `抽1/抽5/洗/看顶`、trash `回手/回顶`）在 `hideManualEntries()` 下条件不渲染且按钮带 `.manual-only`；③ 右键菜单收敛：`pileMenu` / `peekCardMenu` / `tappedCardMenu` auto 下只留只读提示 + 「查看卡图详情…」；`fieldCardMenu` 的 `moves`/`fine` 在 auto 下不挂载，`支付 [T]`/`标记·解除·兑现ダウン` 仅 `!manualHidden` 创建，`唤醒（取消已行动）` 收紧为 `!hideManualEntries() || partial pending 本人 start 阶段`；④ 拖拽 P2：新增 `MOVE_ABILITY_GEOM` / `geomReachSlots` / `fieldMoveAbilityMap` / `paintLegalDropTargets` / `handleAutoModeDrop` / `triggerFieldMoveAbility`，`attachDrag` 的 onpointerdown 调 `paintLegalDropTargets`、onpointerup 在 `d.moved` 后 `hideManualEntries()` 时走 `handleAutoModeDrop` 并 `renderTable()`、onpointercancel 清高亮。 |
+| **B 域** `web/rules.js` | `#btnWarmup`：`hideManual()` 下无条件不渲染；`#btnTurnPass`：`hideManual() && t.phase !== 'end'` 置灰 + title「自动模式下需先推进至结束阶段再交棒（当前：开始/主要/结束）」（用 `PHASE_ZH`，无规则行号）。 |
+| **B 域** `web/extras.js` | 兜底路径 `isHiddenTurnBtn` 对 `btnWarmup` 在 `hideManual()` 下恒隐藏；`updateTurnUI()` 对 `turnPass` 加 `autoEndOnly` 置灰与提示（与 `rules.js` 同口径）。 |
+| **D 域** `tools/ui_flow_check.js` | ① 新增 `AM-U01~AM-U08` 自动模式专项（8 条）：模式类与牌堆/墓地快捷条 0 键、fieldCardMenu auto 收敛、回合条 `#btnWarmup` 双模式 + `#btnTurnPass` 三态、拖拽合法目标高亮（char/EV/IT/AR 与清空）、非法拖拽零 op + toast + 状态不变、手牌道具直拖角色 `declare{ids,host}` 无 move、场上角色拖格 `ability(ステップ)→selectTarget(cells:[I])` 且 `r=1`、无步移/已行动/战斗三反例零发包；② 旧断言同步 13 处：S-U05→T-U04 手动态保持、L-U01/L-U02/L-U04 段态、L-U16 横置区菜单先切手动、L-U51 顶栏 17 控件切手动再复原、DN-01 正则、T35-01/06/07 auto 下 `#btnWarmup` 不渲染。 |
+| **E 域** | `AGENTS.md §3` 基线：`ui_flow 204→212` · `e2e 499` 不变；`.collab/STATE.md` 追加本批记录；本记录。 |
+
+**验收实测**：
+- `node tools/ui_flow_check.js`：**212/212 PASS**（清理 22 个测试房间）。
+- `node tools/e2e_check.js`：**499/499 PASS**（零回归，耗时 144s）。
+- 语法：`node --check` 全 27 个 js 通过。
+
+**重要差异登记（⚠️ 未做项）**：
+- spec 前置假设「P0 后端 `autoModeOpDeny` 已完成」在本仓库**不存在**：全仓无 `autoModeOpDeny`，`server/api.php` 中 `roomIsAuto()` 守门仅零散覆盖 `draw`（未完成自动抽牌时拒）/ `phaseNext`·`turnPass`（连锁/战斗/mainRi/手牌>7）/ `move` hand→field 要求按 `declare` 走 / `move` field→field 的 `noMove` / 同名拦截等；`warmup` / `pay` / `down` / `modify` / `marker` / `rotate` / `flip` / `shuffle` / `see` 等在 auto 模式下**服务端目前并不拒绝**。
+- 本批按要求只做前端层收敛（隐藏入口 / 拦截拖拽），让 UI 行为与 spec 设计对齐；若有旁路直接发 op，仍需补 A 域 P0 守门（建议另开任务，不在本批文件清单内）。
+- `handleAutoModeDrop` 对场上角色拖到对手场地原实现静默 `return`，已补 toast「自动模式下不能将场上角色移到对手场地」（与 AM-U05「非法拖拽必须有反馈」一致）。

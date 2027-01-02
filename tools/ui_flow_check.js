@@ -639,6 +639,10 @@ function tapOps(w) {
       + '衰减的必须是「最大倾斜角」而不是「每张增量系数」；overlap 是叠着摆，本来就不该有倾斜 —— 联合条件少了 maxTilt>0 会让 n>24 仍按 3°/张算');
 
     /* ── L-U51 顶栏控件无一丢失（防止搬进 #tbMoreMenu 时漏 append）── */
+    // P1：h1 是 auto 房（UI 建房带 mode=auto），auto 下 #btnWarmup（抽牌）不渲染；本条的「17 控件」是
+    // 手动桌面基线，所以先切手动取清单，再切回 auto 复原。
+    const l51WasOn = h1.w.localStorage.getItem('lycee_auto_resolve') !== 'false';
+    if (l51WasOn) { click(h1.w, '#btnAutoResolve'); await sleep(350); }
     const topTexts51 = [...dI.querySelectorAll('#topbar button')].map(b => (b.textContent || '').trim());
     const need51 = ['大厅', '离开', '日志', '更多', '整理', '抽牌', '下一阶段', '回合结束', '撤销',
       '猜拳', '重新开局', '标记', '构筑', '观战链接', '掷骰', '硬币', '手牌'];
@@ -649,6 +653,7 @@ function tapOps(w) {
       miss51.length === 0,
       'docs/18 §2.2：低频项只是「移容器」到 #tbMoreMenu（仍在 #topbar 内，故 querySelectorAll("#topbar button") 仍命中）。'
       + '这里用 RegExp 逐项匹配是因为 I-05 已把「手牌:扇形」切成「手牌:重叠」—— 判的是控件仍在，不是文案冻结');
+    if (l51WasOn) { click(h1.w, '#btnAutoResolve'); await sleep(900); }
 
     /* ── L-U52 日志收起归还宽度 + [hidden] !important + --tbH（CSS 回归护栏）── */
     const logCssBody52 = ((/#tableScreen:has\(#logPanel\[hidden\]\)\s*#tableWrap\s*\{([^}]*)\}/.exec(STYLE) || [])[1] || '');
@@ -897,7 +902,9 @@ function tapOps(w) {
     const mv1 = sent.filter(o => o.op === 'move' && o.zone === 'field').pop();
     chk('S-U05', '拖拽落到格位 → 发出含 slot 的 move', `move 带 slot='H' 且 dstSeat='1'`,
       JSON.stringify(sent), !!mv1 && mv1.slot === 'H' && mv1.dstSeat === '1' && Array.isArray(mv1.ids) && mv1.ids.length === 1);
-    click(u.w, '#btnAutoResolve'); await sleep(140);   // 复原「默认开」：L-U55 进来时必须是开的
+    // P2：S-U05 已切到 local=false（房间 manual）。S-U06~T-U04 验的仍是「手动桌面自由 move」，
+    // 所以这里**先不切回 auto** —— 保持手动态跑到 T-U04 结束，再在 L 段开头切回 auto（默认开）。
+    // （auto 模式下 P2 的 handleAutoModeDrop 会按规则拦截这些自由搬运，那是另一组用例 AM-U05/U08 的事。）
 
     // S-U06 拖拽落到场地容器空白 → 发出不含 slot 的 move（服务端自动补空）
     // 为什么不再写死 (30,480)：v1.0 改成点对称布局后 1P 场地挪到 [440,470,720,420]，
@@ -1052,6 +1059,9 @@ function tapOps(w) {
     chk('T-U04', '从横置区拖回格位 → 发出 zone:field + slot', `move 带 slot='K'（显式落点优先，横置区不记来源格）`,
       JSON.stringify(sent), !!mv3 && mv3.zone === 'field' && mv3.slot === 'K' && mv3.dstSeat === '1');
 
+    // P2：T-U04 结束，切回 auto（= 默认开）供 L 段（L-U01 auto 快捷条 / L-U02 手动切换 / L-U55）使用。
+    click(u.w, '#btnAutoResolve'); await sleep(900);
+
     /* ─────── L. v1.0 可见入口 / 状态角标 / 构筑器对齐 ─────── */
     section('L · v1.0 快捷条、状态语义与构筑器对齐');
 
@@ -1062,12 +1072,11 @@ function tapOps(w) {
     const pileButtons = () => Array.from((ownDeckZone() || u.w.document).querySelectorAll('.pile-actions .pile-btn'));
     const labels = pileButtons().map(b => b.textContent);
     const oppActions = u.w.document.querySelectorAll('#table .zone[data-zone="deck"][data-seat="2"] .pile-actions').length;
-    // T35（Bug1 修复）：本房间此刻是 auto 模式（S-U05 的开关测试切过），手动「抽1/抽5」按裁决隐藏，
-    // 常驻快捷条只剩 洗/看顶；2P 对手区仍不渲染。
-    chk('L-U01', '卡组区渲染常驻快捷条（auto 模式：隐藏手动抽牌入口，只留 洗/看顶）', '自己座位恰有 洗/看顶（auto 下隐藏 抽1/抽5），2P 对手区不渲染',
-      `1P=${JSON.stringify(labels)}；2P快捷条=${oppActions}`, JSON.stringify(labels) === JSON.stringify(['洗', '看顶']) && oppActions === 0);
+    // P1：auto 模式下牌堆快捷条的手动入口（抽1/抽5/洗/看顶）全部条件隐藏；2P 对手区仍不渲染。
+    chk('L-U01', '卡组区渲染常驻快捷条（auto 模式：隐藏全部手动入口，P1 下不留 洗/看顶）', '自己座位没有 .pile-btn（auto 下抽1/抽5/洗/看顶全隐藏），2P 对手区不渲染',
+      `1P=${JSON.stringify(labels)}；2P快捷条=${oppActions}`, labels.length === 0 && oppActions === 0);
 
-    // 「抽1」快捷条在手动桌面（关掉自动结算开关）仍可用 → L-U02 先切手动再点，测完切回 auto。
+    // 「抽1」快捷条在手动桌面（关掉自动结算开关）仍可用 → L-U02 先切手动再点，测完留在手动继续 L-U03/L-U04，之后再切回 auto。
     sent.length = 0;
     click(u.w, '#btnAutoResolve'); await sleep(260);
     const beforeDraw = u.w.LyceeApp.getState().zones['1'];
@@ -1081,7 +1090,7 @@ function tapOps(w) {
       `wire=${JSON.stringify(drawWire)}；deck/hand ${beforeDrawCount.join('/')}→${afterDraw.deck.length}/${afterDraw.hand.length}`,
       !!drawWire && drawWire.op === 'draw' && drawWire.n === 1
       && afterDraw.deck.length === beforeDrawCount[0] - 1 && afterDraw.hand.length === beforeDrawCount[1] + 1);
-    click(u.w, '#btnAutoResolve'); await sleep(260);   // 复原 auto：后续段落依赖默认开
+    // 留在手动桌面：L-U03「洗」/ L-U04 快捷条防冒泡都在手动态验（auto 下 洗 已按 P1 隐藏）；L-U04 后再切回 auto。
 
     sent.length = 0;
     const shuffle = pileButtons().find(b => b.textContent === '洗');
@@ -1122,6 +1131,9 @@ function tapOps(w) {
       `按钮=${!!guarded}；modal hidden ${modalBefore}→${modalAfter}（对照=${modalCtrl}）；mitem ${mitemBefore}→${mitemAfter}；哨兵保留=${kept}（对照=${keptCtrl}）`,
       !!guarded && modalBefore === true && modalAfter === true && kept && mitemAfter === mitemBefore
       && modalCtrl === false && keptCtrl === false);
+
+    // 复原 auto（默认开）：后续段落（L-U16? 其自身会切手动、L-U55 依赖默认开）依赖这里回到 auto。
+    click(u.w, '#btnAutoResolve'); await sleep(900);
 
     // L-U05 区名口径（v1.6，docs/13）：这块区叫「横置区」，与「已行动」状态无关。
     const zoneLabel5 = txt(u.w, '#table .zone[data-zone="tapped"][data-seat="1"] .zlabel').trim();
@@ -1328,8 +1340,8 @@ function tapOps(w) {
       const hasModes = /op:'down', mode:'mark'/.test(appSrcDN)
         && /op:'down', mode:'clear'/.test(appSrcDN)
         && /op:'down', mode:'resolve'/.test(appSrcDN);
-      // 只有角色卡才给这三项（道具/场地卡没有 ダウン 概念）
-      const gatedByChar = /if \(isCharCard\(c\)\) \{[\s\S]{0,400}?op:'down', mode:'mark'/.test(appSrcDN);
+      // 只有角色卡才给这三项（道具/场地卡没有 ダウン 概念）；P1 起还要求非 auto 隐藏态（manualHidden）
+      const gatedByChar = /if \(isCharCard\(c\) && !manualHidden\) \{[\s\S]{0,700}?op:'down', mode:'mark'/.test(appSrcDN);
 
 
       chk('DN-01', 'ダウン 的界面写入口：菜单三项（标记/解除/兑现）分开，且各自发对 mode',
@@ -1375,6 +1387,8 @@ function tapOps(w) {
         await sleep(60);
         return { items, title, idx, viaList: !im };
       };
+      // P1：auto 模式下横置区菜单只剩只读提示；本条验的是手动桌面的普通搬运，先切手动、测完切回 auto。
+      if (u.w.localStorage.getItem('lycee_auto_resolve') !== 'false') { click(u.w, '#btnAutoResolve'); await sleep(320); }
       const mChar = await menuOf('CH-0001');
       const mItem = await menuOf('IT-0044');
       // 变量名刻意叫 wakeupIn 而不是 warmupIn：v1.3 之前就是两个术语同名混用才写反的。
@@ -1394,6 +1408,7 @@ function tapOps(w) {
         && !mChar.items.some(t => /回合结束/.test(t)) && !mItem.items.some(t => /回合结束/.test(t)),
         '唤醒（规则 990/997）的对象是「已行动のキャラ」＝field 上 r=1 的角色；'
         + '横置区的卡不占格位、也没有来源格，给它唤醒入口等于教玩家把一个不在场上的卡「摇回原格」');
+      if (u.w.localStorage.getItem('lycee_auto_resolve') === 'false') { click(u.w, '#btnAutoResolve'); await sleep(900); }
     }
 
     // L-U12 空白格右键菜单（v1.2 S3）。`.slot-cell` 是 pointer-events:none，命中走 slotAt()，
@@ -4262,18 +4277,20 @@ function tapOps(w) {
          · **没有 pending 时必须渲染**：#btnPhaseNext 是「主阶段 → 结束阶段」的**唯一**发送路径
            （phaseNext 只有 #btnPhaseNext 的 onclick 在发，服务端不会自动推）—— auto 模式一律藏掉 = 死局。
        所以这里（S.turn.pending 为 null）验的是「该在的在」，pending 的情形由 T35-06 / T35-07 验。 */
-    chk('T35-01', 'manual 模式三枚回合按钮都在；auto 模式**没有 turn.pending 时** #btnPhaseNext / #btnWarmup 必须仍在 DOM（防 main→end 死局）；#btnTurnPass 恒在',
+    /* P1（P0 后端对齐）：#btnWarmup 在 auto 模式**无条件不渲染**（不再等 pending）；
+       #btnPhaseNext 仍只在 pending 存在时隐藏（主阶段→结束阶段的唯一发送路径必须保留）；
+       #btnTurnPass 恒在（非 end 阶段置灰由 AM-U03 另测）。 */
+    chk('T35-01', 'manual 模式三枚回合按钮都在；auto 模式（无 pending）#btnWarmup 已不渲染（P1 无条件隐藏）、#btnPhaseNext / #btnTurnPass 仍在 DOM；回 manual 后三枚恢复',
       'manual：{#btnWarmup, #btnPhaseNext, #btnTurnPass} 三枚都在；setMode auto 且 S.turn.pending 为 null：'
-      + '三枚**仍全在**（隐藏只在 pending 存在时发生）；再 setMode manual 后三枚仍在',
+      + '#btnWarmup 不在、#btnPhaseNext 与 #btnTurnPass 仍在；再 setMode manual 后三枚都在',
       `manual=${JSON.stringify(m35Manual)} → auto（无 pending）=${JSON.stringify(m35Auto)}`
       + ` → 回 manual=${JSON.stringify(m35Back)}（本地自动开关=${autoOn35}）`,
       m35Manual.warm && m35Manual.next && m35Manual.turnPass
-      && m35Auto.warm && m35Auto.next && m35Auto.turnPass
+      && m35Auto.warm === false && m35Auto.next && m35Auto.turnPass
       && m35Back.warm && m35Back.next && m35Back.turnPass && autoOn35,
-      'phaseNext 在前端只有一条发送路径 —— #btnPhaseNext 的 onclick（rules.js / extras.js 两条创建路径同款）。'
-      + '主阶段是双边流转（TP 结束自己宣言 → 开放 NTP 窗口 → NTP 结束 → 进 end 阶段），服务端不会自动推。'
-      + '把 #btnPhaseNext 按「auto 模式一律不渲染」藏掉 = 主阶段永远进不了结束阶段 = 死局；'
-      + '真正该藏的是「pending 存在」那一档（那时 start→main 由 wakeupAll/wakeupDone 承担）');
+      'P1：服务端 auto 模式全量拒绝手动 warmup，按钮不该还挂在桌上（点了必报错）；'
+      + 'phaseNext 在前端只有一条发送路径 —— 主阶段是双边流转，服务端不会自动推，pending 为 null 时必须保留 #btnPhaseNext。'
+      + 'T-035 原口径「auto 无 pending 时三枚仍全在」中的 #btnWarmup 一项已被 P1 取代');
 
     chk('T35-02', 'D 类两项（「确认支付（→ 墓地）」=declPay / 「移除幻影」=declClear）在 auto 模式下不 push；manual 模式原样',
       'manual：右键旧式宣言槽的菜单里含「确认支付」「移除幻影」；setMode auto 后同一槽的菜单**两项都不出现**'
@@ -4307,15 +4324,15 @@ function tapOps(w) {
     await sleep(220);
     const m35PdGone = ids35();
 
-    chk('T35-06', 'auto 模式 + turn.pending 存在 → #btnWarmup / #btnPhaseNext **不进 DOM**（getElementById 为 null，不是 display:none）；pending 清掉（进主阶段）后两枚立刻回到 DOM',
+    chk('T35-06', 'auto 模式 + turn.pending 存在 → #btnWarmup / #btnPhaseNext **不进 DOM**（getElementById 为 null，不是 display:none）；pending 清掉（进主阶段）后 #btnPhaseNext 立刻回到 DOM（#btnWarmup 依 P1 仍不渲染）',
       'S.mode="auto" 且 S.turn.pending={type:"wakeup",seat:"1",ts:880} → #btnWarmup 与 #btnPhaseNext 都是 null、'
-      + '#btnTurnPass 仍在；把 pending 置回 null 再重画 → #btnWarmup 与 #btnPhaseNext 都回到 DOM',
+      + '#btnTurnPass 仍在；把 pending 置回 null 再重画 → #btnPhaseNext 回到 DOM，#btnWarmup 仍 null（P1 无条件隐藏）',
       `auto + pending=${JSON.stringify(m35PdAuto)}；auto + 无 pending=${JSON.stringify(m35PdGone)}`,
       m35PdAuto.warm === false && m35PdAuto.next === false && m35PdAuto.turnPass === true
-      && m35PdGone.warm === true && m35PdGone.next === true && m35PdGone.turnPass === true,
-      '隐藏只发生在「pending 存在」这一档：那时服务端已经自动抽过牌（turn.drawn=true，抽牌按钮本来就轮不到玩家），'
-      + '而 start → main 改由 wakeupAll / wakeupDone 推进；pending 一消失（进主阶段）就必须把 #btnPhaseNext 还原 —— '
-      + '否则主阶段没有出口（服务端不会自动推 phaseNext）= 死局');
+      && m35PdGone.warm === false && m35PdGone.next === true && m35PdGone.turnPass === true,
+      '隐藏只发生在「pending 存在」这一档：那时服务端已经自动抽过牌，start → main 改由 wakeupAll / wakeupDone 推进；'
+      + 'pending 一消失（进主阶段）就必须把 #btnPhaseNext 还原 —— 否则主阶段没有出口（服务端不会自动推 phaseNext）= 死局；'
+      + '#btnWarmup 则在 auto 下按 P1 始终不渲染（服务端全量拒绝手动 warmup）');
 
     /* ── T35-07 · 规则辅助关掉（extras.js 兜底建按钮那条路径）+ auto + pending → 同样两枚都不在 DOM ──
        #btnWarmup / #btnPhaseNext / #btnTurnPass 有**两个**创建方：rules.js 与 extras.js（后者带
@@ -4345,16 +4362,17 @@ function tapOps(w) {
     w35.LyceeRules.setEnabled(true);      // 复原：容器收回 rules.js
     await sleep(180);
 
-    chk('T35-07', 'extras.js 兜底路径（规则辅助关）+ auto + pending → #btnPhaseNext / #btnWarmup 同样不在 DOM；pending 清掉后兜底按钮自己建回来',
-      'LyceeRules.setEnabled(false) 后由 extras 建出三枚 data-extras-turn 按钮；注入 turn.pending 再同步 → '
+    chk('T35-07', 'extras.js 兜底路径（规则辅助关）+ auto + pending → #btnPhaseNext / #btnWarmup 同样不在 DOM；pending 清掉后 #btnPhaseNext 由兜底重建（#btnWarmup 依 P1 恒不建）',
+      'LyceeRules.setEnabled(false) 后由 extras 建出兜底按钮（auto 无 pending：只有 #btnPhaseNext/#btnTurnPass，无 #btnWarmup）；注入 turn.pending 再同步 → '
       + '#btnPhaseNext 与 #btnWarmup 为 null，只剩 #btnTurnPass（仍带 data-extras-turn="1"）；'
-      + '把 pending 清回 null 再同步 → 三枚都被 extras 重新建回来',
+      + '把 pending 清回 null 再同步 → #btnPhaseNext/#btnTurnPass 都回来，#btnWarmup 仍 null（P1）',
       `无 pending=${JSON.stringify(fb35All)}；auto+pending=${JSON.stringify(fb35Hide)}；清掉 pending=${JSON.stringify(fb35Back)}`,
-      fb35All.btnPhaseNext === 'extras' && fb35All.btnWarmup === 'extras' && fb35All.btnTurnPass === 'extras'
+      fb35All.btnPhaseNext === 'extras' && fb35All.btnWarmup === null && fb35All.btnTurnPass === 'extras'
       && fb35Hide.btnPhaseNext === null && fb35Hide.btnWarmup === null && fb35Hide.btnTurnPass === 'extras'
-      && fb35Back.btnPhaseNext === 'extras' && fb35Back.btnWarmup === 'extras' && fb35Back.btnTurnPass === 'extras',
+      && fb35Back.btnPhaseNext === 'extras' && fb35Back.btnWarmup === null && fb35Back.btnTurnPass === 'extras',
       '「同一个容器只能有一个建节点的人」：rules.js 在场且辅助开着时它建，辅助关掉时 extras.js 兜底建。'
-      + '隐藏若只做在 rules.js，玩家一关规则辅助，auto 模式下那两枚手动入口就又冒出来了（藏了个寂寞）');
+      + '隐藏若只做在 rules.js，玩家一关规则辅助，auto 模式下那两枚手动入口就又冒出来了（藏了个寂寞）；'
+      + 'P1 起 #btnWarmup 在 auto 两处都不再创建');
 
     injectPd35({ type: 'wakeup', seat: '1', ts: 901 });
     await sleep(140);
@@ -4975,6 +4993,339 @@ function tapOps(w) {
       '5 张 https://www.moetcg.club/Public/lycee-img/*_l.webp + width/height',
       `${imgs.length} 张，全 CDN=${cdnOk}`, cdnOk);
     w.close();
+  }
+
+  /* ─────── AM · P1+P2 自动模式显隐收敛与拖拽分流（AM-U01~AM-U08）───────
+     规格：/p1_p2_frontend_auto_mode_ui_drag_spec.md（§2 P1 显隐 / §3 P2 拖拽分流）。
+     房间 A：单座位 auto 房，验模式类 / 快捷条 / 右键菜单 / turnPass 置灰 / 起拖高亮 / 非法拖拽拦截 / 无移动能力拦截。
+     房间 B：双座位 auto 房（先 manual 摆好角色与手牌，再 setMode auto），验真实服务端闭环：
+              场上角色拖拽 → ability(ステップ) + selectTarget(cells) ；手牌道具直拖角色格 → declare {host}。 */
+  section('AM · P1+P2 自动模式显隐收敛与拖拽分流');
+  {
+    const apiPost = async (act, body) => (await fetch(`${API}?act=${act}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}),
+    })).json();
+    const amOp = (room, token, ops) => apiPost('op', { room, token, pass: '', ops });
+    const amState = async (room, token) => (await fetch(`${API}?act=state&room=${room}&token=${token}&pass=`)).json();
+    const slotCenter = (w, seat, slot) => w.eval(`(function(){var r=slotRect('${seat}','${slot}');return [r[0]+r[2]/2,r[1]+r[3]/2];})()`);
+    const zoneCenter = (w, seat, zn) => w.eval(`(function(){var r=ZR[slotOf('${seat}')]['${zn}'];return [r[0]+r[2]/2,r[1]+r[3]/2];})()`);
+    const dragWithProbe = async (w, el, x, y, postMs) => {
+      const mk = (type, cx, cy) => new w.MouseEvent(type, { bubbles: true, cancelable: true, view: w, button: 0, clientX: cx, clientY: cy });
+      el.dispatchEvent(mk('pointerdown', 60, 700));
+      await sleep(15);
+      const hl = Array.from(w.document.querySelectorAll('#table .slot-cell.slot-move-legal'))
+        .map(e => e.dataset.seat + '|' + e.dataset.slot).sort();
+      el.dispatchEvent(mk('pointermove', x, y));
+      await sleep(15);
+      el.dispatchEvent(mk('pointerup', x, y));
+      await sleep(postMs || 220);
+      return hl;
+    };
+
+    /* ── 房间 A ── */
+    const rmA = await apiPost('create', { player: 'AMUI', name: 'QA-AM-A', pass: '', mode: 'auto' });
+    roomsCreated[rmA.room] = true;
+    const cA = await boot({});
+    const wA = cA.w, sentA = tapOps(wA);
+    stubTableRect(wA);
+    wA.eval(`me={seat:'1',token:${JSON.stringify(rmA.token)},room:${JSON.stringify(rmA.room)},pass:''}; $('#lobby').hidden=true; $('#tableScreen').hidden=false; startPolling();`);
+    await sleep(1100);
+    const DECK_AMA = ['CH-1649', 'IT-0191', 'EV-0001', 'AR-0056', 'CH-0009', 'CH-2308D', 'CH-1548F', 'CH-2308D', 'CH-4630'];
+    await wA.LyceeApp.op({ op: 'init', open: 0, cards: DECK_AMA, noshuffle: 1 });
+    await wA.LyceeApp.op({ op: 'draw', n: 7 });
+    await sleep(350);
+    const id1548A = ((wA.LyceeApp.getState().zones['1'].hand || []).find(c => c.c === 'CH-1548F') || {}).i;
+    await wA.LyceeApp.op({ op: 'move', ids: [id1548A], zone: 'trash' });
+    await sleep(550);
+
+    /* AM-U01 根容器模式类切换 + .manual-only 收敛（含 warmup 注入探测） */
+    {
+      const clsA = () => {
+        const e = wA.document.querySelector('#tableScreen');
+        return { auto: e.classList.contains('mode-auto'), manual: e.classList.contains('mode-manual') };
+      };
+      const deckLabelsA = () => Array.from(wA.document.querySelectorAll('#table .zone[data-zone="deck"][data-seat="1"] .pile-actions .pile-btn')).map(b => b.textContent);
+      const trashLabelsA = () => Array.from(wA.document.querySelectorAll('#table .zone[data-zone="trash"][data-seat="1"] .pile-actions .pile-btn')).map(b => b.textContent);
+      const tokenClsA = () => { const b = wA.document.getElementById('btnToken'); return b ? b.className : null; };
+      const cssRuleA = /\.mode-auto\s+\.manual-only\s*\{[^}]*display\s*:\s*none\s*!important/.test(STYLE);
+      const c0 = { cls: clsA(), mode: wA.eval('S.mode'), on: wA.eval('autoResolveOn()'), deck: deckLabelsA(), trash: trashLabelsA(), token: tokenClsA() };
+      wA.eval(`(function(){
+        S.turn = { no: 1, tp: '1', phase: 'start', drawn: false, pending: null, mainPri: '1', mainPass: { '1': false, '2': false } };
+        S.mode = 'manual'; renderTable();
+      })()`);
+      await sleep(220);
+      const warmManA = wA.eval(`!!document.getElementById('btnWarmup')`);
+      wA.eval(`S.mode = 'auto'; renderTable();`);
+      await sleep(220);
+      const warmAutA = wA.eval(`!!document.getElementById('btnWarmup')`);
+      wA.eval(`S.turn = { no: 1, tp: '1', phase: 'main', drawn: true, pending: null, mainPri: '1', mainPass: { '1': false, '2': false } }; renderTable();`);
+      await sleep(160);
+      const warmA = { man: warmManA, aut: warmAutA };
+      click(wA, '#btnAutoResolve'); await sleep(900);
+      const c1 = { cls: clsA(), mode: wA.eval('S.mode'), deck: deckLabelsA(), trash: trashLabelsA() };
+      click(wA, '#btnAutoResolve'); await sleep(900);
+      const c2 = { cls: clsA(), mode: wA.eval('S.mode'), deck: deckLabelsA(), trash: trashLabelsA() };
+      chk('AM-U01', 'P1 根容器模式类 #tableScreen.mode-auto/.mode-manual 随 #btnAutoResolve 实时切换；auto 下 #btnToken.manual-only / #btnWarmup / 卡组 抽1·抽5·洗·看顶 / 墓地 回手·回顶 全部收起，manual 恢复',
+        'auto：mode-auto + 无 .pile-btn（卡组）+ 墓地仅「列表」+ #btnToken 带 manual-only + CSS .mode-auto .manual-only display:none!important + #btnWarmup 不在；'
+        + '点开关→manual：mode-manual + 卡组 4 键 + 墓地 3 键 + #btnWarmup 在；再点→mode-auto 且卡组按钮再次隐藏',
+        `auto=${JSON.stringify(c0)} cssRule=${cssRuleA} warm=${JSON.stringify(warmA)}；manual=${JSON.stringify(c1)}；回auto=${JSON.stringify(c2)}`,
+        c0.cls.auto && !c0.cls.manual && c0.mode === 'auto' && c0.on === true
+        && c0.deck.length === 0 && JSON.stringify(c0.trash) === JSON.stringify(['列表'])
+        && /manual-only/.test(c0.token || '') && cssRuleA
+        && warmA.man === true && warmA.aut === false
+        && c1.cls.manual && !c1.cls.auto && c1.mode === 'manual'
+        && JSON.stringify(c1.deck) === JSON.stringify(['抽1', '抽5', '洗', '看顶'])
+        && JSON.stringify(c1.trash) === JSON.stringify(['回手', '回顶', '列表'])
+        && c2.cls.auto && !c2.cls.manual && c2.deck.length === 0,
+        'P1 用 hideManualEntries() 单一真相源：根容器类只给 CSS 兜底，DOM 层仍按据此条件渲染；'
+        + '手动态必须是完整旧桌面（裁决 2-D），auto 态一个手动入口都不许留');
+    }
+
+    // 冻结轮询：以下用注入状态验 UI 逻辑，避免 poll 覆盖
+    wA.eval('clearInterval(polling)');
+    await sleep(80);
+    wA.eval(`S.mode = 'auto'; S.chain = null; S.selection = null; S.battle = null;
+      S.turn = { no: 1, tp: '1', phase: 'main', drawn: true, pending: null, mainPri: '1', mainPass: { '1': false, '2': false } };`);
+
+    /* AM-U02 fieldCardMenu 自动模式收敛 */
+    {
+      wA.eval(`S.zones['1'].field = [{ i: 9501, c: 'CH-2308D', f: true, r: 0, slot: 'G', layer: 'char' }]; renderTable();`);
+      await wA.eval(`fetchAbilities(['CH-2308D'])`);
+      await sleep(300);
+      wA.eval(`fieldCardMenu('1', S.zones['1'].field[0]);`);
+      await sleep(300);
+      const m2 = wA.eval(`(function(){
+        var items = Array.from(document.querySelectorAll('#modalBox .mitem')).map(function(b){ return b.textContent.trim(); });
+        var groups = Array.from(document.querySelectorAll('#modalBox .menu-group')).map(function(e){ var s=e.querySelector('summary'); return s ? s.textContent.trim() : ''; });
+        return { items: items, groups: groups, open: !document.getElementById('modal').hidden };
+      })()`);
+      wA.eval('closeModal()');
+      const forbidden2 = m2.items.filter(t => /移动到其他区域|属性与状态微调|支付 \[T\]|标记「ダウン」|解除「ダウン」|兑现ダウン/.test(t));
+      const hasAb2 = m2.items.some(t => /基本能力：ステップ/.test(t));
+      const hasAtk2 = m2.items.some(t => /攻击（宣言）/.test(t));
+      const badGrp2 = m2.groups.filter(t => /移动到其他区域|属性与状态微调/.test(t));
+      chk('AM-U02', 'P1 fieldCardMenu 在 auto 模式收敛：不出现「移动到其他区域…」「属性与状态微调…」「支付 [T]」「标记/解除/兑现ダウン」；保留「能力使用…（基本能力）」与「⚔ 攻击（宣言）」',
+        '菜单打开；无任何 移动/微调/支付[T]/ダウン 项；有「基本能力：ステップ」与「攻击（宣言）」；无 moves/fine 分组',
+        `open=${m2.open} items=${JSON.stringify(m2.items)} groups=${JSON.stringify(m2.groups)} forbidden=${JSON.stringify(forbidden2)}`,
+        m2.open && forbidden2.length === 0 && badGrp2.length === 0 && hasAb2 && hasAtk2,
+        'auto 下 moves/fine 整组不挂载（双保险 .manual-only）；quick 区只保留服务端 auto 允许的主动动作');
+    }
+
+    /* AM-U03 turnPass 非 end 阶段置灰 */
+    {
+      // rules.js 的 onState 走 requestAnimationFrame 合并刷新 → 每次状态变更后必须等一拍再读 DOM
+      wA.eval(`S.mode = 'auto'; S.turn = { no: 1, tp: '1', phase: 'main', drawn: true, pending: null, mainPri: '1', mainPass: { '1': false, '2': false } }; renderTable();`);
+      await sleep(220);
+      const m3main = wA.eval(`(function(){ var b = document.getElementById('btnTurnPass'); return { dis: b ? b.disabled : null, tip: b ? b.title : '', warm: !!document.getElementById('btnWarmup') }; })()`);
+      wA.eval(`S.turn.phase = 'end'; renderTable();`);
+      await sleep(220);
+      const m3end = wA.eval(`(function(){ var b = document.getElementById('btnTurnPass'); return { dis: b ? b.disabled : null, tip: b ? b.title : '' }; })()`);
+      wA.eval(`S.mode = 'manual'; S.turn.phase = 'main'; renderTable();`);
+      await sleep(220);
+      const m3man = wA.eval(`(function(){ var b = document.getElementById('btnTurnPass'); return { dis: b ? b.disabled : null }; })()`);
+      wA.eval(`S.mode = 'auto'; S.turn.phase = 'main'; renderTable();`);
+      await sleep(180);
+      const m3 = { main: m3main, end: m3end, man: m3man };
+      chk('AM-U03', 'P1 #btnTurnPass 在 auto 模式非 end 阶段置灰（title 写明「自动模式下需先推进至结束阶段再交棒」），进入 end 后可点；manual 主阶段不置灰',
+        'auto+main：disabled=true 且 title 含「自动模式下需先推进至结束阶段」与「主要」；auto+end：disabled=false；manual+main：disabled=false；auto 下 #btnWarmup 不在',
+        `main=${JSON.stringify(m3.main)} end=${JSON.stringify(m3.end)} manual=${JSON.stringify(m3.man)}`,
+        m3.main.dis === true && /自动模式下需先推进至结束阶段/.test(m3.main.tip) && /主要/.test(m3.main.tip) && m3.main.warm === false
+        && m3.end.dis === false && !/自动模式下需先推进至结束阶段/.test(m3.end.tip)
+        && m3.man.dis === false,
+        '与后端 auto 模式 turnPass 必须处于 end 阶段对齐：提前置灰避免点了必被拒；manual 保持旧行为');
+    }
+
+    /* AM-U04 起拖四类手牌视觉高亮 */
+    {
+      const m4 = wA.eval(`(function(){
+        S.mode = 'auto';
+        S.zones['1'].field = [
+          { i: 9511, c: 'CH-0009', f: true, r: 0, slot: 'G', layer: 'char' },
+          { i: 9512, c: 'CH-4630', f: true, r: 0, slot: 'H', layer: 'char' },
+          { i: 9513, c: 'IT-0191', f: true, r: 0, slot: 'H', layer: 'item', host: 9512 }
+        ];
+        renderTable();
+        function probe(cid) {
+          var im = document.querySelector('#table .zone[data-zone="hand"][data-seat="1"] .cardimg[data-cid="' + cid + '"]');
+          if (!im) return { ok: false };
+          function snap() {
+            return {
+              legal: Array.from(document.querySelectorAll('#table .slot-cell.slot-legal')).map(function(e){ return e.dataset.seat + '|' + e.dataset.slot; }).sort(),
+              item: Array.from(document.querySelectorAll('#table .slot-cell.slot-item-legal')).map(function(e){ return e.dataset.seat + '|' + e.dataset.slot; }).sort(),
+              move: document.querySelectorAll('#table .slot-cell.slot-move-legal').length,
+              decl: Array.from(document.querySelectorAll('#table .decl-zone.decl-legal')).map(function(e){ return e.dataset.seat; })
+            };
+          }
+          im.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 60, clientY: 700 }));
+          var on = snap();
+          im.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true, button: 0, clientX: 60, clientY: 700 }));
+          var off = snap();
+          return { ok: true, on: on, off: off };
+        }
+        return { ch: probe('CH-1649'), ev: probe('EV-0001'), it: probe('IT-0191'), ar: probe('AR-0056') };
+      })()`);
+      const eq4 = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      const okOff = x => x && x.on && x.off && x.off.legal.length === 0 && x.off.item.length === 0 && x.off.decl.length === 0 && x.off.move === 0;
+      chk('AM-U04', 'P2 起拖四类手牌视觉高亮（auto）：CH→己方空位 .slot-legal；EV→仅己方 .decl-legal；IT→仅未装备角色的 .slot-item-legal；AR→己方无领域卡的 .slot-legal；松手全清',
+        'CH-1649（角色）：legal=[1|I,1|J,1|K,1|L]（G/H 已占）；EV-0001：decl=[1] 且无 slot-legal；'
+        + 'IT-0191：item=[1|G]（H 已装备道具）且无 slot-legal；AR-0056：legal=己方 6 格；四类 move 高亮恒 0，松手后全部归零',
+        `ch=${JSON.stringify(m4.ch && m4.ch.on)} ev=${JSON.stringify(m4.ev && m4.ev.on)} it=${JSON.stringify(m4.it && m4.it.on)} ar=${JSON.stringify(m4.ar && m4.ar.on)}；off=${JSON.stringify([m4.ch && m4.ch.off, m4.ev && m4.ev.off, m4.it && m4.it.off, m4.ar && m4.ar.off])}`,
+        m4.ch.ok && eq4(m4.ch.on.legal, ['1|I', '1|J', '1|K', '1|L']) && m4.ch.on.item.length === 0 && m4.ch.on.decl.length === 0
+        && m4.ev.ok && eq4(m4.ev.on.decl, ['1']) && m4.ev.on.legal.length === 0 && m4.ev.on.item.length === 0
+        && m4.it.ok && eq4(m4.it.on.item, ['1|G']) && m4.it.on.legal.length === 0 && m4.it.on.decl.length === 0
+        && m4.ar.ok && eq4(m4.ar.on.legal, ['1|G', '1|H', '1|I', '1|J', '1|K', '1|L']) && m4.ar.on.decl.length === 0
+        && okOff(m4.ch) && okOff(m4.ev) && okOff(m4.it) && okOff(m4.ar),
+        '高亮只做「可能合法」的视觉引导，不代替服务端裁决；手动模式沿用 T-064 原逻辑（见 EX-03 仍绿）');
+    }
+
+    /* AM-U05 非法区域拖拽零发包拦截 + toast + 回弹 */
+    {
+      const probes5 = [];
+      const run5 = async (kind, sel, xy, re) => {
+        sentA.length = 0;
+        const el = wA.document.querySelector(sel);
+        if (!el) { probes5.push({ kind, missing: true }); return; }
+        const before = { l: el.style.left, t: el.style.top };
+        await dragCardTo(wA, el, xy[0], xy[1]);
+        const toastTxt = ((wA.document.getElementById('lyceeToast') || {}).textContent || '');
+        const moves = sentA.filter(o => o && o.op === 'move').length;
+        const anyOp = sentA.length;
+        let reverted = false;
+        if (kind === 'hand') {
+          const el2 = wA.document.querySelector(sel);
+          reverted = !!el2 && el2.style.left === before.l && el2.style.top === before.t;
+        } else {
+          const el2 = wA.document.querySelector(sel);
+          reverted = !!el2 && el2.isConnected;
+        }
+        probes5.push({ kind, moves, anyOp, toast: toastTxt, reOk: re.test(toastTxt), reverted });
+      };
+      await run5('hand', '#table .zone[data-zone="hand"][data-seat="1"] .cardimg[data-cid="CH-1649"]', zoneCenter(wA, '1', 'trash'), /禁止手动拖入墓地/);
+      await run5('hand', '#table .zone[data-zone="hand"][data-seat="1"] .cardimg[data-cid="CH-1649"]', slotCenter(wA, '2', 'G'), /不能将手牌直接拖到对手场地/);
+      await run5('field', '#table .zone[data-zone="field"][data-seat="1"] .cardimg[data-cardid="9511"]', zoneCenter(wA, '1', 'deck'), /禁止手动放回卡组/);
+      await run5('field', '#table .zone[data-zone="field"][data-seat="1"] .cardimg[data-cardid="9511"]', zoneCenter(wA, '1', 'exile'), /禁止手动移出游戏/);
+      const keepSlot5 = wA.eval(`(function(){ var c = (S.zones['1'].field||[]).filter(function(x){return x && x.i===9511;})[0]; return c ? c.slot : null; })()`);
+      chk('AM-U05', 'P2 非法区域拖拽零发包拦截（auto）：手牌→墓地 / 手牌→对手场地 / 场上角色→卡组 / 场上角色→除外 均不发 move、弹对应中文 toast、卡牌回弹原位',
+        '四发均 anyOp=0 且 moves=0；toast 分别命中 墓地/对手场地/卡组/移出游戏；手牌 inline left/top 复原、场上卡仍在 G 且 DOM 存在',
+        `probes=${JSON.stringify(probes5)}；9511仍在格=${keepSlot5}`,
+        probes5.length === 4 && probes5.every(p => !p.missing && p.anyOp === 0 && p.moves === 0 && p.reOk && p.reverted)
+        && keepSlot5 === 'G',
+        '彻底切断「点了没反应但服务端 200」的假成功；renderTable() 重建 DOM 即等价于松手回弹');
+    }
+
+    /* AM-U08 无移动能力 / 已行动 / 战斗中角色拖拽拦截 */
+    {
+      const run8 = async (label8, card8, battle8) => {
+        wA.eval(`S.mode='auto'; S.chain=null; S.selection=null; S.battle=${battle8 ? JSON.stringify(battle8) : 'null'};
+          S.turn={no:1,tp:'1',phase:'main',drawn:true,pending:null,mainPri:'1',mainPass:{'1':false,'2':false}};
+          S.zones['1'].field=[${JSON.stringify(card8)}]; renderTable();`);
+        sentA.length = 0;
+        const el = wA.document.querySelector(`#table .zone[data-zone="field"][data-seat="1"] .cardimg[data-cardid="${card8.i}"]`);
+        const j8 = slotCenter(wA, '1', 'J');
+        const hl = el ? await dragWithProbe(wA, el, j8[0], j8[1], 260) : null;
+        const toastTxt = ((wA.document.getElementById('lyceeToast') || {}).textContent || '');
+        const ops = sentA.filter(o => o && (o.op === 'ability' || o.op === 'selectTarget' || o.op === 'move')).map(o => o.op);
+        const still = wA.eval(`(function(){ var c=(S.zones['1'].field||[]).filter(function(x){return x && x.i===${card8.i};})[0]; return c ? c.slot : null; })()`);
+        return { label: label8, hl: hl || [], toast: toastTxt, ops: ops, still: still, found: !!el };
+      };
+      const r8a = await run8('无步移能力', { i: 9601, c: 'CH-0009', f: true, r: 0, slot: 'G', layer: 'char' }, null);
+      const r8b = await run8('已行动', { i: 9602, c: 'CH-2308D', f: true, r: 1, slot: 'G', layer: 'char' }, null);
+      const r8c = await run8('战斗中', { i: 9603, c: 'CH-2308D', f: true, r: 0, slot: 'G', layer: 'char' },
+        { a: 9603, d: 0, seat: '1', ph: 'battle', pri: '1' });
+      const ok8 = r => r.found && r.hl.length === 0 && r.ops.length === 0 && /无法移动到此格位/.test(r.toast) && r.still === 'G';
+      wA.eval(`S.battle = null; renderTable();`);
+      chk('AM-U08', 'P2 无移动能力 / 已行动 / 战斗中 角色拖拽拦截：起拖无 .slot-move-legal；松手零发包（无 ability/selectTarget/move）、toast 说明原因、卡牌留在原格',
+        'CH-0009（无步移）、CH-2308D(r=1 已行动)、CH-2308D(战中 S.battle 非空) 三例：hl=[]、ops=[]、toast 含「无法移动到此格位」、slot 仍为 G',
+        JSON.stringify([r8a, r8b, r8c]),
+        ok8(r8a) && ok8(r8b) && ok8(r8c),
+        'fieldMoveAbilityMap 与服务端同判据：主阶段 / 非战斗 / 未行动 / 无 noMove / 持有对应步移能力，缺一不可');
+    }
+
+    cA.dom.window.close();
+
+    /* ── 房间 B：真实服务端闭环（AM-U07 位移桥接 + AM-U06 道具直拖装备宣言）── */
+    const rmB = await apiPost('create', { player: 'AMB1', name: 'QA-AM-B', pass: '' });
+    roomsCreated[rmB.room] = true;
+    const jB2 = await apiPost('join', { player: 'AMB2', room: rmB.room, pass: '' });
+    const tB1 = rmB.token, tB2 = jB2.token;
+    const DECK_AMB = ['CH-0009', 'CH-2308D', 'CH-2308D', 'IT-0191', 'CH-1649', 'CH-1548F', 'CH-4630', 'EV-0001'];
+    await amOp(rmB.room, tB1, [{ op: 'init', open: 0, cards: DECK_AMB, noshuffle: 1 }]);
+    await amOp(rmB.room, tB2, [{ op: 'init', open: 0, cards: DECK_AMB, noshuffle: 1 }]);
+    await amOp(rmB.room, tB1, [{ op: 'draw', n: 4 }]);
+    await amOp(rmB.room, tB2, [{ op: 'draw', n: 1 }]);
+    await amOp(rmB.room, tB1, [{ op: 'janken', choice: 1 }]);
+    await amOp(rmB.room, tB2, [{ op: 'janken', choice: 2 }]);   // P1 胜 = TP
+    const sB0 = await amState(rmB.room, tB1);
+    if (sB0.turn && sB0.turn.phase === 'start') await amOp(rmB.room, tB1, [{ op: 'phaseNext' }]);
+    const sB1 = await amState(rmB.room, tB1);
+    const hB = sB1.zones['1'].hand || [];
+    const id0009B = (hB.find(c => c.c === 'CH-0009') || {}).i;
+    const id2308B = (hB.find(c => c.c === 'CH-2308D') || {}).i;
+    const idItemB = (hB.find(c => c.c === 'IT-0191') || {}).i;
+    // manual 下摆好角色（auto 下手牌上场必须走宣言，测试准备直接 move 会被正当拒绝）
+    await amOp(rmB.room, tB1, [
+      { op: 'move', ids: [id0009B], zone: 'field', slot: 'G', testNoTurnLimit: 1 },
+      { op: 'move', ids: [id2308B], zone: 'field', slot: 'H', testNoTurnLimit: 1 },
+    ]);
+    await amOp(rmB.room, tB1, [{ op: 'setMode', mode: 'auto' }]);
+    await sleep(120);
+    const sB2 = await amState(rmB.room, tB1);
+    const cB = await boot({});
+    const wB = cB.w, sentB = tapOps(wB);
+    stubTableRect(wB);
+    wB.eval(`me={seat:'1',token:${JSON.stringify(tB1)},room:${JSON.stringify(rmB.room)},pass:''}; $('#lobby').hidden=true; $('#tableScreen').hidden=false; startPolling();`);
+    await sleep(1200);
+    await wB.eval(`fetchAbilities(['CH-2308D'])`);
+    await sleep(200);
+
+    /* AM-U07 场上角色拖拽桥接 T-066 位移 */
+    {
+      sentB.length = 0;
+      const hc = wB.document.querySelector(`#table .zone[data-zone="field"][data-seat="1"] .cardimg[data-cardid="${id2308B}"]`);
+      const iC = slotCenter(wB, '1', 'I');
+      const hl7 = hc ? await dragWithProbe(wB, hc, iC[0], iC[1], 1300) : null;
+      const wireAb = sentB.filter(o => o && o.op === 'ability');
+      const wireSel = sentB.filter(o => o && o.op === 'selectTarget');
+      const wireMv = sentB.filter(o => o && o.op === 'move');
+      const st7 = await amState(rmB.room, tB1);
+      const card7 = (st7.zones['1'].field || []).find(c => c && c.i === id2308B) || null;
+      chk('AM-U07', 'P2 场上角色拖拽桥接 T-066：主阶段带「ステップ」的未行动角色起拖亮相邻空位 .slot-move-legal；落到相邻空位 → 自动发 ability(ステップ) 再 selectTarget(cells:[落点])；角色落位且 r=1、selection 清空',
+        '起拖高亮（己方格）=[1|I,1|K]（G 已占 CH-0009）；wire 依次 ability{ids:[id],name:"ステップ"} 与 selectTarget{cells:["I"]}，无 move；'
+        + '服务端状态：该卡 slot=I、r=1、selection=null',
+        `hl=${JSON.stringify(hl7)} ab=${JSON.stringify(wireAb)} sel=${JSON.stringify(wireSel)} mv=${JSON.stringify(wireMv)}；落位=${JSON.stringify(card7 && { slot: card7.slot, r: card7.r })} selState=${JSON.stringify(st7.selection)}；setup=${JSON.stringify({ mode: sB2.mode, phase: sB2.turn && sB2.turn.phase, preField: (sB2.zones['1'].field || []).map(c => c.c + '@' + c.slot) })}`,
+        Array.isArray(hl7) && JSON.stringify(hl7) === JSON.stringify(['1|I', '1|K'])
+        && wireAb.length === 1 && wireAb[0].name === 'ステップ' && JSON.stringify(wireAb[0].ids) === JSON.stringify([id2308B])
+        && wireSel.length === 1 && JSON.stringify(wireSel[0].cells) === JSON.stringify(['I'])
+        && wireMv.length === 0
+        && !!card7 && card7.slot === 'I' && Number(card7.r) === 1 && st7.selection === null,
+        '不猜落点：单能力覆盖直接按玩家拖拽目标提交 selectTarget；多能力覆盖时弹窗选能力（s.triggerFieldMoveAbility 保留玩家选择）');
+    }
+
+    /* AM-U06 手牌道具直拖角色格 → 装备宣言 host */
+    {
+      sentB.length = 0;
+      const stBefore6 = await amState(rmB.room, tB1);
+      const charG = (stBefore6.zones['1'].field || []).find(c => c && c.c === 'CH-0009') || null;
+      // 等服务端状态同步回窗口（上一段移动已 poll 过；再稳一拍）
+      await sleep(350);
+      const itEl = wB.document.querySelector(`#table .zone[data-zone="hand"][data-seat="1"] .cardimg[data-cardid="${idItemB}"]`);
+      const gC = slotCenter(wB, '1', 'G');
+      if (itEl) await dragCardTo(wB, itEl, gC[0], gC[1]);
+      await sleep(600);
+      const wireDecl = sentB.filter(o => o && o.op === 'declare');
+      const wireMv6 = sentB.filter(o => o && o.op === 'move');
+      const decl6 = wireDecl[0] || null;
+      const pickerOpen = !!wB.document.querySelector('#modalBox .peekcard') || !!wB.document.getElementById('declCostGo');
+      chk('AM-U06', 'P2 手牌道具直拖己方场上角色格（auto）：不发 move、不弹选人框，直接以该角色为 host 发起 declare（无费用 → 不弹 chainPickCost）',
+        'wire 无 move；有且仅有 1 条 declare 且 ids=[道具实例]、host=角色实例；无 host 选择弹窗 / 无费用弹窗',
+        `itEl=${!!itEl} charG=${charG && charG.i} wireDecl=${JSON.stringify(wireDecl)} mv=${JSON.stringify(wireMv6)} picker=${pickerOpen}`,
+        !!itEl && !!charG && wireMv6.length === 0 && wireDecl.length === 1
+        && Number(decl6.host) === Number(charG.i)
+        && JSON.stringify(decl6.ids) === JSON.stringify([idItemB]) && pickerOpen === false,
+        '规则 0814：道具目标必须是已登场角色；拖到哪个角色格就预选哪个 host，绝不弹「装到哪个角色」再让玩家多点一次；'
+        + '付费道具才会进入 chainPickCost（本卡 IT-0191 cost 为空）');
+    }
+    cB.dom.window.close();
   }
 
   /* ─────── L. 汇总 ─────── */

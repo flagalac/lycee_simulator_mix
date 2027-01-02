@@ -366,7 +366,12 @@
   function hideTurnBtn() { return hideManual() && turnPendingOn(); }
   // 该被藏掉的按钮 id（#btnTurnPass 不在列：它是玩家唯一的交棒入口）
   const HIDEABLE_TURN_IDS = ['btnPhaseNext', 'btnWarmup'];
-  const isHiddenTurnBtn = id => hideTurnBtn() && HIDEABLE_TURN_IDS.indexOf(id) >= 0;
+  // P1：auto 模式全量拒绝 warmup → 总是隐藏；btnPhaseNext 仍只在 pending 存在时隐藏（防 main→end 死局）
+  const isHiddenTurnBtn = id => {
+    if (!hideManual()) return false;
+    if (id === 'btnWarmup') return true;
+    return hideTurnBtn();
+  };
 
     // 容器同样是「存在就用」：C 若已建 #turnBar，按钮就挂进它那条面包屑里，不另起一条
   function ensureTurnBar() {
@@ -425,8 +430,9 @@
        兜底创建方也必须把它撤下去，否则「规则辅助关掉 + auto 模式」时按钮照样冒出来。
        只摘本层自建的（data-extras-turn="1"）：rules.js 建的那些归它自己按同一判据重画。 */
     const bar0 = document.getElementById('turnBar');
-    if (bar0 && hideTurnBtn()) {
+    if (bar0 && hideManual()) {
       for (const id of HIDEABLE_TURN_IDS) {
+        if (!isHiddenTurnBtn(id)) continue;
         const b = bar0.querySelector('#' + id + '[data-extras-turn]');
         if (b) b.remove();
       }
@@ -458,6 +464,8 @@
       let on = isTp;
       // 只有开始阶段、且本回合还没抽过才有抽牌（规则 1005：一回合一次）
       if (d.op === 'warmup') on = on && phase === 'start' && !(turn && turn.drawn);
+      const autoEndOnly = d.op === 'turnPass' && hideManual() && phase !== 'end';
+      if (autoEndOnly) on = false;
       const disabled = !inTable || !on;
       // 只在变化时写：#topbar 上有 MutationObserver 监听 disabled，无条件赋值会自激
       if (b.disabled !== disabled) b.disabled = disabled;
@@ -465,6 +473,7 @@
         : !isPlayer ? '观战者无法操作（回合・阶段的推进由 1P/2P 玩家执行）'
         : !turn ? '服务端尚未下发回合状态（state.turn），暂不可用'
         : !isTp ? '只有回合玩家（TP）才能推进阶段 / 交棒'
+        : autoEndOnly ? '自动模式下需先推进至结束阶段再交棒'
         : (turn.drawn ? '本回合已经抽过牌了（一回合一次）'
                            : '抽牌只在开始阶段执行');
       if (b.title !== tip) b.title = tip;

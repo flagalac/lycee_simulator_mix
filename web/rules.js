@@ -421,11 +421,9 @@
       if (t.drawn) {
         todo = `<span class="turn-done" title="${esc('本回合的抽牌手順已执行（一回合一次）；' +
           '要到下个回合的开始阶段才会再有')}">本回合已抽牌</span>`;
-      } else if (hideManual() && t.pending) {
-        /* T-035（§0 隐藏规则最终口径）：auto 模式 **且** 本回合还有 turn.pending（服务端已接管本回合
-           的抽牌，正在等玩家回答重置确认）→ 这枚「点一下才抽」的按钮与自动路径重复，不渲染。
-           ⚠️ 判据是 hideManual() && !!t.pending，**不是** hideManual() 单条件：没有 pending 时
-           （manual 模式落空、或服务端没接管），抽牌仍只能靠这枚按钮，藏掉就是死局。
+      } else if (hideManual()) {
+        /* T-035（§0 隐藏规则最终口径）：auto 模式下抽牌由服务端在回合开始自动执行；
+           P1（2026-12-31 P0 后端对齐）：auto 模式全量拒绝手动 warmup，按钮不再渲染。
            manual 模式（开关关掉 / 房间 manual）原样渲染，一字不改（裁决 2-D）。
            这里只隐藏**按钮**：上面「本回合已抽牌」那枚灰 chip 是状态回执、不是手动入口，保留。 */
         todo = '';
@@ -466,6 +464,10 @@
     let psDis = '', psT = '';
     if (!isPlayer) { psDis = ' disabled'; psT = '观战者不能结束回合｜' + RULE_PASS + DISCLAIMER; }
     else if (!canTurnPass(S, seat)) { psDis = ' disabled'; psT = '只有 TP（自己的回合）可以交棒｜' + RULE_TP + '／' + RULE_PASS + DISCLAIMER; }
+    else if (hideManual() && t.phase !== 'end') {
+      psDis = ' disabled';
+      psT = '自动模式下需先推进至结束阶段再交棒（当前：' + (PHASE_ZH[t.phase] || t.phase || '?') + '）｜' + RULE_PASS;
+    }
     else { psT = '结束回合并变更 TP（TP 变更＝新回合开始）｜' + RULE_PASS + DISCLAIMER; }
 
     /* マリガン（引き直し，规则 934-935）：开局一次性。

@@ -1453,16 +1453,26 @@ function roomModeAuto() { return !!(S && S.mode === 'auto'); }
  * web/rules.js 走 window.LyceeApp.hideManualEntries() 拿同一份结论，**不许自己再判一遍**。
  * 隐藏方式 = 条件渲染（裁决 2-B），不是 CSS display:none。 */
 function hideManualEntries() { return autoResolveOn() && roomModeAuto(); }
+// P1：根容器模式类（与 hideManualEntries() 同一真相源）—— .mode-auto 下 .manual-only 由 style.css 统一收起。
+// 切开关 / 轮询收到对端 setMode / 首次进房都要同步，所以挂在 applyAutoResolveBtn() 与 renderTable() 两处。
+function syncTableModeClass() {
+  const scr = $('#tableScreen');
+  if (!scr) return;
+  const auto = hideManualEntries();
+  scr.classList.toggle('mode-auto', auto);
+  scr.classList.toggle('mode-manual', !auto);
+}
 // 按钮的 aria-pressed / 文案必须与 localStorage 一致，否则刷新后开关会骗人
 function applyAutoResolveBtn() {
   const b = $('#btnAutoResolve');
-  if (!b) return;
+  if (!b) { syncTableModeClass(); return; }
   const on = autoResolveOn();
   b.setAttribute('aria-pressed', on ? 'true' : 'false');
   b.textContent = on ? '自动结算：开' : '自动结算：关';
   b.title = on
     ? '自动结算已开启：手牌拖进宣言区 = 宣言，服务端询问对应后才结算；点此退回手动桌面'
     : '手动桌面：宣言区只当费用位，判定与结算全由你手动做；点此开启自动结算';
+  syncTableModeClass();
 }
 function toggleAutoResolve() {
   const next = !autoResolveOn();
@@ -2138,6 +2148,7 @@ function paintOverBanner(host) {
 
 function renderTable() {
   if (!S) return;
+  syncTableModeClass();   // P1：根容器模式类与当前 state.mode 实时同步（切开关 / 对端 setMode / 首次进房）
   // 先攻文案已移交 #ruleTurn（docs/18 §5：同屏只留一处）。#firstLabel 已从 index.html 删除，
   // 保留这条可选链是因为**老缓存/第三方页面**可能还带着该节点 —— 直接 `$('#firstLabel').textContent`
   // 会在节点缺失时抛 TypeError，而 renderTable() 的异常会被上层 catch 吞掉，
@@ -2462,18 +2473,26 @@ const PILE_ACTIONS = {
   // （不能只留顶张可拖 —— 那样第 2 张起就变成「看不见也点不到」的卡）
   tapped:[['列表', (c, p) => tappedListMenu(p, c)]],
 };
+// P1：各堆快捷条里只在手动桌面可用的按钮（auto 模式由服务端规则引擎托管，这些 op 会被拒）
+const PILE_MANUAL_ONLY = {
+  deck: ['抽1', '抽5', '洗', '看顶'],
+  trash: ['回手', '回顶'],
+};
 function renderPileActions(d, p, zn, cards) {
   const defs = PILE_ACTIONS[zn];
   if (!defs || !isMine(p)) return;
   const box = document.createElement('div');
   box.className = 'pile-actions';
+  const manualOnlyLabels = PILE_MANUAL_ONLY[zn] || [];
   for (const [label, fn] of defs) {
-    // auto 模式：回合开始抽牌已由服务端自动执行 —— 隐藏重复的手动抽牌入口（T35 同款条件渲染）
-    if (zn === 'deck' && hideManualEntries() && /^抽/.test(label)) continue;
+    const manualOnly = manualOnlyLabels.includes(label);
+    // auto 模式：抽/洗/看顶、回手/回顶都在 P0 后端被拒 —— 条件渲染（hideManualEntries 下不渲染），
+    // 同时带 .manual-only 给 .mode-auto .manual-only 兜底（双保险）
+    if (manualOnly && hideManualEntries()) continue;
     // 墓地为空时三个按钮都没有意义；卡组即使为空也保留（玩家正需要看到「这里能装/能抽」）
     if (zn !== 'deck' && !cards.length) continue;
     const b = document.createElement('button');
-    b.type = 'button'; b.className = 'pile-btn'; b.textContent = label;
+    b.type = 'button'; b.className = 'pile-btn' + (manualOnly ? ' manual-only' : ''); b.textContent = label;
     b.dataset.pileBtn = zn;
     // 必须用 click + stopPropagation：区容器的 onpointerdown 会开右键菜单，按钮不能触发它
     b.onclick = e => { e.stopPropagation(); e.preventDefault(); fn(cards, p); };
@@ -3011,6 +3030,269 @@ function paintLegalSlots(slots) {
   }
   return n;
 }
+/* ── P2（T-066 前端桥接）：起拖合法落点计算与高亮 ──────────────────────────
+ * 仅在 hideManualEntries() 为真（auto 模式）按严格规则点亮；手动模式沿用 T-064 原逻辑
+ * （只亮有 POSLIMIT 的角色空位）。权威校验始终在服务端，这里只做视觉提示与落点分流。 */
+// T-066 位移基本能力的前端几何映射（仅用于起拖高亮与目标匹配，权威校验仍在服务端）
+const MOVE_ABILITY_GEOM = {
+  'ステップ':         { kind: 'move', rel: 'adj' },
+  'サイドステップ':   { kind: 'move', rel: 'lr' },
+  'オーダーステップ': { kind: 'move', rel: 'fb' },
+  'ジャンプ':         { kind: 'move', rel: 'any' },
+  'オーダーチェンジ': { kind: 'swap', rel: 'fb', needUnacted: false },
+  'タッチ':           { kind: 'swap', rel: 'fb', needUnacted: true },
+};
+
+function geomReachSlots(fromSlot, rel) {
+  const pos = { G:[0,0], H:[1,0], I:[2,0], J:[0,1], K:[1,1], L:[2,1] };
+  const p = pos[fromSlot];
+  if (!p) return [];
+  const [c, r] = p;
+  return Object.keys(pos).filter(s => {
+    if (s === fromSlot) return false;
+    const [pc, pr] = pos[s];
+    if (rel === 'any') return true;
+    if (rel === 'lr')  return pr === r && Math.abs(pc - c) === 1;
+    if (rel === 'fb')  return pc === c && pr !== r;
+    if (rel === 'adj') return Math.abs(pc - c) + Math.abs(pr - r) === 1;
+    return false;
+  });
+}
+
+// 计算场上角色通过位移系基本能力可到达的 { slot -> [abilityName, ...] } 映射
+function fieldMoveAbilityMap(card) {
+  const map = Object.create(null);
+  if (!card || !card.slot || !S || !S.turn) return map;
+  const meS = mySeat();
+  if (S.turn.tp !== meS || S.turn.phase !== 'main' || S.battle) return map;
+  if (Number(card.r) === 1 || isDowned(card)) return map;
+  if (Array.isArray(card.fb) && card.fb.some(x => x && x.f === 'noMove')) return map;
+
+  const field = ((S.zones && S.zones[meS]) ? S.zones[meS].field : []) || [];
+  const charAt = Object.create(null);
+  for (const c of field) {
+    if (c && c.slot && ((c.layer || layerOf(c.c)) === 'char')) charAt[c.slot] = c;
+  }
+
+  for (const abName of cardActiveBasicAbilities(card)) {
+    const spec = MOVE_ABILITY_GEOM[abName];
+    if (!spec) continue;
+    for (const s of geomReachSlots(card.slot, spec.rel)) {
+      const target = charAt[s] || null;
+      let ok = false;
+      if (spec.kind === 'move') {
+        ok = !target;
+      } else if (spec.kind === 'swap' && target && target.i !== card.i) {
+        const noMove = Array.isArray(target.fb) && target.fb.some(x => x && x.f === 'noMove');
+        ok = !isDowned(target) && !noMove && (!spec.needUnacted || Number(target.r) !== 1);
+      }
+      if (ok) {
+        if (!map[s]) map[s] = [];
+        map[s].push(abName);
+      }
+    }
+  }
+  return map;
+}
+
+// 统一涂色 / 清理起拖高亮（传 null 清空全部高亮）
+function paintLegalDropTargets(card, src) {
+  const t = $('#table');
+  if (!t) return;
+  for (const el of t.querySelectorAll('.slot-cell')) {
+    el.classList.remove('slot-legal', 'slot-item-legal', 'slot-move-legal');
+  }
+  for (const el of t.querySelectorAll('.decl-zone')) {
+    el.classList.remove('decl-legal');
+  }
+  if (!card) return;
+
+  const meS = mySeat();
+  const auto = hideManualEntries();
+  const lay = card.layer || layerOf(card.c);
+
+  // 手动模式维持既有 T-064 行为（仅对带 POSLIMIT 的手牌角色亮空位）
+  if (!auto) {
+    if (src === 'hand') paintLegalSlots(deployLegalSlots(card));
+    return;
+  }
+
+  const zs = (S && S.zones) ? S.zones[meS] : null;
+  const field = (zs && Array.isArray(zs.field)) ? zs.field : [];
+
+  if (src === 'hand') {
+    if (lay === 'char') {
+      // 自动模式：有 POSLIMIT 按允许集，无 POSLIMIT 则亮己方所有无角色的空位
+      const hasChar = new Set(field.filter(c => c && c.slot && ((c.layer || layerOf(c.c)) === 'char')).map(c => c.slot));
+      const allow = posAllowedSlots(card.c) || SLOTS;
+      paintLegalSlots(allow.filter(s => !hasChar.has(s)));
+    } else if (lay === 'area') {
+      const hasArea = new Set(field.filter(c => c && c.slot && ((c.layer || layerOf(c.c)) === 'area')).map(c => c.slot));
+      paintLegalSlots(SLOTS.filter(s => !hasArea.has(s)));
+    } else if (lay === 'item') {
+      // 仅高亮己方场上已有角色且尚未装备道具的格位
+      const busyHosts = new Set(field.filter(c => c && (c.layer || layerOf(c.c)) === 'item').map(c => Number(c.host)));
+      const itemSlots = new Set(
+        field.filter(c => c && c.slot && (c.layer || layerOf(c.c)) === 'char' && !busyHosts.has(Number(c.i)))
+          .map(c => c.slot)
+      );
+      for (const el of t.querySelectorAll('.slot-cell')) {
+        if (el.dataset.seat === meS && itemSlots.has(el.dataset.slot)) el.classList.add('slot-item-legal');
+      }
+    } else {
+      // 事件卡（EV / other）：仅高亮己方宣言区
+      const dz = t.querySelector(`.decl-zone[data-seat="${meS}"]`);
+      if (dz) dz.classList.add('decl-legal');
+    }
+  } else if (src === 'field' && lay === 'char') {
+    const mvMap = fieldMoveAbilityMap(card);
+    for (const el of t.querySelectorAll('.slot-cell')) {
+      if (el.dataset.seat === meS && mvMap[el.dataset.slot]) el.classList.add('slot-move-legal');
+    }
+  }
+}
+
+// 自动模式严格落点分流（绝不跌落到下方的自由 move）：
+// ① 宣言区 ② 格位（手牌登场 / 道具直拖角色 / 场上角色位移桥接）③ 其它区域一律拦截且不发请求。
+function handleAutoModeDrop(d, st) {
+  const meS = mySeat();
+  const dh = window.LyceeDecl?.hitTest?.(st.x, st.y);
+
+  // ① 命中己方宣言区
+  if (dh) {
+    if (d.src !== 'hand' || dh.seat !== meS) {
+      toast('自动模式下只能将己方手牌拖入己方宣言区');
+      return;
+    }
+    if (chainOwnUnpaidAt(dh.seq)) {
+      chainPayCostDrop(dh.seq, d.ids);
+      return;
+    }
+    const hc = handCardsOf(d.ids)[0];
+    const lay = hc ? (hc.layer || layerOf(hc.c)) : '';
+    if (lay === 'char') {
+      toast('角色卡请直接拖到己方合法空位以发起出场宣言');
+      return;
+    }
+    chainDeclareDrop(d.ids);
+    return;
+  }
+
+  // ② 命中场上格位
+  const hit = slotAt(st.x, st.y);
+  if (hit) {
+    // 2a. 手牌 → 格位
+    if (d.src === 'hand') {
+      if (hit.seat !== meS) {
+        toast('自动模式下不能将手牌直接拖到对手场地');
+        return;
+      }
+      if (d.ids.length !== 1) {
+        toast('自动模式一次只能宣言一张卡');
+        return;
+      }
+      const hc = handCardsOf(d.ids)[0];
+      if (!hc) return;
+      const lay = hc.layer || layerOf(hc.c);
+
+      if (lay === 'char' || lay === 'area') {
+        if (deployBlocked(d.ids, hit.slot)) return;
+        chainDeclareDrop(d.ids, hit.slot);
+        return;
+      }
+      if (lay === 'item') {
+        // 道具直拖角色格：查找该格角色并预选为 host
+        const field = ((S && S.zones && S.zones[meS]) ? S.zones[meS].field : []) || [];
+        const hostChar = field.find(c => c && c.slot === hit.slot && (c.layer || layerOf(c.c)) === 'char');
+        if (!hostChar) {
+          toast('道具卡必须拖到已有角色的格位上才能发起装备宣言');
+          return;
+        }
+        const alreadyEquipped = field.some(c => c && (c.layer || layerOf(c.c)) === 'item' && Number(c.host) === Number(hostChar.i));
+        if (alreadyEquipped) {
+          toast('该角色已装备道具，无法重复装备');
+          return;
+        }
+        chainDeclareSend([hc.i], null, { host: Number(hostChar.i) });
+        return;
+      }
+      toast('事件卡请拖到己方宣言区发起宣言');
+      return;
+    }
+
+    // 2b. 场上角色 → 己方格位（桥接 T-066 位移基本能力）
+    if (d.src === 'field' && d.fc) {
+      if (hit.seat !== meS) {
+        toast('自动模式下不能将场上角色移到对手场地');
+        return;
+      }
+      if (hit.slot === d.fc.slot) return;
+      const lay = d.fc.layer || layerOf(d.fc.c);
+      if (lay !== 'char') {
+        toast('自动模式下禁止自由移动非角色卡');
+        return;
+      }
+      const mvMap = fieldMoveAbilityMap(d.fc);
+      const abNames = mvMap[hit.slot] || [];
+      if (!abNames.length) {
+        toast('该角色无法移动到此格位（需主阶段、非战斗中、未行动、无禁止移动且持有对应步移能力）');
+        return;
+      }
+      triggerFieldMoveAbility(d.fc.i, hit.slot, abNames);
+      return;
+    }
+
+    toast('自动模式下禁止此区域的自由移动');
+    return;
+  }
+
+  // ③ 命中其它区域（墓地 / 除外 / 卡组 / 手牌 / 横置区 / 场地空白区）一律拦截
+  const z = zoneAt(st.x, st.y);
+  if (!z) return;
+  if (z.zone === 'trash')  return toast('自动模式下禁止手动拖入墓地');
+  if (z.zone === 'exile')  return toast('自动模式下禁止手动移出游戏（除外）');
+  if (z.zone === 'deck')   return toast('自动模式下禁止手动放回卡组');
+  if (z.zone === 'hand')   return toast('自动模式下禁止手动回手');
+  if (z.zone === 'tapped') return toast('自动模式下禁止手动拖入横置区');
+  if (z.zone === 'field' && d.src === 'hand') {
+    return toast('请将手牌准确拖放到目标格位（事件卡请拖到宣言区）');
+  }
+  toast('自动模式下禁止自由移动；如遇未自动化单卡请先临时切回手动模式');
+}
+
+// 场上角色拖拽桥接 T-066 位移基本能力（不猜：多能力覆盖同一格时由玩家选发动哪一个）
+function triggerFieldMoveAbility(cardId, targetSlot, abNames) {
+  const runOne = abName => {
+    op({ op: 'ability', ids: [cardId], name: abName }).then(j => {
+      if (!j || !j.selection) return;
+      const sel = j.selection;
+      if (sel.kind === 'slot' && sel.mode === 'cell' && sel.seat === mySeat()) {
+        const hit = (sel.candidates || []).some(c => c && c.slot === targetSlot);
+        if (hit) {
+          // 直接兑现玩家拖拽指定的落点，避免再弹一次多余的选格框
+          shownSelIds.add(sel.id);
+          op({ op: 'selectTarget', cells: [targetSlot] }).then(j2 => {
+            if (!j2) shownSelIds.delete(sel.id);
+          });
+        }
+      }
+    });
+  };
+  if (abNames.length === 1) {
+    runOne(abNames[0]);
+    return;
+  }
+  modal(`<h3>选择移动能力 → ${esc(targetSlot)}（${SLOT_LABEL[targetSlot] || ''}）</h3>
+    <div class="hint">该角色有多个能力可以到达目标格，请选择要使用的能力：</div>`, b => {
+    for (const nm of abNames) {
+      const btn = document.createElement('button');
+      btn.className = 'mitem';
+      btn.textContent = `使用基本能力：${nm}`;
+      btn.onclick = () => { closeModal(); runOne(nm); };
+      b.appendChild(btn);
+    }
+  });
+}
 // src = 拖拽**来源区**（'hand' / 'field' / 'tapped' / 'decl' / undefined=未知）。
 // 只有它能让落点分流知道「手牌 → 场上/墓地」要不要顺带补一张幻影，以及「手牌 → 宣言区槽」是不是付费。
 function attachDrag(el, ids, fc, src) {
@@ -3021,12 +3303,10 @@ function attachDrag(el, ids, fc, src) {
     e.preventDefault(); el.setPointerCapture(e.pointerId);
     const st = toTable(e);
     drag = { ids, el, sx:st.x, sy:st.y, ox:st.x, oy:st.y, fc, src, moved:false };
-    // T-064：手牌起拖 → 立刻点亮「可登场的合法空位」（与 deployBlocked / firstAllowedEmptySlot 同源判据）。
-    // 只亮不拦：落点合法性仍由 deployBlocked 软拦截 + 服务端 move 裁决。
-    if (src === 'hand') {
-      const hc = handCardsOf(ids)[0];
-      paintLegalSlots(hc ? deployLegalSlots(hc) : []);
-    }
+    // P2：手牌起拖 → 按卡种与来源点亮合法落点（auto 模式严格规则 / 手动模式沿用 T-064 登场空位高亮）。
+    // 只亮不拦：落点合法性仍由服务端裁决（auto 走 handleAutoModeDrop 严格分流）。
+    const dragCard = src === 'hand' ? handCardsOf(ids)[0] : fc;
+    paintLegalDropTargets(dragCard || null, src);
   };
   el.onpointermove = e => {
     if (!drag || drag.el!==el) return;
@@ -3043,9 +3323,16 @@ function attachDrag(el, ids, fc, src) {
   el.onpointerup = e => {
     if (!drag || drag.el!==el) return;
     const d = drag; drag = null;
-    paintLegalSlots([]);   // T-064：拖拽结束（无论是否真拖动）= 撤掉合法空位高亮
+    paintLegalDropTargets(null);   // 拖拽结束（无论是否真拖动）= 撤掉全部起拖高亮
     if (!d.moved) return;         // click, not drag
     const st = toTable(e);
+    // P2：auto 模式走独立的严格落点分流（绝不跌落到下方的自由 op:{op:'move'}）；
+    // 无论成功或拦截都立即 renderTable() 复位被拖拽元素的内联 left/top（回弹）。
+    if (hideManualEntries()) {
+      handleAutoModeDrop(d, st);
+      renderTable();
+      return;
+    }
     // ① 宣言区槽（v2.4，docs/17 §4.5）：手牌 → 某条连锁 = 付费（declCost）。先于格位判定：
     //    宣言区在 x330..980，和场地（x1010..）不重叠，但它整块都在 zoneAt 的命中表里，
     //    若不先拦截，落到槽上会退化成一次必然被服务端拒绝的 move{zone:'decl'}。
@@ -3113,7 +3400,7 @@ function attachDrag(el, ids, fc, src) {
     if (d.src === 'hand' && (z.zone==='field' || z.zone==='trash')) autoPhantom(r, d.ids);
   };
   // 触摸被系统打断（滚动 / 手势取消）时 pointerup 不会来：这里兜一道，别让高亮留在桌上
-  el.onpointercancel = () => { paintLegalSlots([]); };
+  el.onpointercancel = () => { paintLegalDropTargets(null); };
 }
 // 落位成功后自动生成幻影（docs/17 §4.5）：服务端按 ref 去重，重复调用安全；
 // op() 失败时返回 null —— 此时**不发** declAdd，否则会为一次没成的搬运凭空造出幻影。
@@ -3278,14 +3565,17 @@ function tappedListMenu(p, cards) {
 function pileMenu(p, zn, cards) {
   if (zn==='deck') {
     if (!cards.length) return;
+    // P1：auto 模式卡组由规则引擎托管抽洗牌 —— 只给只读信息，不给一串必被后端拒绝的按钮
+    if (isMine(p) && hideManualEntries()) {
+      modal(`<h3>卡组（${cards.length} 张）</h3>
+        <div class="hint">卡组：${cards.length} 张（自动模式下由规则引擎托管抽洗牌）</div>`);
+      return;
+    }
     modal(`<h3>卡组（${cards.length} 张）</h3>`, b => {
-      const mk = (label, fn) => { const x=document.createElement('button'); x.className='mitem'; x.textContent=label; x.onclick=()=>{closeModal();fn();}; b.appendChild(x); };
+      const mk = (label, fn) => { const x=document.createElement('button'); x.className='mitem manual-only'; x.textContent=label; x.onclick=()=>{closeModal();fn();}; b.appendChild(x); };
       if (isMine(p)) {
-        // auto 模式：抽牌由服务端回合流程执行，隐藏重复的手动抽牌入口（T35 同款）
-        if (!hideManualEntries()) {
-          mk('抽 1 张', ()=>op({op:'draw',n:1}));
-          mk('抽 5 张', ()=>op({op:'draw',n:5}));
-        }
+        mk('抽 1 张', ()=>op({op:'draw',n:1}));
+        mk('抽 5 张', ()=>op({op:'draw',n:5}));
         mk('洗牌', ()=>op({op:'shuffle',zone:'deck'}));
         mk('查看卡组顶…', ()=>op({op:'see',n:5,from:'top'}).then(j=>j&&showPeek('卡组顶 5 张', j.secret.see, 'deck','top')));
         mk('查看卡组底…', ()=>op({op:'see',n:5,from:'bottom'}).then(j=>j&&showPeek('卡组底 5 张', j.secret.see, 'deck','bottom')));
@@ -3350,8 +3640,22 @@ function showPeek(title, list, zone, from) {
 function peekCardMenu(c, zone, from) {
   // SEC-1：cname() 在卡号不在卡库时会原样返回卡号，卡号又来自对局状态（对手也能写），
   // 直接拼进 modal 的 innerHTML 就是存储型 XSS —— 所有 innerHTML 里的卡名一律走 esc()
+  const manualHidden = hideManualEntries();
   modal(`<h3>${esc(cname(c.c))}</h3>`, b=>{
-    const mk=(l,f,tip)=>{const x=document.createElement('button');x.className='mitem';x.textContent=l;if(tip)x.title=tip;x.onclick=()=>{closeModal();f();};b.appendChild(x);};
+    if (manualHidden) {
+      // P1：auto 模式禁止手动搬运（move/recover 等沙盒 op 会被拒）→ 只留只读提示与卡图详情
+      const h = document.createElement('div');
+      h.className = 'hint';
+      h.textContent = '自动模式下禁止手动搬运卡片；如需调整请临时切回手动模式';
+      b.appendChild(h);
+      const d = document.createElement('button');
+      d.className = 'mitem';
+      d.textContent = '查看卡图详情…';
+      d.onclick = () => { closeModal(); if (window.LyceeDetail && typeof window.LyceeDetail.open === 'function') window.LyceeDetail.open(c.c); };
+      b.appendChild(d);
+      return;
+    }
+    const mk=(l,f,tip)=>{const x=document.createElement('button');x.className='mitem manual-only';x.textContent=l;if(tip)x.title=tip;x.onclick=()=>{closeModal();f();};b.appendChild(x);};
     // ── 回復（规则 2459）：只对**自己墓地**的卡显示 ──
     // 为什么必须是语义化入口而不是让玩家用「→ 放回顶/底」：
     //   ① 回复的终点按定义是牌库**最底**，用「→ 放回底」也能做到，但日志会记成普通搬运，
@@ -3571,10 +3875,13 @@ function fieldCardMenu(p, c) {
         fillAbilities(abGroup);
       }
     }
-    const moves=document.createElement('details');moves.className='menu-group';moves.open=true;
-    moves.innerHTML='<summary>移动到其他区域…</summary>';b.appendChild(moves);
-    const fine=document.createElement('details');fine.className='menu-group';fine.open=true;
-    fine.innerHTML='<summary>属性与状态微调…</summary>';b.appendChild(fine);
+    // P1：auto 模式下「移动到其他区域…」整组不挂载（手动搬运 move 在 auto 被后端拒绝）；
+    // 手动模式保留原有全部项，并加 .manual-only（与 .mode-auto .manual-only 双保险）。
+    const manualHidden = hideManualEntries();
+    const moves=document.createElement('details');moves.className='menu-group manual-only';moves.open=true;
+    moves.innerHTML='<summary>移动到其他区域…</summary>';if (!manualHidden) b.appendChild(moves);
+    const fine=document.createElement('details');fine.className='menu-group manual-only';fine.open=true;
+    fine.innerHTML='<summary>属性与状态微调…</summary>';if (!manualHidden) b.appendChild(fine);
     if (isMine(p)) {
       mk(c.f?'翻到背面':'翻到正面', ()=>op({op:'flip', ids:[c.i]}), '', '', fine);
       // ── [T] 使用代价支付（规则 1282-1296）── 758/9728 张卡带 [T]，这是最高频的一步。
@@ -3583,12 +3890,15 @@ function fieldCardMenu(p, c) {
       //   r=0 → 「支付 [T]」（op:'pay'，服务端按 1289 校验）
       //   r=1 → 「唤醒」（op:'wakeup'，规则 990/994/997）：同回合同一角色一次，超出服务端按 997 拒
       // fieldCardMenu 只由 renderField 调用 ⇒ 这里的卡必然在 field，无需再判 zone。
+      // P1：auto 模式下单独 op:'pay' 被 P0 后端拒绝（[T] 代偿由能力/攻击宣言原子扣除）→ 两个支付入口隐藏。
       if (isCharCard(c)) {
         if (c.r === 1) {
           // auto 模式下「唤醒（ウェイクアップ）」仅属于自己回合的开始阶段（含部分重置 partial）；
           // 主阶段/结束阶段的立回属于卡效结算，不在右键菜单提供自由唤醒入口（manual 纯手动桌面仍保留）。
+          const pdWake = S && S.turn && S.turn.pending;
           const canWakeMenu = !hideManualEntries()
-            || (S && S.turn && S.turn.tp === p && S.turn.phase === 'start');
+            || (S && S.turn && S.turn.tp === p && S.turn.phase === 'start'
+                && pdWake && pdWake.type === 'partial' && String(pdWake.seat) === String(p));
           if (canWakeMenu) {
             mk('唤醒（取消已行动）',
                ()=>op({op:'wakeup', ids:[c.i]}),
@@ -3596,7 +3906,7 @@ function fieldCardMenu(p, c) {
                + '超出时服务端会拒绝且不改 rev。这不是 rotate —— rotate 只改摆放方向，不解除「已行动」状态',
                '', quick);
           }
-        } else if (c.jt) {
+        } else if (!manualHidden && c.jt) {
           /* 登場ターン制限（规则 1435-1436）：刚登场的角色本回合不能付 [T]。
              这里**先把理由摆出来**而不是让玩家点了再吃一个红字 ——
              而且必须显式说明「唤醒没用」：玩家看到「不能行动」的第一反应就是去唤醒，
@@ -3604,13 +3914,13 @@ function fieldCardMenu(p, c) {
           mk('支付 [T]（本回合不可）',
              ()=>{},
              '这个角色刚登场：本回合不能支付 [T]，也**不能靠唤醒解除**（唤醒解除的是「已行动」，'
-             + '不是登场回合限制）。到自己回合开始时自动解除', '', quick);
-        } else {
+             + '不是登场回合限制）。到自己回合开始时自动解除', 'manual-only', quick);
+        } else if (!manualHidden) {
           mk('支付 [T]（使用代价）',
              ()=>op({op:'pay', ids:[c.i]}),
              '对象必须是「未行动」状态的角色卡：支付后该角色**原地**转为「已行动」（转 90°），'
              + '卡不离开场地格、道具也不搬走。服务端拒绝时 rev 不变',
-             'mitem-pay', quick);   // 快捷区 + 样式钩子（无对应 CSS 时外观与普通 .mitem 一致）
+             'mitem-pay manual-only', quick);   // 快捷区 + 样式钩子（无对应 CSS 时外观与普通 .mitem 一致）
         }
       }
       // 非角色（道具/场地/事件）的 r=1 只是摆放方向（规则 144-145），保持 rotate 手动取消；
@@ -3676,17 +3986,18 @@ function fieldCardMenu(p, c) {
          「ダウン但**不**被破弃、留在场上」的判例，手工桌面全都表示不出来。
          注意「标记」与「兑现」必须分开：效果造成的ダウン不一定立刻破弃（那是两个时点），
          合成一个按钮等于替玩家决定「现在就破弃」。 */
-      if (isCharCard(c)) {
+      // P1：auto 模式拒绝手动 op:'down'（ダウン标记由效果结算产生）→ 三项不在 auto 菜单出现。
+      if (isCharCard(c) && !manualHidden) {
         if (!isDowned(c)) {
           mk('标记「ダウン」', ()=>op({op:'down', mode:'mark', ids:[c.i]}),
              '给这张角色标记「ダウンする情報」。卡**留在场上、不破弃** —— '
-             + '效果造成的ダウン不一定立刻破弃（有些卡会在「ダウンしたとき」触发）', '', quick);
+             + '效果造成的ダウン不一定立刻破弃（有些卡会在「ダウンしたとき」触发）', 'manual-only', quick);
         } else {
           mk('解除「ダウン」', ()=>op({op:'down', mode:'clear', ids:[c.i]}),
-             '撤销ダウン标记（「ダウンしない」等情形）。卡仍在场上', '', quick);
+             '撤销ダウン标记（「ダウンしない」等情形）。卡仍在场上', 'manual-only', quick);
           mk('兑现ダウン → 破弃', ()=>op({op:'down', mode:'resolve', ids:[c.i]}),
              '把已标记的ダウン兑现成破弃送进墓地（战斗结果里就是这么处理的）。'
-             + '「ダウンしたとき」的誘発会先登记，解决时机在战斗结束时', '', quick);
+             + '「ダウンしたとき」的誘発会先登记，解决时机在战斗结束时', 'manual-only', quick);
         }
       }
       mk('公开给对手…', ()=>revealMenu(p, c), '', '', fine);
@@ -3705,8 +4016,22 @@ function tappedCardMenu(p, c) {
   // 标题写死「横置区（卡效横置暂存）」并显式声明与已行动无关：否则玩家会沿用旧口径把这块区当成「已行动区」，
   // 以为横着的卡能摇醒回原格（v1.6 起横置区的卡没有来源格，也没有唤醒）。
   const kind = `${p==='2'?'2P':'1P'} 横置区（卡效横置暂存 · 与「已行动」无关）`;
+  const manualHidden = hideManualEntries();
   modal(`<h3>${c.c?esc(cname(c.c)):'??'}（${kind}）</h3>`, b=>{
-    const mk=(l,f)=>{const x=document.createElement('button');x.className='mitem';x.textContent=l;x.onclick=()=>{closeModal();f();};b.appendChild(x);};
+    if (manualHidden) {
+      // P1：auto 模式禁止横置区手动搬运 → 只留只读提示与卡图详情
+      const h = document.createElement('div');
+      h.className = 'hint';
+      h.textContent = '自动模式下横置区不可手动搬运；如需调整请临时切回手动模式';
+      b.appendChild(h);
+      const d = document.createElement('button');
+      d.className = 'mitem';
+      d.textContent = '查看卡图详情…';
+      d.onclick = () => { closeModal(); if (window.LyceeDetail && typeof window.LyceeDetail.open === 'function') window.LyceeDetail.open(c.c); };
+      b.appendChild(d);
+      return;
+    }
+    const mk=(l,f)=>{const x=document.createElement('button');x.className='mitem manual-only';x.textContent=l;x.onclick=()=>{closeModal();f();};b.appendChild(x);};
     if (isMine(p)) {
       // 「回场上」＝普通 move，落格由服务端补空位（角色离场即丢失已行动状态：0229 / 499-506）。
       // 这不是唤醒 —— 唤醒只对 field 上 r=1 的角色有意义，入口在卡片自己的场地菜单里。

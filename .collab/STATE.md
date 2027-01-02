@@ -5,6 +5,8 @@
 
 ## 当前阶段
 
+**2027-01-02 P1+P2 前端自动模式显隐收敛与拖拽分流（按 `p1_p2_frontend_auto_mode_ui_drag_spec.md`）落地**：`web/app.js` / `rules.js` / `extras.js` / `index.html` / `style.css` 五处——`#tableScreen` 挂 `.mode-auto/.mode-manual` + `.manual-only` CSS 收敛（`#btnToken`、牌堆/墓地快捷条双保险、四类右键菜单按模式只留只读提示与详情）；auto 下 `#btnWarmup` 无条件不渲染、`#btnTurnPass` 仅 `end` 阶段可点（非结束阶段置灰 + 原因 title）；拖拽新增 `paintLegalDropTargets` 合法目标高亮 + `handleAutoModeDrop` 分流（手牌→场走 declare / 道具装入预选 host；场上→空格桥接 T-066 `ability`+`selectTarget` 步移；非法拖拽 toast 且零发包；手动模式原拖拽不变）。ui_flow 新增 `AM-U01~AM-U08` 并同步 13 条旧断言；基线：**ui_flow 212/212 · e2e 499/499**（`AGENTS.md §3` 为唯一真源）。详见 `docs/50 §7`。⚠️ **登记**：spec 前置假设「P0 后端 `autoModeOpDeny`」在本仓库不存在（`server/api.php` 仅零散几处 auto 守门），本批只做前端层；补后端 P0 需另开 A 域任务。
+
 **2027-01-02 T-066 位移系基本能力真执行（Q2=A）落地**：`selection.kind='slot'` 扩展 `mode='cell'`；`server/api.php` 接入 ステップ/サイドステップ/オーダーステップ/ジャンプ/タッチ（＋オーダーチェンジ通用路径，卡池 0 张仅守门）「选格 → 移位/换位 + 代偿 + noMove 守门 + undo」；`web/app.js` 新增 `.sel-cell-btn` 选格弹窗；e2e `T66-01~T66-10`（GI-08 读口 10→13）、ui_flow `T66-U01`。基线：**ui_flow 204/204 · e2e 499/499**（`AGENTS.md §3` 为唯一真源）。详见 `.collab/tasks/T-066.md` / `docs/50 §6`。
 
 v3.1 / v3.2 续开发轮已交付并入库：`a7c678a` ~ `2368bc1` 共 9 笔 `[cb]` 提交。2026-11-07 WB 侧两笔 `[wb]`：契约 v4 `7e7039a`、T-009 结案 `91fd8d3`；2026-11-08 T-001 文档口径统一 `b42a934`；2026-11-11 卡背素材 + T-004 收口 `480a189`。当前 **HEAD = `480a189`**，与 `origin/main` 同步（ahead/behind `0 0`，**已 push**），工作区干净；后续看板同步类小提交以 `git log -1` 为准。

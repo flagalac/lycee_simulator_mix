@@ -1110,3 +1110,24 @@ img.ai{width:16px;height:16px;object-fit:contain;flex:none;background:#0000;bord
 /* T-064-1：费用卡弹窗里 EX=0 的手牌置灰（只提示、仍可点 —— 是否付得起由服务端判定）。 */
 .peekcard.cost-ex-zero{opacity:.5;filter:grayscale(.85)}
 .peekcard.cost-ex-zero .cost-ex-zero-tag{background:rgba(154,163,178,.22);color:var(--tx2,#9aa3b2)}
+
+/* P1：自动/手动模式集中显隐（与 hideManualEntries() 同一真相源） */
+.mode-auto .manual-only {
+  display: none !important;
+}
+
+/* P2：起拖合法目标区高亮（EV→宣言区 / IT→角色格 / 场上角色→位移目标格） */
+.decl-zone.decl-legal {
+  border-color: var(--ok, #5dbb7e);
+  box-shadow: inset 0 0 0 2px var(--ok, #5dbb7e), inset 0 0 18px rgba(93, 187, 126, .20);
+}
+.slot-cell.slot-item-legal {
+  border-color: var(--acc2, #f5b951);
+  background-color: rgba(245, 185, 81, .14);
+  box-shadow: inset 0 0 0 2px var(--acc2, #f5b951), inset 0 0 14px rgba(245, 185, 81, .24);
+}
+.slot-cell.slot-move-legal {
+  border-color: var(--acc, #5aa9ff);
+  background-color: rgba(90, 169, 255, .14);
+  box-shadow: inset 0 0 0 2px var(--acc, #5aa9ff), inset 0 0 14px rgba(90, 169, 255, .24);
+}
